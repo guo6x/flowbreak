@@ -14,14 +14,14 @@ public class FlowNotificationControllerTest {
             boolean targetAppsEmpty
     ) {
         return new FlowNotificationController.State(
-                machineState, sessionMs, graceUntil, limitMinutes, targetAppsEmpty
+                machineState, sessionMs, graceUntil, limitMinutes, targetAppsEmpty, true, false
         );
     }
 
     @Test public void nullMachineStateShowsMonitoringHint() {
-        // machine 为 null 时显示通用检测说明
+        // 初次提升为前台服务时，还没有加载本次运行的配置。
         FlowNotificationController.State s = state(null, 0L, 0L, 25, false);
-        assertEquals("仅在本机检测所选应用的连续使用",
+        assertEquals("正在读取本机设置…",
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
@@ -58,21 +58,19 @@ public class FlowNotificationControllerTest {
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
-    @Test public void graceUsesFloorMinutes() {
-        // graceUntil - now = 125_999ms = 2 分 5.999 秒，向下取整为 2 分钟
+    @Test public void graceRoundsUpAtTheSecondBoundary() {
         FlowNotificationController.State s = state(
                 BlockStateMachine.State.GRACE, 0L, NOW + 125_999L, 25, false
         );
-        assertEquals("访问窗口 · 还剩 2 分钟",
+        assertEquals("访问窗口 · 还剩 2:06",
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
-    @Test public void graceBelowOneMinuteShowsZero() {
-        // graceRemain = 30_000ms = 0 分钟，向下取整为 0
+    @Test public void graceBelowOneMinuteStillShowsSeconds() {
         FlowNotificationController.State s = state(
                 BlockStateMachine.State.GRACE, 0L, NOW + 30_000L, 25, false
         );
-        assertEquals("访问窗口 · 还剩 0 分钟",
+        assertEquals("访问窗口 · 还剩 0:30",
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
@@ -95,12 +93,11 @@ public class FlowNotificationControllerTest {
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
-    @Test public void graceExpiredShowsZero() {
-        // graceUntil 已过，graceRemain 被 Math.max(0, ...) 归零
+    @Test public void expiredWindowDoesNotPromiseAccess() {
         FlowNotificationController.State s = state(
                 BlockStateMachine.State.GRACE, 0L, NOW - 1_000L, 25, false
         );
-        assertEquals("访问窗口 · 还剩 0 分钟",
+        assertEquals("访问窗口已结束",
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
@@ -120,5 +117,29 @@ public class FlowNotificationControllerTest {
         );
         assertEquals("连续使用 25/25 分钟",
                 FlowNotificationController.formatServiceContent(s, NOW));
+    }
+
+    @Test public void manualRestAndPausedGraceNeverClaimMonitoringOrShowUsageProgress() {
+        FlowNotificationController.State rest = new FlowNotificationController.State(
+                BlockStateMachine.State.RESTING, 30_000L, 0L, 25, true, false, false);
+        assertEquals("FlowBreak · 正在休息", FlowNotificationController.formatTitle(rest));
+        assertEquals("保护已暂停 · 本次休息仍在计时", FlowNotificationController.formatServiceContent(rest, NOW));
+        assertEquals(false, rest.showProgress());
+        FlowNotificationController.State grace = new FlowNotificationController.State(
+                BlockStateMachine.State.GRACE, 0L, NOW + 8_500L, 25, false, false, false);
+        assertEquals("FlowBreak · 保护已暂停", FlowNotificationController.formatTitle(grace));
+        assertEquals("访问窗口 · 还剩 0:09", FlowNotificationController.formatServiceContent(grace, NOW));
+        assertEquals(false, grace.showProgress());
+    }
+
+    @Test public void noTargetsAndIntegrityFailuresHideProgress() {
+        FlowNotificationController.State empty = state(BlockStateMachine.State.IDLE, 3000L, 0L, 5, true);
+        assertEquals("FlowBreak · 未选择应用", FlowNotificationController.formatTitle(empty));
+        assertEquals(false, empty.showProgress());
+        FlowNotificationController.State failed = new FlowNotificationController.State(
+                BlockStateMachine.State.IDLE, 30_000L, 0L, 25, false, true, true);
+        assertEquals("FlowBreak · 保护待确认", FlowNotificationController.formatTitle(failed));
+        assertEquals(false, failed.showProgress());
+        assertEquals(true, state(BlockStateMachine.State.IDLE, 15000L, 0L, 25, false).showProgress());
     }
 }

@@ -186,17 +186,15 @@ final class RestBeginRequestTokenStore {
         }
     }
 
-    static boolean applySessionIfCurrent(
+    static boolean commitSessionIfCurrent(
             SharedPreferences preferences,
             String token,
             SharedPreferences.Editor sessionEditor
     ) {
         synchronized (LOCK) {
             if (!isCurrentRequest(preferences, token)) return false;
-            sessionEditor
-                    .putString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, token)
-                    .apply();
-            return true;
+            sessionEditor.putString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, token);
+            return RestStateCommit.commit(preferences, sessionEditor);
         }
     }
 }

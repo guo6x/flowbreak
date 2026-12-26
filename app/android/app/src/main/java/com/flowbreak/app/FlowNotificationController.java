@@ -18,8 +18,7 @@ import androidx.core.app.NotificationCompat;
  * - CHANNEL_ALERT = flowbreak_alert
  * - SERVICE_NOTIFICATION_ID = 1001
  * - ALERT_NOTIFICATION_ID = 1002
- * - 所有中文文案完全不变
- * - GRACE 正文使用整数分钟向下取整
+ * - 展示实际监控开关、休息状态以及精确到秒的访问窗口
  * - channel 只在不存在时创建
  * - 通知权限判断
  *
@@ -61,23 +60,19 @@ public final class FlowNotificationController {
                 context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         String content = formatServiceContent(snapshot);
-        String title = snapshot.targetAppsEmpty
-                ? "FlowBreak 未配置目标应用"
-                : "FlowBreak 正在保护你";
-        if (snapshot.targetAppsEmpty) {
-            content = "尚未选择要限制的应用，点击进入设置。";
-        }
+        String title = formatTitle(snapshot);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_SERVICE)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(title)
                 .setContentText(content)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
                 .setContentIntent(pending)
                 .setPriority(NotificationCompat.PRIORITY_LOW);
-        int usedSec = snapshot.machineState == null ? 0 : (int) (snapshot.sessionMs / 1000L);
-        int limitSec = snapshot.limitMinutes * 60;
-        if (limitSec > 0) {
-            int progress = Math.min(100, usedSec * 100 / limitSec);
+        if (snapshot.showProgress()) {
+            int progress = (int) Math.min(100d,
+                    100d * Math.max(0L, snapshot.sessionMs) / (snapshot.limitMinutes * 60_000L));
             builder.setProgress(100, progress, false);
         }
         return builder.build();
@@ -127,26 +122,38 @@ public final class FlowNotificationController {
         return formatServiceContent(snapshot, System.currentTimeMillis());
     }
 
-    /**
-     * 构建常驻通知正文的重载，接受固定 now 用于测试。
-     * GRACE 正文使用整数分钟向下取整（不向上取整）。
-     */
+    static String formatTitle(State snapshot) {
+        if (snapshot.machineState == null) return "FlowBreak · 正在确认状态";
+        if (snapshot.integrityFailure) return "FlowBreak · 保护待确认";
+        if (snapshot.machineState == BlockStateMachine.State.RESTING) return "FlowBreak · 正在休息";
+        if (!snapshot.monitoringEnabled) return "FlowBreak · 保护已暂停";
+        if (snapshot.targetAppsEmpty) return "FlowBreak · 未选择应用";
+        if (snapshot.machineState == BlockStateMachine.State.BLOCKED) return "FlowBreak · 应用已暂停";
+        return "FlowBreak · 使用计时";
+    }
+
     public static String formatServiceContent(State snapshot, long now) {
-        if (snapshot.machineState == null) return "仅在本机检测所选应用的连续使用";
+        if (snapshot.machineState == null) return "正在读取本机设置…";
+        if (snapshot.integrityFailure) return "无法确认计时状态，请打开应用检查";
         BlockStateMachine.State state = snapshot.machineState;
+        if (state == BlockStateMachine.State.RESTING) {
+            return snapshot.monitoringEnabled && !snapshot.targetAppsEmpty
+                    ? "休息中 · 完成后解锁 10 分钟" : "保护已暂停 · 本次休息仍在计时";
+        }
+        if (state == BlockStateMachine.State.GRACE) {
+            long remaining = snapshot.graceUntil - now;
+            if (remaining <= 0L) return "访问窗口已结束";
+            long seconds = (long) Math.ceil(remaining / 1000d);
+            return "访问窗口 · 还剩 " + seconds / 60L + ":"
+                    + String.format(java.util.Locale.ROOT, "%02d", seconds % 60L);
+        }
+        if (!snapshot.monitoringEnabled) return "已停止累计使用时间，点击返回首页";
+        if (snapshot.targetAppsEmpty) return "选择要提醒的应用后再开始计时";
         int usedMin = (int) (snapshot.sessionMs / 60_000L);
         int limitMin = snapshot.limitMinutes;
         int remainMin = Math.max(0, limitMin - usedMin);
         if (state == BlockStateMachine.State.BLOCKED) {
             return "已暂停 · 完成休息可解锁 10 分钟";
-        }
-        if (state == BlockStateMachine.State.GRACE) {
-            long graceRemain = Math.max(0, snapshot.graceUntil - now);
-            int graceMin = (int) (graceRemain / 60_000L);
-            return "访问窗口 · 还剩 " + Math.max(0, graceMin) + " 分钟";
-        }
-        if (state == BlockStateMachine.State.RESTING) {
-            return "休息中 · 完成后解锁 10 分钟";
         }
         if (remainMin > 0) {
             return "连续使用 " + usedMin + "/" + limitMin + " 分钟 · 还剩 " + remainMin + " 分钟";
@@ -161,19 +168,33 @@ public final class FlowNotificationController {
         public final long graceUntil;
         public final int limitMinutes;
         public final boolean targetAppsEmpty;
+        public final boolean monitoringEnabled;
+        public final boolean integrityFailure;
+
+        boolean showProgress() {
+            return monitoringEnabled && !targetAppsEmpty && !integrityFailure
+                    && limitMinutes > 0 && machineState != null
+                    && machineState != BlockStateMachine.State.RESTING
+                    && machineState != BlockStateMachine.State.GRACE
+                    && machineState != BlockStateMachine.State.BLOCKED;
+        }
 
         public State(
                 BlockStateMachine.State machineState,
                 long sessionMs,
                 long graceUntil,
                 int limitMinutes,
-                boolean targetAppsEmpty
+                boolean targetAppsEmpty,
+                boolean monitoringEnabled,
+                boolean integrityFailure
         ) {
             this.machineState = machineState;
             this.sessionMs = sessionMs;
             this.graceUntil = graceUntil;
             this.limitMinutes = limitMinutes;
             this.targetAppsEmpty = targetAppsEmpty;
+            this.monitoringEnabled = monitoringEnabled;
+            this.integrityFailure = integrityFailure;
         }
     }
 }

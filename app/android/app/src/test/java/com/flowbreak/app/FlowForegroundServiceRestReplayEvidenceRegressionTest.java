@@ -1,6 +1,7 @@
 package com.flowbreak.app;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.AppOpsManager;
@@ -82,10 +83,12 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         preferences.edit().clear().commit();
     }
 
-    @Test public void activeRestGapReplayRecordsVerifiedHistoricalEvidence() throws Exception {
+    @Test public void pausedRestUsesFrozenTargetsWithoutCountingRepeatedQueriesTwice() throws Exception {
         RestWindow rest = persistActiveRest(901L);
         addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 1_000L);
         addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 5_000L);
+        preferences.edit().putBoolean("monitoringEnabled", false)
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, Collections.emptySet()).commit();
         createServiceAndAwaitInitialLoad();
         RestCheatEvidence evidence = resetSessionEvidence();
 
@@ -94,24 +97,315 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         assertEquals(BlockStateMachine.State.RESTING,
                 onMonitor(() -> ((BlockStateMachine) getField(service, "machine")).getState()));
 
-        Boolean replayed = onMonitor(() -> (Boolean) invoke(
-                service,
-                "replayRestCheatGap",
-                new Class<?>[]{long.class, long.class, String.class,
-                        boolean.class, boolean.class, long.class},
-                rest.startedAtWallMs,
-                rest.startedAtWallMs + 10_000L,
-                SAFE,
-                false,
-                true,
-                SystemClock.elapsedRealtime()
-        ));
-
-        assertTrue("the persisted REST gap should reconcile successfully", replayed);
+        assertTrue(tickWithScreenOn());
+        assertTrue(tickWithScreenOn());
+        assertEquals(BlockStateMachine.State.RESTING,
+                onMonitor(() -> ((BlockStateMachine) getField(service, "machine")).getState()));
         RestCheatEvidence.Snapshot snapshot = evidence.snapshot();
         assertEquals("HISTORICAL_REPLAY", snapshot.lastSource);
         assertEquals(VERIFIED_TARGET_MS, snapshot.sessionHistoricalReplayMs);
         assertEquals(VERIFIED_TARGET_MS, snapshot.lastAccumulatedMs);
+        assertEquals(2L, snapshot.sessionPausedObservations);
+    }
+
+    @Test public void twoShortVisitsBetweenPollsCancelAtExactlyFiveSeconds() throws Exception {
+        RestWindow rest = persistActiveRest(903L);
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 3_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 6_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 9_000L);
+        createServiceAndAwaitInitialLoad();
+        RestCheatEvidence evidence = resetSessionEvidence();
+        assertTrue(tickWithScreenOn());
+        assertEquals(5_000L, evidence.snapshot().lastAccumulatedMs);
+        assertEquals(BlockStateMachine.State.IDLE.name(), preferences.getString("blockState", ""));
+        assertEquals(0L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+    }
+
+    @Test public void delayedEventCanCorrectEarlierWindowWithoutAddingBothTotals() throws Exception {
+        RestWindow rest = persistActiveRest(904L);
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 5_999L);
+        createServiceAndAwaitInitialLoad();
+        RestCheatEvidence evidence = resetSessionEvidence();
+        assertTrue(tickWithScreenOn());
+        assertEquals(4_999L, evidence.snapshot().lastAccumulatedMs);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_PAUSED, rest.startedAtWallMs + 2_000L);
+        assertTrue(tickWithScreenOn());
+        assertEquals(1_000L, evidence.snapshot().lastAccumulatedMs);
+        assertEquals("RESTING", preferences.getString("blockState", ""));
+    }
+
+    @Test public void activeMonitorIgnoresLockedTimeAndUsesCumulativeVisits() throws Exception {
+        RestWindow rest = persistActiveRest(905L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 1_000L);
+        addUsageEvent("android", UsageEvents.Event.SCREEN_NON_INTERACTIVE, rest.startedAtWallMs + 2_000L);
+        addUsageEvent("android", UsageEvents.Event.SCREEN_INTERACTIVE, rest.startedAtWallMs + 12_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 13_000L);
+        createServiceAndAwaitInitialLoad();
+        RestCheatEvidence evidence = resetSessionEvidence();
+        assertTrue(tickWithScreenOn());
+        assertEquals(2_000L, evidence.snapshot().lastAccumulatedMs);
+        assertEquals("RESTING", preferences.getString("blockState", ""));
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 15_200L);
+        ShadowSystemClock.advanceBy(3_200L, TimeUnit.MILLISECONDS);
+        assertTrue(tickWithScreenOn());
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+    }
+
+    @Test public void expiredPausedRestIsSettledOnceAndRetainsItsAccessWindow() throws Exception {
+        persistActiveRest(906L, REST_REQUIRED_MS + 15_000L);
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        assertTrue(tickWithScreenOn());
+        long until = preferences.getLong("graceUntil", 0L);
+        assertTrue(until > System.currentTimeMillis());
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickWithScreenOn());
+        assertEquals("GRACE", preferences.getString("blockState", ""));
+        assertEquals(until, preferences.getLong("graceUntil", 0L));
+        assertEquals(906L, preferences.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
+        assertEquals(1, (int) onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .countEventsSince("rest_complete", 0L)));
+    }
+
+    @Test public void activeMonitorCountsShortIntervalsWithNoTargetAtEitherEndpoint() throws Exception {
+        ShadowSystemClock.advanceBy(30_000L, TimeUnit.MILLISECONDS);
+        createServiceAndAwaitInitialLoad();
+        // Robolectric advances elapsedRealtime but not the JVM wall clock.
+        long start = System.currentTimeMillis();
+        String day = FlowRepository.dateFor(start);
+        long before = onMonitor(() -> FlowDatabase.get(context).flowDao().usageSeconds(day, TARGET));
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 300L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 1_550L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 2_000L));
+        assertEquals(1_250L, (long) onMonitor(() ->
+                ((BlockStateMachine) getField(service, "machine")).getSessionMs()));
+        assertEquals(1_250L, preferences.getLong("sessionMs", 0L));
+        assertEquals(before + 1L, (long) onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .usageSeconds(day, TARGET)));
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 4_000L));
+        assertEquals(before + 1L, (long) onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .usageSeconds(day, TARGET)));
+        assertEquals(1_250L, (long) onMonitor(() ->
+                ((BlockStateMachine) getField(service, "machine")).getSessionMs()));
+    }
+
+    @Test public void pausingProtectionKeepsActiveRestAndItsFrozenTargets() throws Exception {
+        persistActiveRest(920L);
+        createServiceAndAwaitInitialLoad();
+        pauseProtection();
+        assertFalse(preferences.getBoolean("monitoringEnabled", true));
+        assertEquals("RESTING", preferences.getString("blockState", ""));
+        assertEquals(920L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+        assertTrue(onMonitor(() -> (Boolean) invoke(service, "hasActiveRestTargetSnapshot")));
+    }
+
+    @Test public void pausingProtectionPreservesEarnedGraceDeadline() throws Exception {
+        long deadline = System.currentTimeMillis() + 60_000L;
+        preferences.edit().putString("blockState", "GRACE")
+                .putLong("graceUntil", deadline).commit();
+        createServiceAndAwaitInitialLoad();
+        pauseProtection();
+        assertFalse(preferences.getBoolean("monitoringEnabled", true));
+        assertEquals("GRACE", preferences.getString("blockState", ""));
+        assertEquals(deadline, preferences.getLong("graceUntil", 0L));
+        preferences.edit().putLong("graceUntil", System.currentTimeMillis() - 1L).commit();
+        com.getcapacitor.JSObject snapshot = new NativeFlowServiceController(context)
+                .blockState(preferences);
+        assertEquals("IDLE", snapshot.getString("state"));
+        assertEquals(0L, snapshot.getLong("graceUntil"));
+    }
+
+    @Test public void delayedStopDoesNotOverwriteANewerEnable() throws Exception {
+        createServiceAndAwaitInitialLoad();
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        preferences.edit().putBoolean("monitoringEnabled", true).commit();
+        onMonitor(() -> {
+            invoke(service, "stopMonitoring", new Class<?>[]{int.class}, 1);
+            return null;
+        });
+        assertTrue(preferences.getBoolean("monitoringEnabled", false));
+        assertTrue(onMonitor(() -> (Boolean) getField(service, "monitoringEnabled")));
+    }
+
+    @Test public void erasedDataCannotFallBackToLiveRestOrTarget() throws Exception {
+        persistActiveRest(921L);
+        createServiceAndAwaitInitialLoad();
+        assertEquals(BlockStateMachine.State.RESTING, FlowForegroundService.getState());
+        FlowForegroundService.invalidateForDataClear();
+        preferences.edit().clear().commit();
+        com.getcapacitor.JSObject snapshot = new NativeFlowServiceController(context)
+                .blockState(preferences);
+        assertEquals("IDLE", snapshot.getString("state"));
+        assertEquals(0L, snapshot.getLong("sessionSeconds"));
+        assertEquals("", snapshot.getString("blockedPackage"));
+    }
+
+    private void pauseProtection() throws Exception {
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        onMonitor(() -> {
+            invoke(service, "stopMonitoring", new Class<?>[]{int.class}, 1);
+            return null;
+        });
+    }
+
+    @Test public void settingsReloadPreservesUsageSinceLastCheckpoint() throws Exception {
+        ShadowSystemClock.advanceBy(30_000L, TimeUnit.MILLISECONDS);
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - 2_000L;
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 300L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 2_000L));
+        assertEquals(1_700L, currentSession());
+        preferences.edit().putInt("limitMinutes", 30).commit();
+        onMonitor(() -> {
+            invoke(service, "handleEngineCommand",
+                    new Class<?>[]{String.class, long.class, String.class},
+                    FlowForegroundService.ACTION_RELOAD, 0L, "");
+            // Assert before the immediate monitor callback can cover up a lost checkpoint.
+            assertEquals(1_700L, ((BlockStateMachine) getField(service, "machine")).getSessionMs());
+            assertEquals(1_700L, preferences.getLong("sessionMs", 0L));
+            return null;
+        });
+    }
+
+    @Test public void rebootAfterPrefsCommitKeepsFractionAndDoesNotRepeatRoomWrite() throws Exception {
+        String day = "2025-12-16";
+        String key = UsageCheckpoint.key(day, TARGET);
+        preferences.edit().putStringSet(UsageCheckpoint.KEY,
+                Collections.singleton(key + "|1750")).commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> {
+            FlowDao dao = FlowDatabase.get(context).flowDao();
+            assertEquals(1L, dao.usageSeconds(day, TARGET));
+            UsageCheckpoint replay = UsageCheckpoint.read(preferences);
+            replay.apply(dao);
+            replay.apply(dao);
+            assertEquals(1L, dao.usageSeconds(day, TARGET));
+            replay.append(Collections.singletonMap(key, 250L), dao);
+            replay.apply(dao);
+            assertEquals(2L, dao.usageSeconds(day, TARGET));
+            UsageCheckpoint.read(preferences).apply(dao);
+            assertEquals(2L, dao.usageSeconds(day, TARGET));
+            return null;
+        });
+    }
+
+    @Test public void upgradePreservesExistingWholeSecondsAndRejectsInvalidRows() throws Exception {
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> {
+            FlowDao dao = FlowDatabase.get(context).flowDao();
+            String day = "2026-01-08";
+            dao.addUsage(day, TARGET, 123L);
+            preferences.edit().putStringSet(UsageCheckpoint.KEY,
+                    new java.util.HashSet<>(java.util.Arrays.asList(
+                            "broken", "bad|bad|bad", day + "|bad|oops", day + "|bad|-1"))).commit();
+            UsageCheckpoint checkpoint = UsageCheckpoint.read(preferences);
+            assertTrue(checkpoint.isEmpty());
+            checkpoint.append(Collections.singletonMap(UsageCheckpoint.key(day, TARGET), 1_900L), dao);
+            checkpoint.apply(dao);
+            assertEquals(124L, dao.usageSeconds(day, TARGET));
+            checkpoint.trimAfterSuccess("2026-01-09");
+            assertTrue(checkpoint.isEmpty());
+            return null;
+        });
+    }
+
+    @Test public void oldServiceCannotRestoreUsageAfterDataClear() throws Exception {
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> {
+            UsageAccumulator usage = (UsageAccumulator) getField(service, "usageAccumulator");
+            usage.queueInterval(TARGET, 1_000L, 4_000L);
+            FlowForegroundService.invalidateForDataClear();
+            preferences.edit().clear().commit();
+            invoke(service, "persistState", new Class<?>[]{boolean.class}, true);
+            assertTrue(preferences.getAll().isEmpty());
+            return null;
+        });
+    }
+
+    @Test public void delayedMonitorIncludesShortVisitsInLastTenSecondsExactlyOnce() throws Exception {
+        ShadowSystemClock.advanceBy(35_000L, TimeUnit.MILLISECONDS);
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - 24_000L;
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 4_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 15_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 19_500L);
+        ShadowSystemClock.advanceBy(24_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 24_000L));
+        assertEquals(7_500L, currentSession());
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 26_000L));
+        assertEquals(7_500L, currentSession());
+    }
+
+    @Test public void aWallClockJumpCannotInflateReplayedUsage() throws Exception {
+        ShadowSystemClock.advanceBy(40_000L, TimeUnit.MILLISECONDS);
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - 55_000L;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        ShadowSystemClock.advanceBy(15_000L, TimeUnit.MILLISECONDS);
+        assertTrue(!tickAt(start + 55_000L));
+        assertEquals(0L, currentSession());
+    }
+
+    @Test public void recoveredRestChecksVisitsUpToSettlementEvenAfterTimerZero() throws Exception {
+        RestWindow rest = persistActiveRest(918L, REST_REQUIRED_MS + 16_000L);
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        long end = rest.startedAtWallMs + REST_REQUIRED_MS;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, end + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, end + 7_000L);
+        createServiceAndAwaitInitialLoad();
+        assertTrue(tickWithScreenOn());
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(918L, preferences.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
+    }
+
+    @Test public void monitoredRestContinuesCheckingAfterTimerZeroUntilUserSubmits() throws Exception {
+        RestWindow rest = persistActiveRest(919L, REST_REQUIRED_MS - 1_000L);
+        createServiceAndAwaitInitialLoad();
+        long end = rest.startedAtWallMs + REST_REQUIRED_MS;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, end - 10_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, end - 6_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, end + 500L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, end + 2_500L);
+        // Keep the injected elapsed time within Robolectric's wall-clock tolerance.
+        ShadowSystemClock.advanceBy(4_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(end + 3_000L));
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(919L, preferences.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+    }
+
+    private long currentSession() throws Exception {
+        return onMonitor(() -> ((BlockStateMachine) getField(service, "machine")).getSessionMs());
+    }
+
+    private boolean tickWithScreenOn() throws Exception {
+        return tickAt(System.currentTimeMillis());
+    }
+
+    private boolean tickAt(long wallMs) throws Exception {
+        return onMonitor(() -> {
+            setField(service, "screenOn", true);
+            setField(service, "keyguardManager", null);
+            return (Boolean) invoke(service, "tick", new Class<?>[]{long.class, long.class},
+                    wallMs, SystemClock.elapsedRealtime());
+        });
     }
 
     @Test public void pendingRestWindowReplayRecordsVerifiedHistoricalEvidence() throws Exception {
@@ -121,8 +415,6 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         createServiceAndAwaitInitialLoad();
         RestCheatEvidence evidence = resetSessionEvidence();
 
-        assertTrue("valid restored REST must schedule its historical replay",
-                (Boolean) getField(service, "restHistoryReplayPending"));
         assertEquals(BlockStateMachine.State.RESTING,
                 onMonitor(() -> ((BlockStateMachine) getField(service, "machine")).getState()));
 
@@ -142,13 +434,17 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
     }
 
     private RestWindow persistActiveRest(long sessionId) {
+        return persistActiveRest(sessionId, 15_000L);
+    }
+
+    private RestWindow persistActiveRest(long sessionId, long ageMs) {
         // Advance the Robolectric clock so the persisted monotonic anchor remains
         // positive even when the test runner starts elapsedRealtime near zero.
-        ShadowSystemClock.advanceBy(30_000L, TimeUnit.MILLISECONDS);
+        ShadowSystemClock.advanceBy(ageMs + 15_000L, TimeUnit.MILLISECONDS);
         long nowWallMs = System.currentTimeMillis();
         long nowElapsedMs = SystemClock.elapsedRealtime();
-        long startedAtWallMs = nowWallMs - 15_000L;
-        long startedAtElapsedMs = nowElapsedMs - 15_000L;
+        long startedAtWallMs = nowWallMs - ageMs;
+        long startedAtElapsedMs = nowElapsedMs - ageMs;
         int currentBootCount = RestSessionClock.currentBootCount(context);
         assertTrue("Robolectric boot count must be available", currentBootCount >= 0);
 

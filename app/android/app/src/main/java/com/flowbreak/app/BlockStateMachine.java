@@ -126,6 +126,8 @@ public final class BlockStateMachine {
             long leaveResetEvaluationAt
     ) {
 
+        // A new manual REST owns the state even if earlier grace has time left.
+        if (state == State.RESTING) return state;
         if (graceUntil > now) {
             state = State.GRACE;
             leftTargetsAt = 0;
@@ -137,9 +139,6 @@ public final class BlockStateMachine {
             graceUntil = 0;
             state = State.IDLE;
             targetActive = false;
-        }
-        if (state == State.RESTING) {
-            return state;
         }
 
         if (targetInForeground) {
@@ -209,8 +208,17 @@ public final class BlockStateMachine {
         return state;
     }
 
+    State stateAfterCancellation(long limitMs, long now) {
+        return graceUntil > now ? State.GRACE : stateFor(sessionMs, limitMs);
+    }
+
     public State cancelRest(long limitMs) {
-        state = stateFor(sessionMs, limitMs);
+        return cancelRest(limitMs, lastCheckAt);
+    }
+
+    State cancelRest(long limitMs, long now) {
+        state = stateAfterCancellation(limitMs, now);
+        if (state != State.GRACE) graceUntil = 0L;
         return state;
     }
 

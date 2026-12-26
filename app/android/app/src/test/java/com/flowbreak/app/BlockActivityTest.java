@@ -40,6 +40,59 @@ public class BlockActivityTest {
         prefs.edit().clear().commit();
     }
 
+    @Test public void holdShowsProgressAndCannotFinishAfterActivityIsPaused() {
+        TestableBlockActivity activity = launch();
+        BlockPromptView prompt = (BlockPromptView) ((ViewGroup)
+                activity.findViewById(android.R.id.content)).getChildAt(0);
+        java.util.concurrent.atomic.AtomicInteger submitted = new java.util.concurrent.atomic.AtomicInteger();
+        prompt.onEmergencyHold(submitted::incrementAndGet);
+        touch(prompt, android.view.MotionEvent.ACTION_DOWN);
+        advance(4);
+        assertTrue(prompt.emergency.getText().toString().contains("6 秒"));
+        controller.pause();
+        advance(7);
+        assertEquals(0, submitted.get());
+        assertTrue(prompt.emergency.getText().toString().contains("每日一次"));
+    }
+
+    @Test public void holdingRequiresTenUninterruptedSecondsAndDoesNotSubmitTwice() {
+        BlockPromptView prompt = new BlockPromptView(
+                ApplicationProvider.getApplicationContext(), "test.app", 30_000L, true);
+        java.util.concurrent.atomic.AtomicInteger submitted = new java.util.concurrent.atomic.AtomicInteger();
+        prompt.onEmergencyHold(submitted::incrementAndGet);
+        touch(prompt, android.view.MotionEvent.ACTION_DOWN);
+        advance(9);
+        assertEquals(0, submitted.get());
+        touch(prompt, android.view.MotionEvent.ACTION_UP);
+        advance(1);
+        assertEquals(0, submitted.get());
+        touch(prompt, android.view.MotionEvent.ACTION_DOWN);
+        advance(1);
+        prompt.setEmergencyAllowed(false);
+        advance(10);
+        assertEquals(0, submitted.get());
+        prompt.setEmergencyAllowed(true);
+        touch(prompt, android.view.MotionEvent.ACTION_DOWN);
+        advance(10);
+        touch(prompt, android.view.MotionEvent.ACTION_DOWN);
+        advance(10);
+        assertEquals(1, submitted.get());
+    }
+
+    private static void advance(long seconds) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(seconds, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static void touch(BlockPromptView prompt, int action) {
+        android.view.MotionEvent event = android.view.MotionEvent.obtain(0L, 0L, action, 0f, 0f, 0);
+        try {
+            assertTrue(prompt.emergency.dispatchTouchEvent(event));
+        } finally {
+            event.recycle();
+        }
+    }
+
     @Test public void staleRuntimeClosesActivityBeforeRestEntry() {
         TestableBlockActivity activity = launch();
         Button rest = findButton(activity.getWindow().getDecorView());

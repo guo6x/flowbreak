@@ -6,6 +6,28 @@ import org.junit.Test;
 public class BlockStateMachineTest {
     private static final long LIMIT = 100_000L;
 
+    @Test public void manualRestDuringGraceSurvivesLiveAndHistoryUpdates() {
+        BlockStateMachine machine = fresh();
+        machine.completeRest(1_000L, 60_000L);
+        machine.beginRest();
+        assertEquals(BlockStateMachine.State.RESTING, machine.update(true, "one", 20_000L, LIMIT));
+        assertEquals(BlockStateMachine.State.RESTING, machine.update(false, "", 62_000L, LIMIT));
+        assertEquals(0L, machine.getSessionMs());
+        machine.cancelRest(LIMIT);
+        assertEquals(BlockStateMachine.State.IDLE, machine.update(false, "", 63_000L, LIMIT));
+    }
+
+    @Test public void cancellingManualRestPreservesOnlyTheOriginalUnexpiredWindow() {
+        BlockStateMachine machine = fresh();
+        machine.completeRest(1_000L, 60_000L);
+        machine.beginRest();
+        assertEquals(BlockStateMachine.State.GRACE, machine.cancelRest(LIMIT, 60_999L));
+        assertEquals(61_000L, machine.getGraceUntil());
+        machine.beginRest();
+        assertEquals(BlockStateMachine.State.IDLE, machine.cancelRest(LIMIT, 61_000L));
+        assertEquals(0L, machine.getGraceUntil());
+    }
+
     @Test public void mapsThresholdBoundaries() {
         assertEquals(BlockStateMachine.State.IDLE, BlockStateMachine.stateFor(79_999, LIMIT));
         assertEquals(BlockStateMachine.State.PERCEPTION, BlockStateMachine.stateFor(80_000, LIMIT));

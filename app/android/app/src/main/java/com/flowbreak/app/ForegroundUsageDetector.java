@@ -49,6 +49,8 @@ public final class ForegroundUsageDetector {
     private long liveUsageQueryFailureCount;
     private String lastLiveUsageQueryFailureClass = "";
     private boolean lastLiveUsageQuerySucceeded;
+    private long liveWindowStart;
+    private List<TargetSessionGapReconciler.Event> liveTransitions = Collections.emptyList();
     private boolean bootstrapPending = true;
 
     public ForegroundUsageDetector(Context context) {
@@ -90,6 +92,16 @@ public final class ForegroundUsageDetector {
             }
 
             List<ObservedEvent> events = readEvents(begin, now);
+            // Keep only a bounded tail of the query that we already needed for
+            // foreground detection. No second UsageStats read on normal ticks.
+            liveWindowStart = Math.max(begin, now - LATE_EVENT_OVERLAP_MS);
+            List<TargetSessionGapReconciler.Event> tail = new ArrayList<>();
+            for (ObservedEvent event : events) {
+                if (event.timestamp <= liveWindowStart) continue;
+                TargetSessionGapReconciler.Event mapped = toReconciliationEvent(event);
+                if (mapped != null) tail.add(mapped);
+            }
+            liveTransitions = tail;
             lastLiveUsageQuerySucceeded = true;
             lastLiveUsageQueryFailureClass = "";
             updateLastUsageEventAt(events);
@@ -121,6 +133,7 @@ public final class ForegroundUsageDetector {
     /** 重置游标和 tracker（屏幕关闭或重新交互时调用）。 */
     public void reset() {
         tracker.reset();
+        liveTransitions = Collections.emptyList();
         bootstrapPending = true;
         recentSeenEvents.clear();
     }
@@ -153,6 +166,26 @@ public final class ForegroundUsageDetector {
 
     public String getLastLiveUsageQueryFailureClass() {
         return lastLiveUsageQueryFailureClass;
+    }
+
+    /**
+     * Use event boundaries for short visits missed by endpoint sampling.
+     * Fall back to ordinary live detection for incomplete/ambiguous evidence.
+     */
+    TargetSessionGapReconciler.Result liveInterval(long from, long to,
+            String previousPackage, boolean previousTarget, java.util.Set<String> targets,
+            String currentPackage, boolean currentTarget) {
+        if (!lastLiveUsageQuerySucceeded || from < liveWindowStart || from >= to
+                || liveTransitions.isEmpty()
+                || liveTransitions.get(liveTransitions.size() - 1).timestamp <= from) return null;
+        TargetSessionGapReconciler.Result interval = TargetSessionGapReconciler.reconcile(
+                new TargetSessionGapReconciler.Input(from, to, previousPackage, previousTarget,
+                        true, targets, liveTransitions));
+        return interval.status == TargetSessionGapReconciler.Status.SUCCESS
+                && interval.finalInteractionAvailable
+                && interval.finalTargetActive == currentTarget
+                && Objects.equals(interval.finalForegroundPackage, currentPackage)
+                ? interval : null;
     }
 
     public boolean wasLastLiveUsageQuerySuccessful() {

@@ -58,6 +58,16 @@ final class RestCheatEvidence {
         lastObservationAt = Math.max(0L, observedAt);
     }
 
+    /** A complete window includes every earlier poll of this session. */
+    synchronized void recordWindow(
+            boolean paused, boolean present, boolean inTargets, boolean target,
+            long verifiedTargetMs, long observedAt
+    ) {
+        recordLive(paused, present, inTargets, target, verifiedTargetMs, observedAt);
+        sessionHistoricalReplayMs = Math.max(0L, verifiedTargetMs);
+        lastSource = "HISTORICAL_REPLAY";
+    }
+
     /** Replay data is REST anti-cheat evidence only when REST was active. */
     static boolean shouldRecordHistoricalReplay(boolean wasResting, long verifiedTargetMs) {
         // A successful replay with zero target time is still useful provenance:

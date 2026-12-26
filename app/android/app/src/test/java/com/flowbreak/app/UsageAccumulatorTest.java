@@ -2,27 +2,13 @@ package com.flowbreak.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.assertFalse;
-import org.junit.Test;
-
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
+import java.util.Calendar;
 import java.util.Map;
+import org.junit.Test;
 
 public class UsageAccumulatorTest {
     private static final String PKG_A = "com.example.a";
     private static final String PKG_B = "com.example.b";
-
-    /** 记录 sink 调用，便于断言写入次数与秒数。 */
-    private static final class FakeSink implements UsageAccumulator.UsageSink {
-        final List<String> calls = new ArrayList<>();
-
-        @Override public void addUsage(String packageName, long seconds) {
-            calls.add(packageName + ":" + seconds);
-        }
-    }
 
     // ==================== observe ====================
 
@@ -109,116 +95,40 @@ public class UsageAccumulatorTest {
         assertEquals(0L, acc.observe(true, PKG_A, 5_000L));
     }
 
-    // ==================== flush ====================
-
-    @Test public void flushDoesNotWriteBeforeFifteenSecondsWithoutForce() {
+    @Test public void pendingMillisecondsAreKeptUntilCheckpointAndSeparatedByPackage() {
         UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 3_000L);
-        acc.flush(false, 1_000L, false, sink);
-        assertTrue("未满 15 秒不应写入", sink.calls.isEmpty());
-    }
-
-    @Test public void forceFlushWritesImmediately() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 3_000L);
-        acc.flush(true, 1_000L, false, sink);
-        assertEquals(Arrays.asList(PKG_A + ":3"), sink.calls);
-    }
-
-    @Test public void flushWritesOnlyCompleteSecondsAndKeepsRemainder() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        // 1500ms 只写 1 秒，保留 500ms
-        acc.queue(PKG_A, 1_500L);
-        acc.flush(true, 1_000L, false, sink);
-        assertEquals(Arrays.asList(PKG_A + ":1"), sink.calls);
-        Map<String, Long> snap = acc.pendingSnapshot();
-        assertEquals(Long.valueOf(500L), snap.get(PKG_A));
-    }
-
-    @Test public void subsequentAccumulationWithRemainderWritesAnotherSecond() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 1_500L); // 余 500
-        acc.flush(true, 1_000L, false, sink);
-        sink.calls.clear();
-        // 再加 500ms，凑成 1000ms，可再写 1 秒
-        acc.queue(PKG_A, 500L);
-        acc.flush(true, 2_000L, false, sink);
-        assertEquals(Arrays.asList(PKG_A + ":1"), sink.calls);
-        // 余数应为 0
-        Map<String, Long> snap = acc.pendingSnapshot();
-        assertEquals(Long.valueOf(0L), snap.get(PKG_A));
-    }
-
-    @Test public void flushWritesMultiplePackagesSeparately() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 2_500L);
-        acc.queue(PKG_B, 1_200L);
-        acc.flush(true, 1_000L, false, sink);
-        // A 写 2 秒余 500，B 写 1 秒余 200
-        assertTrue(sink.calls.contains(PKG_A + ":2"));
-        assertTrue(sink.calls.contains(PKG_B + ":1"));
-    }
-
-    @Test public void flushIgnoresNonPositiveDuration() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        // queue 时已经过滤非正时长
-        acc.queue(PKG_A, 0L);
-        acc.queue(PKG_A, -100L);
-        acc.flush(true, 1_000L, false, sink);
-        assertTrue(sink.calls.isEmpty());
-    }
-
-    @Test public void dataErasingClearsPendingAndDoesNotWrite() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 5_000L);
-        acc.flush(true, 1_000L, true, sink);
-        assertTrue(sink.calls.isEmpty());
+        acc.queueInterval(PKG_A, 1_000L, 2_500L);
+        acc.queueInterval(PKG_B, 2_500L, 3_500L);
+        acc.queueInterval(PKG_A, 3_500L, 4_200L);
+        Map<String, Long> pending = acc.pendingSnapshot();
+        String day = FlowRepository.dateFor(1_000L);
+        assertEquals(Long.valueOf(2_200L), pending.get(UsageCheckpoint.key(day, PKG_A)));
+        assertEquals(Long.valueOf(1_000L), pending.get(UsageCheckpoint.key(day, PKG_B)));
+        acc.clearPending();
         assertTrue(acc.pendingSnapshot().isEmpty());
+        assertEquals(2, pending.size());
     }
 
-    @Test public void flushDoesNotWriteWhenPendingBelowOneSecond() {
+    @Test public void acrossMidnightKeepsEachDaysOwnMilliseconds() {
+        Calendar midnight = Calendar.getInstance();
+        midnight.clear();
+        midnight.set(2026, Calendar.JANUARY, 2);
+        long boundary = midnight.getTimeInMillis();
         UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 500L);
-        acc.flush(true, 1_000L, false, sink);
-        assertTrue(sink.calls.isEmpty());
-        // 余数保留
-        assertEquals(Long.valueOf(500L), acc.pendingSnapshot().get(PKG_A));
+        acc.queueInterval(PKG_A, boundary - 1_234L, boundary + 2_345L);
+        assertEquals(Long.valueOf(1_234L),
+                acc.pendingSnapshot().get("2026-01-01|" + PKG_A));
+        assertEquals(Long.valueOf(2_345L),
+                acc.pendingSnapshot().get("2026-01-02|" + PKG_A));
     }
 
-    @Test public void repeatedFlushDoesNotDuplicateCommittedSeconds() {
+    @Test public void emptyInvalidAndReversedIntervalsAreIgnored() {
         UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 3_000L);
-        acc.flush(true, 1_000L, false, sink);
-        // 再次 force flush：余数为 0，不应再写
-        sink.calls.clear();
-        acc.flush(true, 2_000L, false, sink);
-        assertTrue(sink.calls.isEmpty());
-    }
-
-    @Test public void queueIgnoresNullOrEmptyPackage() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(null, 1_000L);
-        acc.queue("", 1_000L);
-        acc.flush(true, 1_000L, false, sink);
-        assertTrue(sink.calls.isEmpty());
-    }
-
-    @Test public void flushAfterFifteenSecondIntervalWrites() {
-        UsageAccumulator acc = new UsageAccumulator();
-        FakeSink sink = new FakeSink();
-        acc.queue(PKG_A, 3_000L);
-        // 正好 15 秒后，非 force 也应写入
-        acc.flush(false, 16_000L, false, sink);
-        assertEquals(Arrays.asList(PKG_A + ":3"), sink.calls);
+        acc.queueInterval(null, 0L, 1L);
+        acc.queueInterval("", 0L, 1L);
+        acc.queueInterval(PKG_A, 2L, 1L);
+        acc.queueInterval(PKG_A, 1L, 1L);
+        acc.queueInterval(PKG_A, -1L, 1L);
+        assertTrue(acc.pendingSnapshot().isEmpty());
     }
 }

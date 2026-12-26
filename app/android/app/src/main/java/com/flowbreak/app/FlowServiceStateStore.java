@@ -316,6 +316,22 @@ public final class FlowServiceStateStore {
         );
     }
 
+    /** An explicitly empty set is valid. Missing, malformed and stale snapshots are not. */
+    static Set<String> readRestTargets(SharedPreferences prefs, long sessionId) {
+        if (sessionId <= 0L) return null;
+        java.util.Map<String, ?> snapshot = prefs.getAll();
+        if (!Long.valueOf(sessionId).equals(snapshot.get(
+                FlowForegroundService.PREF_REST_TARGET_SESSION_ID))) return null;
+        Object raw = snapshot.get(FlowForegroundService.PREF_REST_TARGET_APPS);
+        if (!(raw instanceof Set<?>)) return null;
+        Set<String> targets = new HashSet<>();
+        for (Object item : (Set<?>) raw) {
+            if (!(item instanceof String) || ((String) item).trim().isEmpty()) return null;
+            targets.add((String) item);
+        }
+        return targets;
+    }
+
     /**
      * 读取 machine 构造参数和 RESTING 恢复字段。
      * 非法 blockState 值回退为 IDLE。
@@ -330,17 +346,7 @@ public final class FlowServiceStateStore {
             state = BlockStateMachine.State.IDLE;
         }
         long restSessionId = prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L);
-        Set<String> restTargetApps = null;
-        if (restSessionId > 0L
-                && prefs.contains(FlowForegroundService.PREF_REST_TARGET_APPS)
-                && prefs.getLong(FlowForegroundService.PREF_REST_TARGET_SESSION_ID, 0L)
-                        == restSessionId) {
-            Set<String> storedTargets = prefs.getStringSet(
-                    FlowForegroundService.PREF_REST_TARGET_APPS,
-                    Collections.emptySet()
-            );
-            if (storedTargets != null) restTargetApps = new HashSet<>(storedTargets);
-        }
+        Set<String> restTargetApps = readRestTargets(prefs, restSessionId);
         return new MachineSnapshot(
                 state,
                 prefs.getLong("sessionMs", 0L),
@@ -364,11 +370,7 @@ public final class FlowServiceStateStore {
         );
     }
 
-    /**
-     * 持久化 machine 状态和 pullback 快照。
-     * 所有字段写入同一个 Editor，使用 apply()。
-     * 与原 persistState() 行为一致。
-     */
+    /** Writes the monitor snapshot without changing the last committed usage. */
     public void persist(
             BlockStateMachine machine,
             PullbackSessionCoordinator.Snapshot pullback
@@ -382,7 +384,17 @@ public final class FlowServiceStateStore {
             PullbackSessionCoordinator.Snapshot pullback,
             Checkpoint checkpoint
     ) {
+        persistCheckpoint(machine, pullback, checkpoint, null);
+    }
+
+    boolean persistCheckpoint(
+            BlockStateMachine machine,
+            PullbackSessionCoordinator.Snapshot pullback,
+            Checkpoint checkpoint,
+            Set<String> usage
+    ) {
         synchronized (RestSessionClock.LOCK) {
+            if (isDataErasing()) return false;
             SharedPreferences.Editor editor = prefs.edit()
                     .putString("blockState", machine.getState().name())
                     .putLong("sessionMs", machine.getSessionMs())
@@ -406,14 +418,19 @@ public final class FlowServiceStateStore {
                         .putBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, pullback.resolved)
                         .putBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, pullback.success);
             }
+            if (usage != null) {
+                // Both cursors must be durable before advancing the Room usage floor.
+                return RestStateCommit.commitCheckpoint(prefs, editor.putStringSet(UsageCheckpoint.KEY, usage));
+            }
             editor.apply();
+            return true;
         }
     }
 
     /**
      * 自动完成 RESTING -> GRACE 的同步持久化。
      * 使用 commit()，关键状态在服务被杀恢复时不能丢失。
-     * 返回 commit() 的结果，调用方可记录但不改变对外行为。
+     * 当前会话已确认需要取消时，拒绝进入解锁窗口。
      */
     public boolean persistAutoCompletedRest(
             long graceUntil,
@@ -433,13 +450,12 @@ public final class FlowServiceStateStore {
                     FlowForegroundService.PREF_REST_STARTED_BOOT_COUNT, -1
             );
             if (restSessionId <= 0L
+                    || isAutomaticRestCancellationPending(prefs, restSessionId)
                     || !BlockStateMachine.State.RESTING.name().equals(
                             prefs.getString("blockState", BlockStateMachine.State.IDLE.name()))
                     || prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L)
                             != restSessionId
-                    || !prefs.contains(FlowForegroundService.PREF_REST_TARGET_APPS)
-                    || prefs.getLong(FlowForegroundService.PREF_REST_TARGET_SESSION_ID, 0L)
-                            != restSessionId
+                    || readRestTargets(prefs, restSessionId) == null
                     || !RestSessionClock.isValid(
                             restSessionId,
                             prefs.getLong(
@@ -481,11 +497,12 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
                     .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
                     .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, restSessionId)
                     .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, graceUntil);
             preserveQueuedBeginToken(editor, activeBeginRequestToken, sessionBeginRequestToken);
-            boolean committed = editor.commit();
-            return committed;
+            return RestStateCommit.commit(prefs, editor);
           }
         }
     }
@@ -575,7 +592,9 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
-                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID);
+                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID);
             if (checkpoint != null) {
                 editor.putLong("checkpointWallMs", checkpoint.wallMs)
                         .putLong("checkpointElapsedMs", checkpoint.elapsedMs)
@@ -603,7 +622,7 @@ public final class FlowServiceStateStore {
                         nextBeginRequestToken
                 );
             }
-            return editor.commit();
+            return RestStateCommit.commit(prefs, editor);
           }
         }
     }
@@ -684,7 +703,9 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
                     .remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
-                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID);
+                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID);
             if (nextBeginRequestToken != null && !nextBeginRequestToken.isEmpty()) {
                 if (!nextBeginRequestToken.equals(activeBeginRequestToken)) return false;
                 editor.putString(
@@ -716,7 +737,7 @@ public final class FlowServiceStateStore {
                         .putBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS,
                                 pullback.success);
             }
-            return editor.commit();
+            return RestStateCommit.commit(prefs, editor);
           }
         }
     }
@@ -759,6 +780,7 @@ public final class FlowServiceStateStore {
             }
 
             SharedPreferences.Editor editor = prefs.edit()
+                    .putLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, expectedRestSessionId)
                     .putString("blockState", resultingState.name())
                     .putLong("sessionMs", sessionMs)
                     .putLong("graceUntil", graceUntil)
@@ -776,7 +798,9 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
-                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID);
+                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID);
             if (nextBeginRequestToken != null && !nextBeginRequestToken.isEmpty()) {
                 if (!nextBeginRequestToken.equals(activeBeginRequestToken)) return false;
                 editor.putString(
@@ -806,9 +830,55 @@ public final class FlowServiceStateStore {
                         .putBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS,
                                 pullback.success);
             }
-            return editor.commit();
+            return RestStateCommit.commit(prefs, editor);
           }
         }
+    }
+
+    /**
+     * Durably records that a verified REST-cheat cancellation is pending. The
+     * marker is intentionally written before the state transition so a process
+     * death between the two commits still recovers fail-closed.
+     */
+    public boolean markAutomaticRestCancellationPending(
+            long expectedRestSessionId,
+            String expectedActiveBeginRequestToken
+    ) {
+        synchronized (RestSessionClock.LOCK) {
+          synchronized (RestBeginRequestTokenStore.LOCK) {
+            long activeRestSessionId = prefs.getLong(
+                    FlowForegroundService.PREF_REST_SESSION_ID, 0L
+            );
+            String activeBeginRequestToken = prefs.getString(
+                    FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""
+            );
+            if (!BlockStateMachine.State.RESTING.name().equals(
+                            prefs.getString("blockState", BlockStateMachine.State.IDLE.name()))
+                    || expectedRestSessionId <= 0L
+                    || expectedRestSessionId != activeRestSessionId
+                    || !safeToken(expectedActiveBeginRequestToken).equals(
+                            activeBeginRequestToken
+                    )) {
+                return false;
+            }
+            return prefs.edit()
+                    .putBoolean(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, true)
+                    .putLong(
+                            FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID,
+                            expectedRestSessionId
+                    )
+                    .commit();
+          }
+        }
+    }
+
+    static boolean isAutomaticRestCancellationPending(SharedPreferences preferences, long sessionId) {
+        return sessionId > 0L
+                && preferences.getBoolean(
+                        FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, false)
+                && preferences.getLong(
+                        FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID, 0L)
+                        == sessionId;
     }
 
     private static String safeToken(String token) {
@@ -900,7 +970,15 @@ public final class FlowServiceStateStore {
             int startedBootCount
     ) {
         synchronized (RestSessionClock.LOCK) {
+            if (BlockStateMachine.State.RESTING.name().equals(prefs.getString("blockState", ""))
+                    && isAutomaticRestCancellationPending(prefs,
+                            prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L))) {
+                return false;
+            }
             SharedPreferences.Editor editor = prefs.edit()
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID)
                     .putString("blockState", BlockStateMachine.State.RESTING.name())
                     .putLong(FlowForegroundService.PREF_REST_STARTED_AT, startedAt)
                     .putLong(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT, startedAtElapsed)
@@ -928,7 +1006,7 @@ public final class FlowServiceStateStore {
                         FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN,
                         normalizedToken
                 );
-                return RestBeginRequestTokenStore.applySessionIfCurrent(
+                return RestBeginRequestTokenStore.commitSessionIfCurrent(
                         prefs,
                         normalizedToken,
                         editor
@@ -936,10 +1014,9 @@ public final class FlowServiceStateStore {
             }
             synchronized (RestBeginRequestTokenStore.LOCK) {
                 editor.remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
-                        .putString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, "")
-                        .apply();
+                        .putString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, "");
+                return RestStateCommit.commit(prefs, editor);
             }
-            return true;
         }
     }
 
@@ -970,7 +1047,9 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
                     .remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
                     .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
-                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID);
+                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID);
             preserveQueuedBeginToken(editor, activeBeginRequestToken, sessionBeginRequestToken);
             editor.apply();
           }

@@ -91,6 +91,35 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         preferences.edit().clear().commit();
     }
 
+    @Test public void pendingCancellationIsRetriedEvenWithMonitoringPausedAndTargetsCleared()
+            throws Exception {
+        preferences.edit()
+                .putBoolean("monitoringEnabled", false)
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, Collections.emptySet()).commit();
+        FlowServiceStateStore store = new FlowServiceStateStore(context);
+        long now = System.currentTimeMillis();
+        long elapsed = Math.max(1L, SystemClock.elapsedRealtime());
+        assertTrue(store.persistBeginRest(now, 180_000L, 903L, false, true, SAFE, "",
+                Collections.singleton(TARGET), elapsed, RestSessionClock.currentBootCount(context)));
+        assertTrue(store.markAutomaticRestCancellationPending(903L, ""));
+        assertTrue(RestBeginRequestTokenStore.persistLatestRequest(preferences, "next-request"));
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> {
+            Method tick = FlowForegroundService.class.getDeclaredMethod("tick", long.class, long.class);
+            tick.setAccessible(true);
+            tick.invoke(service, now + 1L, elapsed + 1L);
+            return null;
+        });
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertFalse(preferences.contains(FlowForegroundService.PREF_REST_SESSION_ID));
+        assertFalse(preferences.contains(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING));
+        assertFalse(preferences.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
+        assertEquals(903L, new NativeFlowServiceController(context).blockState(preferences)
+                .getLong("interruptedRestSessionId"));
+        assertEquals("next-request", preferences.getString(
+                FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""));
+    }
+
     @Test public void integrityFailureCancelsPersistedRestThroughTheService() throws Exception {
         long nowWall = System.currentTimeMillis();
         long nowElapsed = Math.max(1L, SystemClock.elapsedRealtime());
@@ -263,6 +292,10 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         assertTrue("fixture must start with a fresh heartbeat",
                 FlowForegroundService.getLastCompletedMonitorTickElapsedMs() > 0L);
 
+        preferences.edit().putString("blockState", "IDLE").putLong("sessionMs", 8_000L).commit();
+        setStaticField(FlowForegroundService.class, "staticSessionMs", 13_500L);
+        NativeFlowServiceController bridge = new NativeFlowServiceController(context);
+        assertEquals(13L, bridge.blockState(preferences).getLong("sessionSeconds"));
         onMonitor(() -> {
             reloadServiceConfiguration();
             return null;
@@ -272,11 +305,14 @@ public class FlowForegroundServiceIntegrityRegressionTest {
                 0L, FlowForegroundService.getLastCompletedMonitorTickElapsedMs());
         assertEquals("HEARTBEAT_MISSING",
                 FlowForegroundService.getCurrentProtectionRuntimeHealth().reason);
+        assertEquals(8L, bridge.blockState(preferences).getLong("sessionSeconds"));
     }
 
     @Test public void stoppingMonitoringKeepsRuntimeSnapshotInSyncWithPersistedState()
             throws Exception {
         createServiceAndAwaitInitialLoad();
+        // Mirror NativeFlowPlugin.stopService: user intent is durable before dispatch.
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
         onMonitor(() -> {
             Method stop = FlowForegroundService.class.getDeclaredMethod(
                     "stopMonitoring", int.class
@@ -287,7 +323,7 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         });
 
         Set<String> persistedTargets = PreferenceUtils.getMigratedTargetApps(preferences);
-        assertFalse("the stop command should persist monitoring disabled",
+        assertFalse("the stop command should keep monitoring disabled",
                 preferences.getBoolean("monitoringEnabled", true));
         FlowForegroundService.RuntimeConfigurationMatch match =
                 FlowForegroundService.compareRuntimeConfiguration(
@@ -474,7 +510,7 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         FlowForegroundService staleService = service;
         Object staleMonitorThread = getField(staleService, "monitorThread");
         UsageAccumulator pendingUsage = new UsageAccumulator();
-        pendingUsage.queue(TARGET, 5_000L);
+        pendingUsage.queueInterval(TARGET, 1_000L, 6_000L);
         setField(staleService, "usageAccumulator", pendingUsage);
 
         try {
@@ -482,16 +518,16 @@ public class FlowForegroundServiceIntegrityRegressionTest {
             service = serviceController.get();
             onMonitor(() -> null);
 
-            Method flushPendingUsage = FlowForegroundService.class.getDeclaredMethod(
-                    "flushPendingUsage", boolean.class
+            Method persist = FlowForegroundService.class.getDeclaredMethod(
+                    "persistState", boolean.class
             );
-            flushPendingUsage.setAccessible(true);
-            flushPendingUsage.invoke(staleService, true);
+            persist.setAccessible(true);
+            persist.invoke(staleService, true);
 
             assertEquals(
                     "an obsolete service must retain, not enqueue, its pending usage tail",
                     Long.valueOf(5_000L),
-                    pendingUsage.pendingSnapshot().get(TARGET)
+                    pendingUsage.pendingSnapshot().get(UsageCheckpoint.key(FlowRepository.dateFor(1_000L), TARGET))
             );
         } finally {
             staleController.destroy();

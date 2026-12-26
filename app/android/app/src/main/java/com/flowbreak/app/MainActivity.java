@@ -3,6 +3,7 @@ package com.flowbreak.app;
 import android.content.Intent;
 import android.content.Context;
 import android.os.Bundle;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -13,7 +14,8 @@ public class MainActivity extends BridgeActivity {
         // super.onCreate() 之后再往 builder 加 plugin 不会被包含进去
         registerPlugin(NativeFlowPlugin.class);
         super.onCreate(savedInstanceState);
-        handleIntent(getIntent());
+        getOnBackPressedDispatcher().addCallback(this, webBack);
+        if (savedInstanceState == null) handleIntent(getIntent());
     }
 
     @Override
@@ -23,25 +25,36 @@ public class MainActivity extends BridgeActivity {
         handleIntent(intent);
     }
 
-    @Override
-    public void onBackPressed() {
-        // 系统返回键不经过 Web 端 history API（Capacitor 默认直接结束 Activity）。
-        // 先询问 Web 层当前页面是否有未保存修改：返回 true 表示页面已消费
-        // （例如弹出"有未保存的修改"确认框），否则保持默认退出行为。
-        if (getBridge() != null && getBridge().getWebView() != null) {
+    // Android gesture navigation and physical Back both enter the dispatcher.
+    private final OnBackPressedCallback webBack = new OnBackPressedCallback(true) {
+        private boolean waiting;
+
+        @Override public void handleOnBackPressed() {
+            if (waiting) return;
+            if (getBridge() == null || getBridge().getWebView() == null) {
+                fallBack();
+                return;
+            }
+            waiting = true;
             getBridge().getWebView().evaluateJavascript(
-                    "window.__flowbreakHandleBack && window.__flowbreakHandleBack();",
+                    "(window.__flowbreakHandleBack && window.__flowbreakHandleBack()) || "
+                            + "(window.__flowbreakNavigateBack && window.__flowbreakNavigateBack()) || false",
                     value -> {
-                        String result = value == null ? "" : value.trim();
-                        if (!"true".equals(result)) {
-                            MainActivity.super.onBackPressed();
-                        }
+                        waiting = false;
+                        if (!isFinishing() && !isDestroyed() && !"true".equals(value)) fallBack();
                     }
             );
-            return;
         }
-        super.onBackPressed();
-    }
+
+        private void fallBack() {
+            setEnabled(false);
+            try {
+                getOnBackPressedDispatcher().onBackPressed();
+            } finally {
+                setEnabled(true);
+            }
+        }
+    };
 
     @Override
     public void onResume() {
@@ -57,20 +70,24 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    static String takeNavigation(Intent intent) {
+        if (intent == null) return null;
+        String destination = intent.getStringExtra("navigateTo");
+        intent.removeExtra("navigateTo");
+        if (destination == null) return null;
+        String path = destination.startsWith("/") ? destination : "/" + destination;
+        return "/rest".equals(path) || "/dashboard".equals(path) ? path : null;
+    }
+
     private void handleIntent(Intent intent) {
-        if (intent == null) return;
-        String navigateTo = intent.getStringExtra("navigateTo");
-        if (navigateTo != null && !navigateTo.isEmpty()) {
-            String path = navigateTo.startsWith("/") ? navigateTo : "/" + navigateTo;
-            if (!"/rest".equals(path) && !"/dashboard".equals(path)) return;
-            // Persist before touching the WebView. A fixed delay can lose the
-            // event on a cold start while React is still loading.
-            getSharedPreferences("FlowBreakPrefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("pendingNavigation", path)
-                    .apply();
-            dispatchPendingNavigation();
+        String path = takeNavigation(intent);
+        if (path == null) return;
+        // Persist before touching the WebView. A cold start may still be loading React.
+        synchronized (NativeFlowDataManager.NAVIGATION_LOCK) {
+            getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE)
+                    .edit().putString("pendingNavigation", path).apply();
         }
+        dispatchPendingNavigation();
     }
 
     private void dispatchPendingNavigation() {

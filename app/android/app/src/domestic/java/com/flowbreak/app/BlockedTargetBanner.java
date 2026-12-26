@@ -80,12 +80,14 @@ final class BlockedTargetBanner {
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setGravity(Gravity.CENTER_VERTICAL);
         root.setPadding(dp(16), dp(10), dp(16), dp(10));
-        root.setBackgroundColor(Color.argb(235, 244, 67, 54));
+        root.setBackgroundColor(Color.rgb(29, 77, 58));
 
         TextView message = new TextView(context);
         message.setText(appLabel(packageName) + " 已暂停 · 请先休息");
         message.setTextColor(Color.WHITE);
         message.setTextSize(14);
+        message.setMaxLines(2);
+        message.setEllipsize(android.text.TextUtils.TruncateAt.END);
         message.setPadding(0, 0, dp(10), 0);
         root.addView(message, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -93,15 +95,22 @@ final class BlockedTargetBanner {
 
         Button rest = new Button(context);
         rest.setText("开始休息");
-        rest.setTextColor(Color.WHITE);
-        rest.setTextSize(13);
-        rest.setBackgroundColor(Color.rgb(50, 145, 87));
+        rest.setTextColor(Color.rgb(23, 75, 55));
+        rest.setTextSize(14);
+        rest.setPadding(dp(12), dp(10), dp(12), dp(10));
+        rest.setMinHeight(dp(48));
+        rest.setBackgroundTintList(null);
+        android.graphics.drawable.GradientDrawable background =
+                new android.graphics.drawable.GradientDrawable();
+        background.setColor(Color.rgb(235, 250, 240));
+        background.setCornerRadius(dp(14));
+        rest.setBackground(background);
         rest.setOnClickListener(v -> {
             dismiss();
             listener.onStartRest();
         });
         root.addView(rest, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
         return root;
     }

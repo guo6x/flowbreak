@@ -10,11 +10,9 @@ import android.util.Log;
 import android.os.Handler;
 import android.provider.Settings;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
@@ -23,7 +21,6 @@ import java.util.Locale;
  * 悬浮层控制器，封装 blocker 全屏层、warning 顶部浮条、grace 底部倒计时条。
  *
  * 从 FlowForegroundService 抽取，保持原有：
- * - 所有颜色、字号、padding、文案
  * - TYPE_APPLICATION_OVERLAY 和旧版本 TYPE_PHONE
  * - LayoutParams flags
  * - warning 顶部 y=40dp，grace 底部 y=40dp
@@ -31,7 +28,7 @@ import java.util.Locale;
  * - grace 已存在时只更新文字
  * - 无 overlay 权限时打开 BlockActivity
  * - addView 失败时 fallback
- * - 紧急长按 10 秒 Runnable
+ * - 紧急长按 10 秒，用户松开时取消
  * - 紧急长按由 Service 异步确认；结果仅作用于发起请求的 blocker generation
  *
  * 控制器不持有 Service 或 Activity，通过 Callbacks 回调业务。
@@ -50,7 +47,6 @@ public final class FlowOverlayController {
     private volatile int warningBarLevel; // 0=无, 1=80%, 2=100%
     private volatile View graceCountdownBar;
     private volatile TextView graceCountdownText;
-    private volatile Runnable emergencyRunnable;
     private volatile long pendingEmergencyUnlockId;
     private long nextEmergencyUnlockId;
 
@@ -102,11 +98,7 @@ public final class FlowOverlayController {
                 handler.post(() -> {
                     if (blockerView != existingBlocker
                             || blockerEmergencyAction != emergencyAction) return;
-                    if (!allowEmergency && emergencyRunnable != null) {
-                        handler.removeCallbacks(emergencyRunnable);
-                        emergencyRunnable = null;
-                    }
-                    emergencyAction.setVisibility(allowEmergency ? View.VISIBLE : View.GONE);
+                    ((BlockPromptView) existingBlocker).setEmergencyAllowed(allowEmergency);
                 });
             }
             return;
@@ -120,50 +112,11 @@ public final class FlowOverlayController {
             return;
         }
         handler.post(() -> {
-            LinearLayout root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setGravity(Gravity.CENTER);
-            root.setPadding(dp(28), dp(48), dp(28), dp(48));
-            root.setBackgroundColor(Color.rgb(245, 248, 245));
-
-            TextView title = text("先休息，再继续", 28, Color.rgb(24, 45, 33));
-            title.setGravity(Gravity.CENTER);
-            root.addView(title);
-
-            TextView detail = text(
-                    appLabel(packageName) + " 已暂停\n连续使用 "
-                            + Math.max(1, sessionMs / 60_000L)
-                            + " 分钟 · 完成休息可解锁 10 分钟",
-                    16,
-                    Color.rgb(83, 101, 91)
-            );
-            detail.setGravity(Gravity.CENTER);
-            detail.setPadding(0, dp(18), 0, dp(28));
-            root.addView(detail);
-
-            Button rest = new Button(context);
-            rest.setText("开始休息");
-            rest.setTextSize(17);
-            rest.setTextColor(Color.WHITE);
-            rest.setBackgroundColor(Color.rgb(50, 145, 87));
-            rest.setOnClickListener(v -> callbacks.onStartRest());
-            root.addView(rest, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(56)
-            ));
-
-            TextView emergency = text(
-                    "紧急使用（长按 10 秒，每日一次）",
-                    13,
-                    Color.rgb(150, 73, 62)
-            );
-            emergency.setGravity(Gravity.CENTER);
-            emergency.setPadding(0, dp(28), 0, dp(20));
-            emergency.setOnTouchListener((v, event) ->
-                    handleEmergencyTouch(event, root, generation));
-            emergency.setVisibility(allowEmergency ? View.VISIBLE : View.GONE);
-            root.addView(emergency, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(72)
-            ));
+            BlockPromptView root = new BlockPromptView(context, packageName, sessionMs, allowEmergency);
+            root.rest.setOnClickListener(v -> {
+                if (isCurrentBlocker(root, generation)) callbacks.onStartRest();
+            });
+            root.onEmergencyHold(() -> submitEmergency(root, generation));
 
             int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -182,7 +135,7 @@ public final class FlowOverlayController {
                 if (!blockerGeneration.isCurrent(generation)
                         || blockerView != null) return;
                 blockerView = root;
-                blockerEmergencyAction = emergency;
+                blockerEmergencyAction = root.emergency;
                 try {
                     windowManager.addView(root, params);
                 } catch (Exception ignored) {
@@ -197,44 +150,18 @@ public final class FlowOverlayController {
         });
     }
 
-    /** 紧急长按触摸处理，保持原有 10 秒 Runnable 顺序。 */
-    private boolean handleEmergencyTouch(
-            MotionEvent event,
-            View expectedBlocker,
-            long expectedBlockerGeneration
-    ) {
-        if (!isCurrentBlocker(expectedBlocker, expectedBlockerGeneration)) return true;
-        if (event.getAction() == MotionEvent.ACTION_DOWN) {
-            if (pendingEmergencyUnlockId != 0L || emergencyRunnable != null) return true;
-            emergencyRunnable = () -> {
-                emergencyRunnable = null;
-                if (!isCurrentBlocker(expectedBlocker, expectedBlockerGeneration)
-                        || pendingEmergencyUnlockId != 0L) return;
-                long requestId = ++nextEmergencyUnlockId;
-                if (requestId == 0L) requestId = ++nextEmergencyUnlockId;
-                pendingEmergencyUnlockId = requestId;
-                final long unlockRequestId = requestId;
-                callbacks.onEmergencyLongPress(unlocked -> handler.post(() ->
-                        completeEmergencyUnlock(
-                                expectedBlocker,
-                                expectedBlockerGeneration,
-                                unlockRequestId,
-                                unlocked
-                        )));
-            };
-            handler.postDelayed(emergencyRunnable, 10_000L);
-        } else if (event.getAction() == MotionEvent.ACTION_UP
-                || event.getAction() == MotionEvent.ACTION_CANCEL) {
-            if (emergencyRunnable != null) {
-                handler.removeCallbacks(emergencyRunnable);
-                emergencyRunnable = null;
-            }
-        }
-        return true;
+    private void submitEmergency(BlockPromptView view, long generation) {
+        if (!isCurrentBlocker(view, generation) || pendingEmergencyUnlockId != 0L) return;
+        long requestId = ++nextEmergencyUnlockId;
+        if (requestId == 0L) requestId = ++nextEmergencyUnlockId;
+        pendingEmergencyUnlockId = requestId;
+        final long submittedId = requestId;
+        callbacks.onEmergencyLongPress(unlocked -> handler.post(() ->
+                completeEmergencyUnlock(view, generation, submittedId, unlocked)));
     }
 
     private void completeEmergencyUnlock(
-            View expectedBlocker,
+            BlockPromptView expectedBlocker,
             long expectedBlockerGeneration,
             long requestId,
             boolean unlocked
@@ -245,7 +172,10 @@ public final class FlowOverlayController {
         }
         pendingEmergencyUnlockId = 0L;
         if (unlocked) dismissBlocker();
-        else callbacks.onEmergencyExhausted();
+        else {
+            expectedBlocker.unlockFailed();
+            callbacks.onEmergencyExhausted();
+        }
     }
 
     private boolean isCurrentBlocker(View expectedBlocker, long expectedGeneration) {
@@ -254,8 +184,6 @@ public final class FlowOverlayController {
 
     public void dismissBlocker() {
         blockerGeneration.invalidate();
-        if (emergencyRunnable != null) handler.removeCallbacks(emergencyRunnable);
-        emergencyRunnable = null;
         pendingEmergencyUnlockId = 0L;
         final View view;
         synchronized (blockerGeneration) {
@@ -265,14 +193,14 @@ public final class FlowOverlayController {
             blockerEmergencyAction = null;
         }
         handler.post(() -> {
+            ((BlockPromptView) view).cancelHold();
             try { windowManager.removeView(view); } catch (Exception ignored) { }
         });
     }
 
     /**
      * 渐进式提醒浮条。
-     * level 1 (PERCEPTION 80%): 橙色
-     * level 2 (COGNITION 100%): 红色
+     * level 1 (PERCEPTION 80%) 提醒，level 2 (COGNITION 100%) 即将暂停。
      */
     public void showWarningBar(int level, long sessionMs, int limitMinutes) {
         if (warningBar != null && warningBarLevel == level) return;
@@ -290,7 +218,7 @@ public final class FlowOverlayController {
             root.setPadding(dp(20), dp(12), dp(20), dp(12));
 
             GradientDrawable bg = new GradientDrawable();
-            int color = level == 1 ? Color.rgb(255, 152, 0) : Color.rgb(244, 67, 54);
+            int color = level == 1 ? Color.rgb(32, 99, 77) : Color.rgb(147, 66, 27);
             bg.setColor(color);
             bg.setCornerRadius(dp(12));
             root.setBackground(bg);
@@ -298,15 +226,12 @@ public final class FlowOverlayController {
             TextView msg = new TextView(context);
             msg.setTextColor(Color.WHITE);
             msg.setTextSize(14);
-            int usedMin = (int) (sessionMs / 60_000L);
-            int limitMin = limitMinutes;
-            int pct = limitMin > 0 ? (int) (usedMin * 100 / limitMin) : 0;
+            msg.setGravity(Gravity.CENTER);
             if (level == 1) {
-                msg.setText("已用 " + pct + "% · 准备休息了");
+                msg.setText("用时已达 80% · 准备休息一下");
             } else {
-                msg.setText("已用满 " + limitMin + " 分钟 · 即将暂停，请尽快完成一次休息");
+                msg.setText("已用满 " + limitMinutes + " 分钟 · 请准备保存进度");
             }
-            msg.setShadowLayer(2, 1, 1, Color.argb(80, 0, 0, 0));
             root.addView(msg, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             ));
@@ -320,6 +245,7 @@ public final class FlowOverlayController {
                     type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
             );
@@ -380,13 +306,14 @@ public final class FlowOverlayController {
             root.setPadding(dp(20), dp(10), dp(20), dp(10));
 
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.argb(220, 244, 67, 54));
+            bg.setColor(Color.rgb(33, 76, 61));
             bg.setCornerRadius(dp(10));
             root.setBackground(bg);
 
             TextView msg = new TextView(context);
             msg.setTextColor(Color.WHITE);
-            msg.setTextSize(13);
+            msg.setGravity(Gravity.CENTER);
+            msg.setTextSize(14);
             msg.setText(countdown);
             root.addView(msg, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -402,6 +329,7 @@ public final class FlowOverlayController {
                     type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
             );
@@ -460,8 +388,6 @@ public final class FlowOverlayController {
 
     /** 移除所有 Handler 回调（onDestroy 时调用）。 */
     public void clearCallbacks() {
-        if (emergencyRunnable != null) handler.removeCallbacks(emergencyRunnable);
-        emergencyRunnable = null;
         pendingEmergencyUnlockId = 0L;
         blockerGeneration.invalidate();
         warningBarGeneration.invalidate();
@@ -501,25 +427,7 @@ public final class FlowOverlayController {
         }
     }
 
-    private TextView text(String value, int sp, int color) {
-        TextView view = new TextView(context);
-        view.setText(value);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        return view;
-    }
-
     private int dp(int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
-    }
-
-    private String appLabel(String packageName) {
-        try {
-            return context.getPackageManager().getApplicationLabel(
-                    context.getPackageManager().getApplicationInfo(packageName, 0)
-            ).toString();
-        } catch (Exception ignored) {
-            return packageName == null ? "目标应用" : packageName;
-        }
     }
 }

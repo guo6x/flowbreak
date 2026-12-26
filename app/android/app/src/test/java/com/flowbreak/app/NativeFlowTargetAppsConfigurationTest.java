@@ -53,6 +53,56 @@ public class NativeFlowTargetAppsConfigurationTest {
         preferences.edit().clear().commit();
     }
 
+    @Test public void launchRestoresConfiguredRuntimeOnlyOnceWithoutRewritingSettings() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true)
+                .putInt("limitMinutes", 35).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        Intent intent = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+        assertNotNull(intent);
+        assertEquals(FlowForegroundService.ACTION_RELOAD, intent.getAction());
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        assertEquals(35, preferences.getInt("limitMinutes", 0));
+    }
+
+    @Test public void launchDoesNotUndoUserPauseOrTriggerStop() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", false).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        assertFalse(preferences.getBoolean("monitoringEnabled", true));
+    }
+
+    @Test public void pausedRestMayRestartVerificationWithoutTurningOnMonitoring() {
+        preferences.edit().putBoolean("monitoringEnabled", false)
+                .putString("blockState", "RESTING")
+                .putLong(FlowForegroundService.PREF_REST_SESSION_ID, 19L).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        Intent intent = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+        assertNotNull(intent);
+        assertEquals(FlowForegroundService.ACTION_RELOAD, intent.getAction());
+        assertFalse(preferences.getBoolean("monitoringEnabled", true));
+        assertEquals(19L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+    }
+
+    @Test public void missingPermissionsPreventColdLaunchWithoutErasingIntent() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        assertTrue(preferences.getBoolean("monitoringEnabled", false));
+    }
+
     @Test public void freshTargetSelectionDoesNotGrantBootActivationEligibility() {
         RecordingCall call = saveTargets(TARGET);
 

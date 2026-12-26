@@ -35,6 +35,7 @@ public class NativeFlowPlugin extends Plugin {
     private NativeFlowStatisticsService statisticsService;
     private NativeFlowDataManager dataManager;
     private NativeFlowRestCoordinator restCoordinator;
+    private boolean launchChecked;
 
     private SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -169,6 +170,37 @@ public class NativeFlowPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         notifyListeners("permissionsChanged", permissions.permissionState(), true);
+        restoreConfiguredRuntimeOnLaunch();
+    }
+
+    /**
+     * One foreground launch attempt, without rewriting the user's intent from
+     * localStorage. A paused monitor may only be resumed to verify its own REST.
+     */
+    void restoreConfiguredRuntimeOnLaunch() {
+        if (launchChecked) return;
+        launchChecked = true;
+        try {
+            SharedPreferences current = prefs();
+            if (FlowForegroundService.isProtectionServiceRuntimeActive()
+                    || !permissions.isProtectionRuntimeAvailable()
+                    || !permissions.isBackgroundStabilitySatisfied()) return;
+            boolean enabled = current.getBoolean("monitoringEnabled", true);
+            boolean configured = current.getBoolean("serviceConfigured", false);
+            boolean hasRest = BlockStateMachine.State.RESTING.name().equals(
+                    current.getString("blockState", ""))
+                    && current.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L) > 0L;
+            if (enabled) {
+                if (!configured || !permissions.evaluateCorePrerequisites(
+                        true, PreferenceUtils.getMigratedTargetApps(current).size()).isAllowed()) return;
+            } else if (!hasRest || !permissions.hasUsageStats()) {
+                return;
+            }
+            dispatchServiceAction(FlowForegroundService.ACTION_RELOAD);
+        } catch (RuntimeException error) {
+            // No retry loop. The dashboard can offer an explicit recovery.
+            Log.w("NativeFlowPlugin", "Could not restore monitor at launch", error);
+        }
     }
 
     @Override
@@ -245,17 +277,17 @@ public class NativeFlowPlugin extends Plugin {
                 editor.putStringSet(PreferenceUtils.PREF_TARGET_APPS, requestedTargets);
             }
             editor.apply();
-            serviceController.sendAction(FlowForegroundService.ACTION_START);
+            dispatchServiceAction(FlowForegroundService.ACTION_START);
             call.resolve();
         } catch (Exception error) {
-            call.reject("保护服务启动失败", error);
+            call.reject("保护服务启动失败，请在首页确认当前状态。", error);
         }
     }
 
     @PluginMethod public void stopService(PluginCall call) {
         try {
             prefs().edit().putBoolean("monitoringEnabled", false).apply();
-            serviceController.sendAction(FlowForegroundService.ACTION_STOP);
+            dispatchServiceAction(FlowForegroundService.ACTION_STOP);
             call.resolve();
         } catch (Exception error) {
             call.reject("保护服务停止失败", error);

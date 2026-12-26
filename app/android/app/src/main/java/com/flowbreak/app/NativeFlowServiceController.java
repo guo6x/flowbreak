@@ -66,10 +66,17 @@ public final class NativeFlowServiceController {
     }
 
     /**
-     * 读取当前阻断状态。优先返回 SharedPreferences 中持久化的值，
-     * 缺失时回退到 FlowForegroundService 的内存静态值。
+     * 会话身份和状态以持久化结果为准，连续使用时间可读取同状态的实时计数。
      */
     public JSObject blockState(SharedPreferences prefs) {
+        synchronized (RestSessionClock.LOCK) {
+            synchronized (RestBeginRequestTokenStore.LOCK) {
+                return readBlockState(prefs);
+            }
+        }
+    }
+
+    private JSObject readBlockState(SharedPreferences prefs) {
         JSObject result = new JSObject();
         String state = prefs.getString(
                 "blockState", FlowForegroundService.getState().name()
@@ -91,6 +98,12 @@ public final class NativeFlowServiceController {
         );
         long nowWallMs = System.currentTimeMillis();
         long nowElapsedMs = SystemClock.elapsedRealtime();
+        long graceUntil = prefs.getLong("graceUntil", FlowForegroundService.getGraceUntil());
+        if (BlockStateMachine.State.GRACE.name().equals(state) && graceUntil <= nowWallMs
+                && !prefs.getBoolean("monitoringEnabled", true)) {
+            state = BlockStateMachine.State.IDLE.name();
+            graceUntil = 0L;
+        }
         boolean restClockValid = !BlockStateMachine.State.RESTING.name().equals(state)
                 || RestSessionClock.isValid(
                         restSessionId,
@@ -114,18 +127,21 @@ public final class NativeFlowServiceController {
         long remainingSeconds = remainingMs / 1000L
                 + (remainingMs % 1000L == 0L ? 0L : 1L);
         result.put("state", state);
-        result.put("sessionSeconds", prefs.getLong(
-                "sessionMs", FlowForegroundService.getSessionSeconds() * 1000L
-        ) / 1000L);
-        result.put("graceUntil", prefs.getLong(
-                "graceUntil", FlowForegroundService.getGraceUntil()
-        ));
+        result.put("sessionSeconds", FlowForegroundService.displaySessionSeconds(state,
+                prefs.getLong("sessionMs", FlowForegroundService.getSessionSeconds() * 1000L)));
+        result.put("graceUntil", graceUntil);
         result.put("blockedPackage", prefs.getString(
                 "blockedPackage", FlowForegroundService.getBlockedPackage()
         ));
         result.put("restStartedAt", restStartedAt);
         result.put("restRequiredSeconds", restRequiredMs / 1000L);
         result.put("restSessionId", restSessionId);
+        result.put("restCancellationPending",
+                FlowServiceStateStore.isAutomaticRestCancellationPending(prefs, restSessionId));
+        result.put("completedRestSessionId", prefs.getLong(
+                FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
+        result.put("interruptedRestSessionId", prefs.getLong(
+                FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
         result.put("restClockValid", restClockValid);
         result.put("restRemainingMs", remainingMs);
         result.put("restRemainingSeconds", remainingSeconds);

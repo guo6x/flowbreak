@@ -320,6 +320,7 @@ public final class NativeFlowDataManager {
             throw new IllegalStateException("无法准备本地数据清除");
         }
         try {
+            FlowForegroundService.invalidateForDataClear();
             serviceController.stopService();
             FlowRepository.get(context).clearAllBlocking();
             deleteRecursively(new File(context.getCacheDir(), "exports"));
@@ -343,15 +344,27 @@ public final class NativeFlowDataManager {
         return result;
     }
 
+    static final Object NAVIGATION_LOCK = new Object();
+
     /**
      * 读取并清除 pendingNavigation。
      * 返回 path 字段（空字符串表示无待处理导航）。
      */
     public JSObject consumePendingNavigation(SharedPreferences prefs) {
-        String path = prefs.getString("pendingNavigation", "");
-        prefs.edit().remove("pendingNavigation").apply();
+        String path;
+        synchronized (NAVIGATION_LOCK) {
+            path = prefs.getString("pendingNavigation", "");
+            if (path != null && !path.isEmpty()) prefs.edit().remove("pendingNavigation").apply();
+        }
+        // Old alerts may outlive a block. Opening one must never create a new manual REST.
+        if ("/rest".equals(path)) {
+            String state = prefs.getString("blockState", "");
+            if (!"BLOCKED".equals(state) && !"RESTING".equals(state)) path = "/dashboard";
+        } else if (!"/dashboard".equals(path)) {
+            path = "";
+        }
         JSObject result = new JSObject();
-        result.put("path", path == null ? "" : path);
+        result.put("path", path);
         return result;
     }
 

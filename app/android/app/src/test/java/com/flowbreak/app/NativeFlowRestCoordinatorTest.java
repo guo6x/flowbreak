@@ -51,6 +51,14 @@ public class NativeFlowRestCoordinatorTest {
     }
 
     @Test public void completedRestKeepsAQueuedNewBeginTokenForTheNextSession() throws Exception {
+        checkCompletionWithPendingCancellation(false);
+    }
+
+    @Test public void pendingCancellationRefusesUnlockBeforeRewardWrites() throws Exception {
+        checkCompletionWithPendingCancellation(true);
+    }
+
+    private void checkCompletionWithPendingCancellation(boolean sameSession) throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         Settings.Global.putInt(
                 context.getContentResolver(), Settings.Global.BOOT_COUNT, 12
@@ -84,7 +92,29 @@ public class NativeFlowRestCoordinatorTest {
                 .putStringSet(FlowForegroundService.PREF_REST_TARGET_APPS,
                         java.util.Collections.singleton("com.example.target"))
                 .putLong(FlowForegroundService.PREF_REST_TARGET_SESSION_ID, sessionId)
+                .putBoolean(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, true)
+                .putLong(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID,
+                        sameSession ? sessionId : sessionId - 1L)
                 .commit();
+
+        if (sameSession) {
+            try {
+                runOnWorker(() -> new NativeFlowRestCoordinator(context)
+                        .complete(prefs, "breathe", sessionId));
+                fail("a confirmed cancellation must never award a rest");
+            } catch (ExecutionException expected) {
+                assertTrue(expected.getCause()
+                        instanceof NativeFlowRestCoordinator.RestPendingException);
+            }
+            assertEquals("RESTING", prefs.getString("blockState", ""));
+            assertTrue(prefs.getBoolean(
+                    FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, false));
+            assertFalse(prefs.contains("dbRestRecordedSessionId"));
+            int recorded = runOnWorker(() -> FlowDatabase.get(context).flowDao()
+                    .countEventsSince("rest_complete", 0L));
+            assertEquals(0, recorded);
+            return;
+        }
 
         NativeFlowRestCoordinator.Result result = runOnWorker(
                 () -> new NativeFlowRestCoordinator(context)
@@ -98,6 +128,41 @@ public class NativeFlowRestCoordinatorTest {
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN));
         assertEquals(BlockStateMachine.State.GRACE.name(),
                 prefs.getString("blockState", ""));
+        assertFalse(prefs.contains(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING));
+        assertFalse(prefs.contains(
+                FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID
+        ));
+    }
+
+    @Test public void aDatabaseCommitBeforePreferenceRecoveryDoesNotAwardTwice()
+            throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences(
+                FlowServiceStateStore.PREFS, Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+        Settings.Global.putInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, 12);
+        ShadowSystemClock.advanceBy(181_000L, TimeUnit.MILLISECONDS);
+        long nowWall = System.currentTimeMillis();
+        long nowElapsed = SystemClock.elapsedRealtime();
+        FlowServiceStateStore store = new FlowServiceStateStore(context);
+        runOnWorker(() -> {
+            FlowDao dao = FlowDatabase.get(context).flowDao();
+            dao.clearAll();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                // Simulate dying after the Room transaction but before any pref writes.
+                prefs.edit().clear().commit();
+                assertTrue(store.persistBeginRest(nowWall - 180_000L, 180_000L, 945L, false,
+                        true, "", "", java.util.Collections.emptySet(),
+                        nowElapsed - 180_000L, RestSessionClock.currentBootCount(context)));
+                new NativeFlowRestCoordinator(context).complete(prefs, "eye", 945L);
+            }
+            assertEquals(1, dao.countEventsSince("rest_complete", 0L));
+            assertEquals(20, dao.getProgress().points);
+            assertEquals(1, dao.summaryForDay(NativeFlowStatisticsService.day(nowWall)).restCount);
+            assertEquals(600L, dao.summaryForDay(NativeFlowStatisticsService.day(nowWall)).graceSeconds);
+            assertEquals(180L, dao.allEvents().get(0).durationSeconds);
+            return null;
+        });
     }
 
     @Test public void legacyRestWithoutTargetSnapshotCannotBeCompletedDirectly()

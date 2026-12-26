@@ -21,6 +21,20 @@ public abstract class FlowDao {
         incrementUsage(date, packageName, Math.max(0, seconds));
     }
 
+    @Query("SELECT COALESCE(MAX(seconds), 0) FROM daily_usage WHERE date = :date AND packageName = :pkg")
+    abstract long usageSeconds(String date, String pkg);
+
+    @Query("UPDATE daily_usage SET seconds = :floor WHERE date = :date AND packageName = :pkg AND seconds < :floor")
+    abstract void raiseUsageFloor(String date, String pkg, long floor);
+
+    @Transaction
+    public void applyUsageFloors(List<DailyUsageEntity> rows) {
+        for (DailyUsageEntity row : rows) {
+            insertUsage(row);
+            raiseUsageFloor(row.date, row.packageName, row.seconds);
+        }
+    }
+
     @Insert
     abstract long insertEvent(FlowEventEntity event);
 
@@ -97,6 +111,26 @@ public abstract class FlowDao {
     public void recordRest(String date, long graceSeconds) {
         insertSummary(emptySummary(date));
         incrementRest(date, graceSeconds);
+    }
+
+    /** The event's unique session key protects the whole award, including the daily count. */
+    @Transaction
+    public boolean recordCompletedRestOnce(FlowEventEntity event, String today, String yesterday) {
+        if (insertEventIfAbsent(event) == -1L) return false;
+        // Exercise duration belongs to the event. The daily statistic tracks
+        // the ten-minute access window, independently of exercise length.
+        recordRest(today, FlowServiceStateStore.GRACE_MS / 1000L);
+        ProgressEntity progress = getProgress();
+        if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
+        if (!today.equals(progress.lastRestDay)) {
+            progress.streak = yesterday.equals(progress.lastRestDay) ? progress.streak + 1 : 1;
+            progress.lastRestDay = today;
+        }
+        boolean first = countEventsSince("rest_complete", 0L) == 1;
+        progress.points += first ? 20 : 10;
+        if (first) progress.achievementsJson = "[\"health_guardian\"]";
+        saveProgress(progress);
+        return first;
     }
 
     @Transaction

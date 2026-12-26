@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import com.getcapacitor.JSObject;
-import java.util.Set;
 
 /**
  * 负责休息完成和解锁逻辑的高风险协调器。
@@ -12,8 +11,8 @@ import java.util.Set;
  * 必须保持原有操作顺序：
  * 1. 先检查已经成功提交的重试（GRACE + expectedSessionId 匹配 completedRestSessionId）
  * 2. 再验证 RESTING/sessionId/休息时长
- * 3. 使用 sessionId 防止 Room 重复写入（dbRestRecordedSessionId）
- * 4. 更新事件和 Progress
+ * 3. Room 按休息会话去重，完成事件、每日次数和积分在同一事务中提交
+ * 4. 兼容旧版本已写入的 dbRestRecordedSessionId
  * 5. 提交 SharedPreferences 的 GRACE 状态（commit）
  * 6. commit 失败必须报错
  * 7. Service 刷新失败不能让已经成功的完成操作回滚
@@ -23,7 +22,6 @@ import java.util.Set;
  * Service 刷新由调用方在 commit 成功后执行（允许失败）。
  */
 public final class NativeFlowRestCoordinator {
-    private static final long UNLOCK_MS = 10 * 60_000L;
 
     private final Context context;
 
@@ -56,19 +54,27 @@ public final class NativeFlowRestCoordinator {
             String requestedActivity,
             long expectedSessionId
     ) {
+        return settle(prefs, normalizeActivity(requestedActivity), expectedSessionId);
+    }
+
+    // A restarted monitor has no trustworthy record of the selected exercise.
+    Result completeRecovered(SharedPreferences prefs, long expectedSessionId) {
+        return settle(prefs, "recovered", expectedSessionId);
+    }
+
+    private Result settle(SharedPreferences prefs, String activity, long expectedSessionId) {
         synchronized (RestSessionClock.LOCK) {
             synchronized (RestBeginRequestTokenStore.LOCK) {
-                return completeUnderClockLock(prefs, requestedActivity, expectedSessionId);
+                return completeUnderClockLock(prefs, activity, expectedSessionId);
             }
         }
     }
 
     private Result completeUnderClockLock(
             SharedPreferences prefs,
-            String requestedActivity,
+            String activity,
             long expectedSessionId
     ) {
-        String activity = normalizeActivity(requestedActivity);
         FlowDao dao = FlowDatabase.get(context).flowDao();
         long now = System.currentTimeMillis();
         long nowElapsed = SystemClock.elapsedRealtime();
@@ -108,18 +114,7 @@ public final class NativeFlowRestCoordinator {
         // Legacy REST sessions did not bind the target set used by the
         // completion-history gate. Never let a direct coordinator caller
         // convert one of those sessions into GRACE without that evidence.
-        Set<String> restTargetSnapshot;
-        try {
-            restTargetSnapshot = prefs.getStringSet(
-                    FlowForegroundService.PREF_REST_TARGET_APPS, null
-            );
-        } catch (ClassCastException malformedSnapshot) {
-            restTargetSnapshot = null;
-        }
-        if (!prefs.contains(FlowForegroundService.PREF_REST_TARGET_APPS)
-                || restTargetSnapshot == null
-                || prefs.getLong(FlowForegroundService.PREF_REST_TARGET_SESSION_ID, 0L)
-                        != expectedSessionId) {
+        if (FlowServiceStateStore.readRestTargets(prefs, expectedSessionId) == null) {
             throw new RestPendingException();
         }
 
@@ -138,6 +133,7 @@ public final class NativeFlowRestCoordinator {
         if (!BlockStateMachine.State.RESTING.name().equals(state)
                 || expectedSessionId <= 0L
                 || activeSessionId != expectedSessionId
+                || FlowServiceStateStore.isAutomaticRestCancellationPending(prefs, expectedSessionId)
                 || !RestSessionClock.isValid(
                         expectedSessionId,
                         prefs.getLong(
@@ -158,43 +154,31 @@ public final class NativeFlowRestCoordinator {
 
         long sessionId = expectedSessionId;
         long duration = requiredMs / 1000L;
-        // 幂等保护：用 sessionId 标记 DB 写入是否已完成。
-        // 如果 prefs commit 失败导致前端重试，此处可拦截重复的 DB 写入。
-        long dbRecorded = prefs.getLong("dbRestRecordedSessionId", 0L);
-        ProgressEntity progress;
-        boolean firstRest;
-        if (sessionId != dbRecorded) {
-            dao.insertEvent(new FlowEventEntity(
-                    now, "rest_complete", "", activity, duration, ""
-            ));
-            FlowRepository.get(context).recordRestWithIdempotency(sessionId, duration);
-            progress = dao.getProgress();
-            if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
-            String today = NativeFlowStatisticsService.day(now);
-            String yesterday = NativeFlowStatisticsService.day(now - 86_400_000L);
-            if (!today.equals(progress.lastRestDay)) {
-                progress.streak = yesterday.equals(progress.lastRestDay)
-                        ? progress.streak + 1 : 1;
-                progress.lastRestDay = today;
-            }
-            progress.points += 10;
-            firstRest = dao.countEventsSince("rest_complete", 0) == 1;
-            if (firstRest) {
-                progress.points += 10;
-                progress.achievementsJson = "[\"health_guardian\"]";
-            }
-            dao.saveProgress(progress);
-            prefs.edit().putLong("dbRestRecordedSessionId", sessionId).commit();
-        } else {
-            // 重试场景：DB 已写入过，从 DB 读取当前值用于响应
-            progress = dao.getProgress();
-            if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
-            firstRest = false;
-        }
-        long graceUntil = now + UNLOCK_MS;
+        // Older versions recorded a completion outside a database transaction.
+        // The unique event key also covers a process dying before the prefs commit.
+        boolean alreadyRecorded = sessionId == prefs.getLong("dbRestRecordedSessionId", 0L);
+        java.util.Calendar previousDay = java.util.Calendar.getInstance();
+        previousDay.setTimeInMillis(now);
+        previousDay.add(java.util.Calendar.DAY_OF_YEAR, -1);
+        boolean firstRest = !alreadyRecorded && dao.recordCompletedRestOnce(
+                new FlowEventEntity(now, "rest_complete", "", activity, duration, "",
+                        "rest:" + sessionId + ":complete"),
+                NativeFlowStatisticsService.day(now),
+                NativeFlowStatisticsService.day(previousDay.getTimeInMillis())
+        );
+        ProgressEntity progress = dao.getProgress();
+        if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
+        long graceUntil = now + FlowServiceStateStore.GRACE_MS;
         SharedPreferences.Editor editor = prefs.edit()
+                .putLong("dbRestRecordedSessionId", sessionId)
                 .putString("blockState", BlockStateMachine.State.GRACE.name())
                 .putLong("sessionMs", 0)
+                .putLong("leftTargetsAt", 0L)
+                .putLong("checkpointWallMs", now)
+                .putLong("checkpointElapsedMs", nowElapsed)
+                .putBoolean("checkpointTargetActive", false)
+                .putBoolean("checkpointInteractionAvailable", false)
+                .putString("checkpointForegroundPackage", "")
                 .putLong("graceUntil", graceUntil)
                 .putString("blockedPackage", "")
                 .remove(FlowForegroundService.PREF_REST_STARTED_AT)
@@ -210,6 +194,8 @@ public final class NativeFlowRestCoordinator {
                 .remove(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN)
                 .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
                 .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
+                .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
                 .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, sessionId)
                 .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, graceUntil)
                 .putLong(FlowForegroundService.PREF_PULLBACK_SESSION_ID, sessionId)
@@ -233,7 +219,7 @@ public final class NativeFlowRestCoordinator {
                     activeBeginRequestToken
             );
         }
-        boolean committed = editor.commit();
+        boolean committed = RestStateCommit.commit(prefs, editor);
         if (!committed) throw new IllegalStateException("无法保存解锁状态");
         JSObject result = new JSObject();
         result.put("graceUntil", graceUntil);
