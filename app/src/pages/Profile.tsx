@@ -1,7 +1,6 @@
 // src/pages/Profile.tsx
 
 import { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router';
 import {
   User, Bell, Shield, ChevronRight,
@@ -110,12 +109,7 @@ export default function Profile() {
           onClick={() => navigate('/profile-preferences')}>编辑资料</button>
       </div>
 
-      {/* Profile Card */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="card flex items-center gap-4 p-4 mb-3"
-      >
+      <div className="card flex items-center gap-4 p-4 mb-3">
         <div className="shrink-0 grid place-items-center w-14 h-14 rounded-full bg-primary/10 text-primary">
           <User size={27} aria-hidden="true" />
         </div>
@@ -127,7 +121,7 @@ export default function Profile() {
             <span>连续 {streak} 天</span>
           </div>
         </div>
-      </motion.div>
+      </div>
 
       {/* Background Preview */}
       <button

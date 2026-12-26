@@ -74,9 +74,20 @@ export default function ValidationAndDiagnostics() {
   }, [isNative]);
 
   useEffect(() => {
+    const refresh = () => {
+      if (!isNative || document.visibilityState === 'hidden') return;
+      // A result requested before the app was hidden belongs to an older snapshot.
+      loadingRef.current = false;
+      void load();
+    };
     void load();
-    return () => { loadVersion.current += 1; loadingRef.current = false; };
-  }, [load]);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      loadVersion.current += 1;
+      loadingRef.current = false;
+    };
+  }, [isNative, load]);
 
   const exportDiagnostics = async () => {
     if (exportingRef.current || !diagnostics) return;
@@ -100,9 +111,24 @@ export default function ValidationAndDiagnostics() {
   const monitorThreadHealthy = diagnostics?.runtimeTracking.monitorThreadAlive === true && diagnostics.runtimeTracking.monitorLooperIsMain === false;
   const unavailable = loading ? '读取中' : '暂不可用';
   const metricValue = (value: number | undefined, nativeOnly = false) => loading ? '—' : !summary || (nativeOnly && !isNative) ? '—' : value;
+  // Manual rest still needs a live service while everyday protection is paused.
+  const restPending = diagnostics?.state === 'RESTING' || diagnostics?.persistedBlockState === 'RESTING'
+    || diagnostics?.persistedRestSessionPresent === true;
+  const setupPending = diagnostics?.targetCount === 0 || diagnostics?.monitoringConfigured === false;
+  const showRuntime = diagnostics && (restPending || diagnostics.serviceAlive
+    || diagnostics.runtimeTracking.monitorThreadAlive || !!diagnostics.protectionIntegrityFailureReason
+    || (diagnostics.protectionRuntimeAvailable && !setupPending && diagnostics.monitoringEnabled !== false));
+  let serviceNote = '';
+  if (diagnostics?.protectionRuntimeAvailable && !diagnostics.protectionIntegrityFailureReason) {
+    if (restPending) serviceNote = diagnostics.serviceAlive ? '正在核对休息' : '休息状态待确认';
+    else if (setupPending) serviceNote = '尚未设置保护';
+    else if (diagnostics.monitoringEnabled === false) serviceNote = '日常保护已暂停';
+  }
   const diagnosticRows = diagnostics ? [
-    { label: '保护服务', good: diagnostics.serviceAlive, detail: diagnostics.serviceAlive ? '检测到服务心跳' : '未检测到心跳' },
-    { label: '监控线程', good: monitorThreadHealthy, detail: monitorThreadHealthy ? '独立线程运行中' : '线程状态需检查' },
+    ...(showRuntime ? [
+      { label: '保护服务', good: diagnostics.serviceAlive, detail: diagnostics.serviceAlive ? '检测到服务心跳' : '未检测到心跳' },
+      { label: '监控线程', good: monitorThreadHealthy, detail: monitorThreadHealthy ? '独立线程运行中' : '线程状态需检查' },
+    ] : []),
     { label: '保护能力', good: diagnostics.protectionRuntimeAvailable, detail: diagnostics.protectionRuntimeAvailable ? '设备支持运行' : '设备暂不支持' },
     { label: '监控配置', good: diagnostics.monitoringConfigured, detail: diagnostics.monitoringConfigured ? '已配置' : '未配置' },
     { label: '关键权限', good: permissionReady, detail: permissionReady ? '已具备' : '需要检查' },
@@ -156,12 +182,19 @@ export default function ValidationAndDiagnostics() {
 
       <div className="mb-3 px-1"><h2 className="text-[17px] font-bold">运行诊断</h2><p className="text-[13px] text-gray-600 mt-1">本次读取的状态，不显示所选应用名称。</p></div>
       {diagnostics ? (
-        <div className="card overflow-hidden mb-4">{diagnosticRows.map(({ label, good, detail }) => (
-          <div key={label} className="flex items-center gap-3 px-4 py-3.5 border-b border-gray-200/60 last:border-0">
-            {good ? <CheckCircle2 size={18} className="text-primary shrink-0" aria-hidden="true" /> : <TriangleAlert size={18} className="text-accent shrink-0" aria-hidden="true" />}
-            <span className="text-[14px] font-medium flex-1">{label}</span><span className="text-[13px] text-gray-600 text-right">{detail}</span>
-          </div>
-        ))}</div>
+        <div className="card overflow-hidden mb-4">
+          {serviceNote && <div role="status" className="flex items-center gap-3 bg-secondary/8 px-4 py-3.5 text-[14px] text-secondary font-medium">
+            <Info size={18} className="shrink-0" aria-hidden="true" />
+            {serviceNote}
+          </div>}
+          {diagnosticRows.map(({ label, good, detail }) => (
+            <div key={label} className="flex items-center gap-3 px-4 py-3.5 border-b border-gray-200/60 last:border-0">
+              {good ? <CheckCircle2 size={18} className="text-primary shrink-0" aria-hidden="true" /> : <TriangleAlert size={18} className="text-accent shrink-0" aria-hidden="true" />}
+              <span className="text-[14px] font-medium flex-1">{label}</span><span className="text-[13px] text-gray-600 text-right">{detail}</span>
+            </div>
+          ))}
+          {showRuntime && <p className="px-4 py-3 text-[13px] text-gray-600">最近心跳：{formatTime(diagnostics.serviceHeartbeatAt)}</p>}
+        </div>
       ) : <div className="card p-5 mb-4"><div className="w-11 h-11 rounded-2xl bg-secondary/8 text-secondary flex items-center justify-center mb-3"><ShieldCheck size={22} /></div><h3 className="text-[15px] font-semibold">{isNative ? `运行诊断${unavailable}` : '原生诊断仅在 Android 提供'}</h3><p className="text-[14px] text-gray-600 leading-relaxed mt-2">{isNative ? loading ? '正在读取保护服务、关键权限和本地数据库状态。' : '未取得设备状态，请点击右上角刷新。' : '在手机上可查看保护服务、关键权限和最近心跳。'}</p></div>}
 
       {diagnostics && !diagnostics.protectionRuntimeAvailable ? <div role="status" className="mb-4 rounded-2xl border border-error/20 bg-error/5 p-4 text-[14px] text-error"><p className="font-semibold">{UNSUPPORTED_DEVICE_MESSAGE}</p><p className="mt-2 leading-relaxed">{UNSUPPORTED_DEVICE_DETAIL}</p></div> : null}
@@ -169,7 +202,6 @@ export default function ValidationAndDiagnostics() {
       <section className="rounded-2xl bg-gray-100/80 p-4 mb-5" aria-labelledby="export-privacy">
         <h3 id="export-privacy" className="flex items-center gap-2 text-[14px] font-semibold mb-2"><ShieldCheck size={17} className="text-primary" />导出前请确认</h3>
         <p className="text-[13px] text-gray-600 leading-relaxed">脱敏诊断包含版本、渠道、FlowBreak 自身包名、设备厂商与支持状态、权限/保护状态、记录数量和导出时间。不含姓名、所选目标包名、视频号派生标记及时间戳、逐条运行追踪或具体使用时间线。请只发给可信的接收人。</p>
-        {diagnostics ? <p className="text-[13px] text-gray-600 mt-3 pt-3 border-t border-gray-300/60">最近心跳：{formatTime(diagnostics.serviceHeartbeatAt)}</p> : null}
       </section>
       <button data-testid="export-diagnostics" disabled={exporting || loading || !diagnostics} onClick={() => void exportDiagnostics()} className="btn-primary w-full flex items-center justify-center gap-2 disabled:opacity-50"><Download size={18} />{exporting ? '正在导出...' : '导出脱敏诊断'}</button>
       {!isNative ? <p className="text-[13px] text-gray-600 text-center mt-3">请在 Android 设备上读取并导出真实诊断。</p> : null}

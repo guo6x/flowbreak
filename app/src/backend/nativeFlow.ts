@@ -246,6 +246,8 @@ export interface NativeFlowPlugin {
     persistedServiceHeartbeatAt?: number;
     lastUsageEventAt: number;
     state: BlockState;
+    persistedBlockState?: BlockState;
+    persistedRestSessionPresent?: boolean;
     sessionSeconds: number;
     graceUntil: number;
     monitoringConfigured: boolean;

@@ -191,6 +191,27 @@ public class FlowOverlayControllerTest {
         assertNull(getField(controller, "graceCountdownBar"));
     }
 
+    @Test public void stageRemindersStayBelowToolbarAndKeepUnderlyingControlsUsable() throws Exception {
+        FlowOverlayController controller = createOverlayController();
+        org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
+        for (int level : new int[] {1, 2}) {
+            controller.showWarningBar(level, level == 1 ? 240_000L : 300_000L, 5);
+            main.idle();
+            View view = (View) getField(controller, "warningBar");
+            assertNotNull(view);
+            WindowManager.LayoutParams layout = (WindowManager.LayoutParams) view.getLayoutParams();
+            assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, layout.width);
+            assertEquals(Gravity.TOP, layout.gravity & Gravity.VERTICAL_GRAVITY_MASK);
+            assertTrue(layout.y >= Math.round(56 * view.getResources().getDisplayMetrics().density));
+            assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+            assertEquals(0, layout.flags & WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+            assertEquals(level == 1 ? "已用 80% · 可以准备收尾了" : "已用满 5 分钟 · 记得保存进度",
+                    ((TextView) view).getText().toString());
+        }
+        controller.dismissAll();
+        main.idle();
+    }
+
     @Test public void stageReminderIsBriefAndDoesNotReopenOnEveryTick() throws Exception {
         FlowOverlayController controller = createOverlayController();
         org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
@@ -201,7 +222,7 @@ public class FlowOverlayControllerTest {
         assertTrue(controller.isStageVisible(BlockStateMachine.State.PERCEPTION));
         assertFalse(controller.isStageVisible(BlockStateMachine.State.COGNITION));
         int screenWidth = first.getResources().getDisplayMetrics().widthPixels;
-        assertTrue(first.getLayoutParams().width > 0 && first.getLayoutParams().width < screenWidth);
+        assertTrue(((TextView) first).getMaxWidth() > 0 && ((TextView) first).getMaxWidth() < screenWidth);
         main.idleFor(7, TimeUnit.SECONDS);
         assertNull(getField(controller, "warningBar"));
         assertFalse(controller.isStageVisible(BlockStateMachine.State.PERCEPTION));

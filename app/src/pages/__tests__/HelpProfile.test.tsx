@@ -51,6 +51,11 @@ describe('帮助与我的', () => {
     expect(navigate).toHaveBeenCalledWith(-1);
   });
 
+  it('进入我的时立即显示资料卡', () => {
+    render(<MemoryRouter><Profile /></MemoryRouter>);
+    expect(screen.getByText('测试用户')).toBeVisible();
+  });
+
   it('休息背景预览是键盘可操作且有名称的按钮', () => {
     render(<MemoryRouter><Profile /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '更换休息背景，当前森林' }));

@@ -87,6 +87,11 @@ describe("Permissions", () => {
     }
   });
 
+  it("初次进入时所需权限可直接阅读", () => {
+    renderPermissions({ isNative: true });
+    expect(screen.getByText("使用情况访问")).toBeVisible();
+  });
+
   it("两个必需权限都开启时可继续", () => {
     renderPermissions({ hasUsageStats: true, hasOverlay: true, isNative: true });
     const btn = screen.getByText("继续设置保护");

@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { motion, useReducedMotion } from 'framer-motion';
 import { Accessibility, ArrowLeft, Battery, Bell, ChevronDown, ChevronUp, Clock, Eye, Power, RefreshCw, Shield } from 'lucide-react';
 import { NativeFlow } from '../backend/nativeFlow';
 import AccessibilityDisclosureDialog from '../components/AccessibilityDisclosureDialog';
@@ -26,7 +25,6 @@ export default function Permissions() {
     requestAnimationFrame(() => optionalHeading.current?.scrollIntoView?.({ block: 'start' }));
   };
   const [accessibilityDisclosureOpen, setAccessibilityDisclosureOpen] = useState(false);
-  const reduceMotion = useReducedMotion();
   const unsupportedDevice = isNative && state.unsupportedDevice === true;
   const backgroundGuide = getOemBackgroundGuide(state.manufacturer);
   const showBackgroundSettings = isNative && !unsupportedDevice;
@@ -152,7 +150,7 @@ export default function Permissions() {
           {returning || unsupportedDevice ? '权限与支持' : <>保护设置 <span className="rounded-full bg-primary/10 px-3 py-1 tabular-nums">1 / 2</span></>}
         </span>
       </div>
-      <motion.div initial={reduceMotion ? false : { opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col flex-1">
+      <div className="flex flex-col flex-1">
         <h1 className="text-[24px] font-bold tracking-tight mb-2">
           {unsupportedDevice ? UNSUPPORTED_DEVICE_MESSAGE : isNative && returning ? '检查保护权限' : '开始保护前需要两项权限'}
         </h1>
@@ -319,7 +317,7 @@ export default function Permissions() {
             重新检测权限
           </button>
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

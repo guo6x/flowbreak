@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ValidationAndDiagnostics from '../ValidationAndDiagnostics';
 
 const mocks = vi.hoisted(() => ({ native: vi.fn(() => true), navigate: vi.fn(), summary: vi.fn(), diagnostics: vi.fn(), share: vi.fn(), week: vi.fn(), reflections: vi.fn() }));
@@ -42,6 +42,90 @@ describe('ValidationAndDiagnostics', () => {
   it('reports Room v4 as healthy when the native schema is current', async () => {
     render(<ValidationAndDiagnostics />);
     expect(await screen.findByText('Room v4 · 正常')).toBeInTheDocument();
+  });
+
+  const sleeping = {
+    ...diagnostics, monitoringEnabled: false, serviceAlive: false, serviceHeartbeatAt: 0,
+    runtimeTracking: { monitorThreadAlive: false, monitorLooperIsMain: false },
+  };
+
+  it('从后台回来时重新检查，旧的正常读数不会覆盖新故障', async () => {
+    let finishFirst!: (value: typeof diagnostics) => void;
+    mocks.diagnostics.mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }))
+      .mockResolvedValueOnce({ ...sleeping, monitoringEnabled: true });
+    const visible = vi.spyOn(document, 'visibilityState', 'get');
+    const { unmount } = render(<ValidationAndDiagnostics />);
+    try {
+      visible.mockReturnValue('hidden');
+      fireEvent(document, new Event('visibilitychange'));
+      expect(mocks.diagnostics).toHaveBeenCalledTimes(1);
+      visible.mockReturnValue('visible');
+      fireEvent(document, new Event('visibilitychange'));
+      expect(await screen.findByText('未检测到心跳')).toBeInTheDocument();
+      await act(async () => finishFirst(diagnostics));
+      expect(screen.queryByText('检测到服务心跳')).toBeNull();
+      expect(mocks.diagnostics).toHaveBeenCalledTimes(2);
+      unmount();
+      fireEvent(document, new Event('visibilitychange'));
+      expect(mocks.diagnostics).toHaveBeenCalledTimes(2);
+    } finally {
+      visible.mockRestore();
+    }
+  });
+
+  it.each(['IDLE', 'GRACE'])('暂停保护后没有服务属正常状态 (%s)', async state => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...sleeping, state });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('日常保护已暂停')).toBeInTheDocument();
+    expect(screen.queryByText('未检测到心跳')).toBeNull();
+    expect(screen.queryByText('线程状态需检查')).toBeNull();
+    expect(screen.queryByText(/最近心跳/)).toBeNull();
+    expect(screen.getByText('Room v4 · 正常')).toBeInTheDocument();
+    expect(screen.getByTestId('export-diagnostics')).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '刷新诊断' }));
+    expect(await screen.findByText('检测到服务心跳')).toBeInTheDocument();
+    expect(screen.queryByText('日常保护已暂停')).toBeNull();
+  });
+
+  it.each([
+    { monitoringEnabled: true },
+    { state: 'RESTING' },
+    { persistedRestSessionPresent: true },
+    { persistedBlockState: 'RESTING' },
+    { protectionIntegrityFailureReason: 'USAGE_QUERY_FAILED' },
+  ])('需要保护或休息核对时保留实际服务警告 %o', async overrides => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...sleeping, ...overrides });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('未检测到心跳')).toBeInTheDocument();
+    expect(screen.getByText('线程状态需检查')).toBeInTheDocument();
+    expect(screen.queryByText('日常保护已暂停')).toBeNull();
+    expect(screen.queryByText('正在核对休息')).toBeNull();
+  });
+
+  it('保护暂时停止但服务仍活跃时保留线程异常信号', async () => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...sleeping, serviceAlive: true });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('日常保护已暂停')).toBeInTheDocument();
+    expect(screen.getByText('线程状态需检查')).toBeInTheDocument();
+    expect(screen.getByText('检测到服务心跳')).toBeInTheDocument();
+  });
+
+  it('未选择应用时保留引导，不提示手动暂停', async () => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...sleeping, monitoringConfigured: false, targetCount: 0 });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('尚未设置保护')).toBeInTheDocument();
+    expect(screen.queryByText('日常保护已暂停')).toBeNull();
+    expect(screen.queryByText('线程状态需检查')).toBeNull();
+    expect(screen.getByText('0 个')).toBeInTheDocument();
+  });
+
+  it('读取实际服务和线程时不把临时休息服务说成日常保护已开启', async () => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...diagnostics, monitoringEnabled: false, state: 'RESTING' });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('正在核对休息')).toBeInTheDocument();
+    expect(screen.getByText('检测到服务心跳')).toBeInTheDocument();
+    expect(screen.getByText('独立线程运行中')).toBeInTheDocument();
+    expect(screen.queryByText('日常保护已暂停')).toBeNull();
   });
 
   it('flags a stale Room schema without hard-coding v3 as healthy', async () => {

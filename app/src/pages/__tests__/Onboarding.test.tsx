@@ -41,6 +41,11 @@ function renderOnboarding() {
 describe("Onboarding", () => {
   beforeEach(() => mockNavigate.mockClear());
 
+  it("首次渲染时直接显示引导内容，无需等待动画", () => {
+    renderOnboarding();
+    expect(screen.getByText("刷了多久，心里有数")).toBeVisible();
+  });
+
   it("第一页点击跳过直接进入permissions", () => {
     renderOnboarding();
     fireEvent.click(screen.getByText("跳过"));

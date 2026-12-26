@@ -14,7 +14,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
 
@@ -245,48 +244,12 @@ public final class FlowOverlayController {
         warningBarLevel = level;
         final long generation = warningBarGeneration.issue();
         handler.post(() -> {
-            LinearLayout root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(14), dp(12), dp(14), dp(12));
-
-            GradientDrawable bg = new GradientDrawable();
-            // Non-touchable overlays can be translucent on newer Android versions.
-            // Keep contrast even when the underlying app has a bright toolbar.
+            String text = level == 1
+                    ? "已用 80% · 可以准备收尾了"
+                    : "已用满 " + limitMinutes + " 分钟 · 记得保存进度";
             int color = level == 1 ? Color.rgb(12, 68, 51) : Color.rgb(112, 48, 12);
-            bg.setColor(color);
-            bg.setCornerRadius(dp(12));
-            root.setBackground(bg);
-
-            TextView msg = new TextView(context);
-            msg.setTextColor(Color.WHITE);
-            msg.setTextSize(14);
-            msg.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            msg.setGravity(Gravity.CENTER);
-            if (level == 1) {
-                msg.setText("已用 80% · 可以准备收尾了");
-            } else {
-                msg.setText("已用满 " + limitMinutes + " 分钟 · 记得保存进度");
-            }
-            root.addView(msg, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            ));
-
-            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    barWidth(),
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-            );
-            params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            params.y = dp(40);
+            TextView root = createPill(text, color);
+            WindowManager.LayoutParams params = pillLayout();
             synchronized (warningBarGeneration) {
                 if (!warningBarGeneration.isCurrent(generation)
                         || warningBar != null) return;
@@ -346,11 +309,7 @@ public final class FlowOverlayController {
         handler.post(() -> showGracePill(generation, graceUntil, expiresAt));
     }
 
-    private void showGracePill(long generation, long graceUntil, long expiresAt) {
-        long displayTime = SystemClock.elapsedRealtime();
-        String countdown = formatGraceCountdown(expiresAt, displayTime);
-        if (countdown == null) return;
-
+    private TextView createPill(String text, int color) {
         TextView pill = new TextView(context);
         pill.setTextColor(Color.WHITE);
         pill.setTextSize(14);
@@ -359,11 +318,14 @@ public final class FlowOverlayController {
         pill.setMaxWidth(barWidth());
         pill.setPadding(dp(14), dp(8), dp(14), dp(8));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.rgb(14, 56, 45));
+        bg.setColor(color);
         bg.setCornerRadius(dp(20));
         pill.setBackground(bg);
-        pill.setText(countdown);
+        pill.setText(text);
+        return pill;
+    }
 
+    private WindowManager.LayoutParams pillLayout() {
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
@@ -379,6 +341,16 @@ public final class FlowOverlayController {
         // Keep both the app toolbar and bottom navigation usable.
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         params.y = dp(64);
+        return params;
+    }
+
+    private void showGracePill(long generation, long graceUntil, long expiresAt) {
+        long displayTime = SystemClock.elapsedRealtime();
+        String countdown = formatGraceCountdown(expiresAt, displayTime);
+        if (countdown == null) return;
+
+        TextView pill = createPill(countdown, Color.rgb(14, 56, 45));
+        WindowManager.LayoutParams params = pillLayout();
         synchronized (graceCountdownGeneration) {
             if (!graceCountdownGeneration.isCurrent(generation)) return;
             try {

@@ -34,7 +34,7 @@ export default function Onboarding() {
 
   const next = () => {
     if (current < slides.length - 1) {
-      setCurrent(value => value + 1);
+      setCurrent(value => Math.min(value + 1, slides.length - 1));
     } else {
       navigate('/permissions');
     }
@@ -54,20 +54,20 @@ export default function Onboarding() {
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-center pt-6 pb-3">
-          <motion.div
-            key={current}
-            initial={reduceMotion ? false : { opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3 }}
+        <motion.div
+          key={current}
+          initial={reduceMotion || current === 0 ? false : { opacity: 0.75, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2 }}
           aria-live="polite"
           className="w-full"
-          >
+        >
           <div className="overflow-hidden rounded-[28px] aspect-[1.65] max-h-[32dvh] mb-7">
             <Landscape theme={slide.theme} />
           </div>
           <h1 className="page-heading">{slide.title}</h1>
           <p className="text-[16px] leading-[1.85] text-gray-600 mt-3 min-h-[5.55em]">{slide.desc}</p>
-          </motion.div>
+        </motion.div>
       </div>
 
       <div className="flex flex-col items-center gap-3">
