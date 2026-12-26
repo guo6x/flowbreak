@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
 import android.view.MotionEvent;
 import android.view.WindowManager;
@@ -20,6 +21,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.shadows.ShadowSettings;
 
 @RunWith(RobolectricTestRunner.class)
@@ -36,39 +38,39 @@ public class FlowOverlayControllerTest {
         // 恰好 2 分钟（120_000ms）显示
         // ceil(120000/1000) = 120 秒 = 2:00
         String result = FlowOverlayController.formatGraceCountdown(NOW + 120_000L, NOW);
-        assertEquals("访问窗口还剩 2:00 · 准备保存进度", result);
+        assertEquals("2:00 后恢复限额", result);
     }
 
     @Test public void oneMinuteFiveSecondsFormat() {
         // 65_000ms = 1 分 5 秒
         // ceil(65000/1000) = 65 秒 = 1:05
         String result = FlowOverlayController.formatGraceCountdown(NOW + 65_000L, NOW);
-        assertEquals("访问窗口还剩 1:05 · 准备保存进度", result);
+        assertEquals("1:05 后恢复限额", result);
     }
 
     @Test public void sixtyFiveThousandOneMillisecondsUsesCeil() {
         // 65_001ms → ceil(65.001) = 66 秒 = 1:06
         // 验证 Math.ceil 语义
         String result = FlowOverlayController.formatGraceCountdown(NOW + 65_001L, NOW);
-        assertEquals("访问窗口还剩 1:06 · 准备保存进度", result);
+        assertEquals("1:06 后恢复限额", result);
     }
 
     @Test public void belowOneMinuteFormat() {
         // 30_000ms = 30 秒 = 0:30
         String result = FlowOverlayController.formatGraceCountdown(NOW + 30_000L, NOW);
-        assertEquals("访问窗口还剩 0:30 · 准备保存进度", result);
+        assertEquals("0:30 后恢复限额", result);
     }
 
     @Test public void oneSecondRemaining() {
         // 1_000ms = 1 秒 = 0:01
         String result = FlowOverlayController.formatGraceCountdown(NOW + 1_000L, NOW);
-        assertEquals("访问窗口还剩 0:01 · 准备保存进度", result);
+        assertEquals("0:01 后恢复限额", result);
     }
 
     @Test public void fiveHundredMillisecondsCeilsToOneSecond() {
         // 500ms → ceil(0.5) = 1 秒 = 0:01
         String result = FlowOverlayController.formatGraceCountdown(NOW + 500L, NOW);
-        assertEquals("访问窗口还剩 0:01 · 准备保存进度", result);
+        assertEquals("0:01 后恢复限额", result);
     }
 
     @Test public void expiredReturnsNull() {
@@ -81,19 +83,19 @@ public class FlowOverlayControllerTest {
     @Test public void oneMillisecondRemainingCeilsToOneSecond() {
         // 1ms → ceil(0.001) = 1 秒 = 0:01
         String result = FlowOverlayController.formatGraceCountdown(NOW + 1L, NOW);
-        assertEquals("访问窗口还剩 0:01 · 准备保存进度", result);
+        assertEquals("0:01 后恢复限额", result);
     }
 
     @Test public void oneMinuteExactlyShowsOneMinuteZeroSeconds() {
         // 60_000ms = 60 秒 = 1:00
         String result = FlowOverlayController.formatGraceCountdown(NOW + 60_000L, NOW);
-        assertEquals("访问窗口还剩 1:00 · 准备保存进度", result);
+        assertEquals("1:00 后恢复限额", result);
     }
 
     @Test public void fiftyNineThousandMillisecondsShowsFiftyNineSeconds() {
         // 59_000ms = 59 秒 = 0:59
         String result = FlowOverlayController.formatGraceCountdown(NOW + 59_000L, NOW);
-        assertEquals("访问窗口还剩 0:59 · 准备保存进度", result);
+        assertEquals("0:59 后恢复限额", result);
     }
 
     @Test public void pendingOverlayShowIsInvalidatedByDismiss() {
@@ -132,6 +134,61 @@ public class FlowOverlayControllerTest {
         assertFalse(blocker.isCurrent(blockerShow));
         assertFalse(warning.isCurrent(warningShow));
         assertFalse(grace.isCurrent(graceShow));
+    }
+
+    @Test public void countdownStaysClearOfBottomControlsAndExpiresBetweenMonitorTicks() throws Exception {
+        FlowOverlayController controller = createOverlayController();
+        org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
+        long now = System.currentTimeMillis();
+        controller.showGraceCountdown(now + 2_400L, now);
+        main.idle();
+        View pill = (View) getField(controller, "graceCountdownBar");
+        assertNotNull(pill);
+        WindowManager.LayoutParams layout = (WindowManager.LayoutParams) pill.getLayoutParams();
+        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, layout.width);
+        assertEquals(Gravity.TOP, layout.gravity & Gravity.VERTICAL_GRAVITY_MASK);
+        assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+        assertEquals("0:03 后恢复限额", ((TextView) pill).getText().toString());
+        main.idleFor(500L, TimeUnit.MILLISECONDS);
+        assertEquals("0:02 后恢复限额", ((TextView) pill).getText().toString());
+        main.idleFor(2L, TimeUnit.SECONDS);
+        assertNull("do not wait for another service sample", getField(controller, "graceCountdownBar"));
+        assertFalse(pill.isAttachedToWindow());
+    }
+
+    @Test public void countdownIgnoresQueuedAndPreviousWindowUpdates() throws Exception {
+        FlowOverlayController controller = createOverlayController();
+        org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
+        long now = System.currentTimeMillis();
+        controller.showGraceCountdown(now + 2_000L, now);
+        controller.dismissGraceCountdown();
+        main.idle();
+        assertNull(getField(controller, "graceCountdownBar"));
+        controller.showGraceCountdown(now + 2_000L, now);
+        main.idle();
+        View old = (View) getField(controller, "graceCountdownBar");
+        controller.showGraceCountdown(now + 70_000L, now);
+        // Delay the main thread itself, so callbacks must catch up to the
+        // actual deadline instead of applying a single tick on resume.
+        main.idle();
+        ShadowSystemClock.advanceBy(3_000L, TimeUnit.MILLISECONDS);
+        main.idle();
+        View current = (View) getField(controller, "graceCountdownBar");
+        assertNotNull(current);
+        assertFalse(old.isAttachedToWindow());
+        assertEquals("1:07 后恢复限额", ((TextView) current).getText().toString());
+        controller.dismissAll();
+        main.idleFor(2L, TimeUnit.SECONDS);
+        assertNull(getField(controller, "graceCountdownBar"));
+    }
+
+    @Test public void queuedCountdownIsNotShownAfterDeadline() throws Exception {
+        FlowOverlayController controller = createOverlayController();
+        long now = System.currentTimeMillis();
+        controller.showGraceCountdown(now + 750L, now);
+        ShadowSystemClock.advanceBy(1_000L, TimeUnit.MILLISECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertNull(getField(controller, "graceCountdownBar"));
     }
 
     @Test public void stageReminderIsBriefAndDoesNotReopenOnEveryTick() throws Exception {

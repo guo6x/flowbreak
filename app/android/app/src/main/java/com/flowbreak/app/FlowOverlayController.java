@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.os.Handler;
 import android.provider.Settings;
@@ -18,14 +19,14 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * 悬浮层控制器，封装 blocker 全屏层、warning 顶部浮条、grace 底部倒计时条。
+ * 悬浮层控制器，封装 blocker 全屏层、warning 顶部浮条、grace 小型倒计时。
  *
  * 从 FlowForegroundService 抽取，保持原有：
  * - TYPE_APPLICATION_OVERLAY 和旧版本 TYPE_PHONE
  * - LayoutParams flags
- * - warning 顶部 y=40dp，grace 底部 y=40dp
+ * - warning 顶部 y=40dp，grace 在顶部工具栏下方，不遮挡底部导航
  * - warning 相同 level 不重建，level 变化时先 dismiss
- * - grace 已存在时只更新文字
+ * - grace 按窗口截止时间更新，旧提醒不能覆盖后续窗口
  * - 无 overlay 权限时打开 BlockActivity
  * - addView 失败时 fallback
  * - 紧急长按 10 秒，用户松开时取消
@@ -47,8 +48,9 @@ public final class FlowOverlayController {
     private static final long WARNING_DURATION_MS = 6_000L;
     private volatile View warningBar;
     private volatile int warningBarLevel; // 0=无, 1=80%, 2=100%
-    private volatile View graceCountdownBar;
-    private volatile TextView graceCountdownText;
+    private static final long GRACE_COUNTDOWN_MS = 120_000L;
+    private TextView graceCountdownBar;
+    private long graceCountdownUntil;
     private volatile long pendingEmergencyUnlockId;
     private long nextEmergencyUnlockId;
 
@@ -324,88 +326,103 @@ public final class FlowOverlayController {
         });
     }
 
-    /** GRACE 窗口最后 2 分钟倒计时浮条。 */
+    /** Show the remaining access window only while the user is in a target app. */
     public void showGraceCountdown(long graceUntil, long now) {
-        String countdown = formatGraceCountdown(graceUntil, now);
-        if (countdown == null) {
+        if (graceUntil <= now || graceUntil - now > GRACE_COUNTDOWN_MS
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    && !Settings.canDrawOverlays(context))) {
             dismissGraceCountdown();
             return;
         }
-        if (graceCountdownBar != null) {
-            if (graceCountdownText != null) graceCountdownText.setText(countdown);
-            return;
+        final long generation;
+        synchronized (graceCountdownGeneration) {
+            if (graceCountdownBar != null && graceCountdownUntil == graceUntil) return;
+            dismissGraceCountdown();
+            generation = graceCountdownGeneration.issue();
         }
-        // Invalidate a pending show before checking permission. If permission was
-        // revoked while the task was queued, the old task must not resurrect it.
-        final long generation = graceCountdownGeneration.issue();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                && !Settings.canDrawOverlays(context)) {
-            return;
-        }
-        handler.post(() -> {
-            LinearLayout root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(14), dp(10), dp(14), dp(10));
+        // Anchor the remaining interval once. UI callbacks can run late, and
+        // changing the wall clock must not drift the in-flight display.
+        long expiresAt = SystemClock.elapsedRealtime() + (graceUntil - now);
+        handler.post(() -> showGracePill(generation, graceUntil, expiresAt));
+    }
 
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.rgb(14, 56, 45));
-            bg.setCornerRadius(dp(10));
-            root.setBackground(bg);
+    private void showGracePill(long generation, long graceUntil, long expiresAt) {
+        long displayTime = SystemClock.elapsedRealtime();
+        String countdown = formatGraceCountdown(expiresAt, displayTime);
+        if (countdown == null) return;
 
-            TextView msg = new TextView(context);
-            msg.setTextColor(Color.WHITE);
-            msg.setGravity(Gravity.CENTER);
-            msg.setTextSize(14);
-            msg.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            msg.setText(countdown);
-            root.addView(msg, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
+        TextView pill = new TextView(context);
+        pill.setTextColor(Color.WHITE);
+        pill.setTextSize(14);
+        pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        pill.setGravity(Gravity.CENTER);
+        pill.setMaxWidth(barWidth());
+        pill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(14, 56, 45));
+        bg.setCornerRadius(dp(20));
+        pill.setBackground(bg);
+        pill.setText(countdown);
 
-            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    barWidth(),
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-            );
-            params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            params.y = dp(40);
-            synchronized (graceCountdownGeneration) {
-                if (!graceCountdownGeneration.isCurrent(generation)
-                        || graceCountdownBar != null) return;
-                graceCountdownBar = root;
-                graceCountdownText = msg;
-                try {
-                    windowManager.addView(root, params);
-                } catch (Exception ignored) {
-                    graceCountdownBar = null;
-                    graceCountdownText = null;
-                }
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT
+        );
+        // Keep both the app toolbar and bottom navigation usable.
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.y = dp(64);
+        synchronized (graceCountdownGeneration) {
+            if (!graceCountdownGeneration.isCurrent(generation)) return;
+            try {
+                windowManager.addView(pill, params);
+            } catch (Exception ignored) {
+                return;
             }
-        });
+            graceCountdownBar = pill;
+            graceCountdownUntil = graceUntil;
+            scheduleGraceSecond(generation, expiresAt, displayTime);
+        }
+    }
+
+    // Refresh at the next displayed second, independently of monitor sampling.
+    private void scheduleGraceSecond(long generation, long until, long now) {
+        long delay = (until - now - 1L) % 1_000L + 1L;
+        handler.postDelayed(() -> {
+            synchronized (graceCountdownGeneration) {
+                if (!graceCountdownGeneration.isCurrent(generation) || graceCountdownBar == null) return;
+                long next = SystemClock.elapsedRealtime();
+                String countdown = formatGraceCountdown(until, next);
+                if (countdown == null) {
+                    dismissGraceCountdown();
+                    return;
+                }
+                graceCountdownBar.setText(countdown);
+                scheduleGraceSecond(generation, until, next);
+            }
+        }, delay);
     }
 
     public void dismissGraceCountdown() {
-        graceCountdownGeneration.invalidate();
         final View view;
         synchronized (graceCountdownGeneration) {
-            if (graceCountdownBar == null) return;
+            graceCountdownGeneration.invalidate();
             view = graceCountdownBar;
             graceCountdownBar = null;
-            graceCountdownText = null;
+            graceCountdownUntil = 0L;
         }
-        handler.post(() -> {
-            try { windowManager.removeView(view); } catch (Exception ignored) { }
-        });
+        if (view != null) {
+            handler.post(() -> {
+                try { windowManager.removeView(view); } catch (Exception ignored) { }
+            });
+        }
     }
 
     /**
@@ -415,13 +432,11 @@ public final class FlowOverlayController {
      */
     public static String formatGraceCountdown(long graceUntil, long now) {
         long remaining = graceUntil - now;
-        if (remaining <= 0 || remaining > 2 * 60_000L) return null;
+        if (remaining <= 0 || remaining > GRACE_COUNTDOWN_MS) return null;
         int secs = (int) Math.ceil(remaining / 1000d);
         int mins = secs / 60;
         int remSecs = secs % 60;
-        return "访问窗口还剩 " + mins + ":"
-                + String.format(Locale.ROOT, "%02d", remSecs)
-                + " · 准备保存进度";
+        return mins + ":" + String.format(Locale.ROOT, "%02d", remSecs) + " 后恢复限额";
     }
 
     public void dismissAll() {
