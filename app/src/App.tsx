@@ -33,7 +33,7 @@ function LoadingPage() {
   return (
     <div role="status" className="min-h-dvh flex flex-col gap-6 items-center justify-center">
       <Brand />
-      <p className="text-[14px] text-gray-500">正在准备你的注意力空间…</p>
+      <p className="text-[14px] text-gray-500">正在打开…</p>
     </div>
   );
 }
@@ -379,7 +379,12 @@ export function AppRouter() {
         </Route>
 
         <Route path="/rest" element={<RestMode />} />
-        <Route path="*" element={<Navigate to={done ? '/dashboard' : '/onboarding'} replace />} />
+        <Route path="*" element={(
+          <>
+            <LoadingPage />
+            <Navigate to={done ? '/dashboard' : '/onboarding'} replace />
+          </>
+        )} />
       </Routes>
     </Suspense>
   );

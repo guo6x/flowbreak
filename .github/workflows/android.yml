@@ -204,6 +204,10 @@ jobs:
           aapt2_bin=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
           test -n "$aapt2_bin"
           badging=$("$aapt2_bin" dump badging "$domestic_apk")
+          if grep -Fq 'android.permission.INTERNET' <<< "$badging"; then
+            echo 'Unexpected INTERNET permission in Domestic APK'
+            exit 1
+          fi
           pkg_line=$(printf '%s\n' "$badging" | grep '^package:')
           apk_vc_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
           apk_vn_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
@@ -224,6 +228,10 @@ jobs:
               z.write(sys.argv[1], 'AndroidManifest.xml')
           PYEOF
           aab_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/aab-version/aab-manifest.zip")
+          if grep -Fq 'android.permission.INTERNET' <<< "$aab_tree"; then
+            echo 'Unexpected INTERNET permission in Play bundle'
+            exit 1
+          fi
           aab_vc_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionCode(0x0101021b)=\([0-9][0-9]*\).*/\1/p' | head -1)
           aab_vn_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionName(0x0101021c)="\([^"]*\)".*/\1/p' | head -1)
           echo "AAB manifest: versionCode=$aab_vc_bin versionName=$aab_vn_bin"
@@ -289,6 +297,10 @@ jobs:
             grep -q 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE' "$manifest"
             grep -q 'android.permission.FOREGROUND_SERVICE"' "$manifest"
             grep -q 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE' "$manifest"
+            if grep -Fq 'android.permission.INTERNET' "$manifest"; then
+              echo "Unexpected INTERNET permission in $manifest"
+              exit 1
+            fi
           done
 
           ! grep -q 'FlowAccessibilityService' "$play_manifest"
@@ -528,6 +540,10 @@ jobs:
           aapt2_bin=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
           test -n "$aapt2_bin"
           badging=$("$aapt2_bin" dump badging "$domestic_apk")
+          if grep -Fq 'android.permission.INTERNET' <<< "$badging"; then
+            echo 'Unexpected INTERNET permission in Domestic APK'
+            exit 1
+          fi
           pkg_line=$(printf '%s\n' "$badging" | grep '^package:')
           apk_vc_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
           apk_vn_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
@@ -547,6 +563,10 @@ jobs:
               z.write(sys.argv[1], 'AndroidManifest.xml')
           PYEOF
           aab_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/aab-version/aab-manifest.zip")
+          if grep -Fq 'android.permission.INTERNET' <<< "$aab_tree"; then
+            echo 'Unexpected INTERNET permission in Play bundle'
+            exit 1
+          fi
           aab_vc_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionCode(0x0101021b)=\([0-9][0-9]*\).*/\1/p' | head -1)
           aab_vn_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionName(0x0101021c)="\([^"]*\)".*/\1/p' | head -1)
           echo "AAB manifest: versionCode=$aab_vc_bin versionName=$aab_vn_bin"

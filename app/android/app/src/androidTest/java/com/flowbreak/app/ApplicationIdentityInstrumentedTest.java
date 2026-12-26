@@ -25,6 +25,19 @@ public class ApplicationIdentityInstrumentedTest {
     }
 
     @Test
+    public void applicationDoesNotRequestOrHoldInternetPermission() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        PackageInfo info = context.getPackageManager().getPackageInfo(
+                context.getPackageName(), PackageManager.GET_PERMISSIONS
+        );
+        assertNotNull(info.requestedPermissions);
+        assertFalse(java.util.Arrays.asList(info.requestedPermissions)
+                .contains(android.Manifest.permission.INTERNET));
+        assertEquals(PackageManager.PERMISSION_DENIED,
+                context.checkSelfPermission(android.Manifest.permission.INTERNET));
+    }
+
+    @Test
     public void bridgeDoesNotLogDeviceDataOrExposeWebViewInspection() {
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
         CapConfig config = CapConfig.loadDefault(appContext);

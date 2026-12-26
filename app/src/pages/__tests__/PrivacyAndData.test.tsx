@@ -47,7 +47,8 @@ describe('PrivacyAndData', () => {
     await screen.findByText('本机暂无已保存的崩溃记录。');
     expect(screen.getByText(/窗口事件中的应用包名及必要的窗口类名/)).toBeInTheDocument();
     expect(screen.getByText(/保存“是否为视频号页面”的判断值和检测时间/)).toBeInTheDocument();
-    expect(screen.getByText(/最终安装包的运行时网络行为尚待核验/)).toBeInTheDocument();
+    expect(screen.getByText(/Android 版不申请联网权限/)).toBeInTheDocument();
+    expect(screen.getByText(/由你选择的其他应用处理/)).toBeInTheDocument();
   });
 
   it('explains the identifying environment fields in the shared diagnostics allowlist', async () => {

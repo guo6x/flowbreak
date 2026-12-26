@@ -9,7 +9,7 @@ function makeApp({ files = {}, capacitorConfig = "export default { appId: 'com.t
   const root = mkdtempSync(join(tmpdir(), 'flowbreak-network-static-'));
   const defaults = {
     'index.html': '<script type="module" src="/src/main.ts"></script>',
-    'android/app/src/main/AndroidManifest.xml': '<manifest><uses-permission android:name="android.permission.INTERNET"/></manifest>',
+    'android/app/src/main/AndroidManifest.xml': '<manifest />',
   };
   for (const [relativePath, contents] of Object.entries({ ...defaults, ...files, ...manifests })) {
     const path = join(root, relativePath);
@@ -28,15 +28,15 @@ function types(result) {
   return result.violations.map((violation) => violation.type);
 }
 
-test('accepts a bundled local page and reports Internet permission and static-only limits', () => {
+test('accepts an offline local page and reports static-only limits', () => {
   const app = makeApp();
   try {
     const result = auditNetworkSurface(app.root);
     assert.deepEqual(result.violations, []);
     assert.equal(result.scope, 'FIRST_PARTY_SOURCE_STATIC_ONLY');
     assert.equal(result.inference, 'NOT_RUNTIME_NETWORK_PROOF');
-    assert.equal(result.androidInternetPermission, true);
-    assert.deepEqual(result.androidInternetPermissionSources, ['android/app/src/main/AndroidManifest.xml']);
+    assert.equal(result.androidInternetPermission, false);
+    assert.deepEqual(result.androidInternetPermissionSources, []);
     assert.ok(result.scannedRoots.includes('public/'));
     assert.ok(result.scannedRoots.includes('android/app/src/play/java/'));
     assert.ok(result.limitations.some((item) => item.includes('NOT_RUNTIME_NETWORK_PROOF')));
@@ -192,7 +192,7 @@ test('inspects Java and Kotlin across main, Domestic, and Play production source
   }
 });
 
-test('reports Internet permission from any production channel manifest', () => {
+test('rejects Internet permission from a production channel manifest', () => {
   const app = makeApp({
     files: { 'android/app/src/main/AndroidManifest.xml': '<manifest />' },
     manifests: { 'android/app/src/domestic/AndroidManifest.xml': '<manifest><uses-permission android:name="android.permission.INTERNET"/></manifest>' },
@@ -201,9 +201,16 @@ test('reports Internet permission from any production channel manifest', () => {
     const result = auditNetworkSurface(app.root);
     assert.equal(result.androidInternetPermission, true);
     assert.deepEqual(result.androidInternetPermissionSources, ['android/app/src/domestic/AndroidManifest.xml']);
+    assert.deepEqual(types(result), ['android-internet-permission']);
   } finally {
     app.cleanup();
   }
+});
+
+test('the real application keeps both production flavors offline', () => {
+  const result = auditNetworkSurface();
+  assert.deepEqual(result.androidInternetPermissionSources, []);
+  assert.equal(result.androidInternetPermission, false);
 });
 
 test('rejects direct, computed, aliased, shorthand, and nested Capacitor server URLs', () => {
