@@ -9,6 +9,7 @@ import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -172,6 +173,75 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
                 .countEventsSince("rest_complete", 0L)));
     }
 
+    @Test public void accessCountdownAppearsOnlyOverTargetsAndClearsWhenLeaving() throws Exception {
+        ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
+        long now = System.currentTimeMillis();
+        preferences.edit().putString("blockState", "GRACE").putLong("graceUntil", now + 70_000L).commit();
+        createServiceAndAwaitInitialLoad();
+        Object overlay = getField(service, "overlayController");
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, now - 9_000L);
+        assertTrue(tickAt(now - 8_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(getField(overlay, "graceCountdownBar") == null);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, now - 7_000L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(now - 6_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(getField(overlay, "graceCountdownBar") != null);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, now - 5_000L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(now - 4_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(getField(overlay, "graceCountdownBar") == null);
+    }
+
+    @Test public void pendingBlockerDoesNotHideActualUseBeforeItAttaches() throws Exception {
+        ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
+        preferences.edit().putString("blockState", "BLOCKED").putString("blockedPackage", TARGET)
+                .putLong("sessionMs", 1_801_000L).commit();
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - 9_000L;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        FlowOverlayController overlay = (FlowOverlayController) getField(service, "overlayController");
+        assertFalse(overlay.isBlockerAttached());
+        long initial = currentSession();
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 2_000L));
+        assertEquals(initial + 2_000L, currentSession());
+    }
+
+    @Test public void visibleBlockerFreezesSessionAndDailyUsageAcrossDelayedTick() throws Exception {
+        ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
+        preferences.edit().putString("blockState", "BLOCKED").putString("blockedPackage", TARGET)
+                .putLong("sessionMs", 1_801_000L).commit();
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - 31_000L;
+        String day = FlowRepository.dateFor(start);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        Object overlay = getField(service, "overlayController");
+        assertTrue("test must display the full-screen blocker", getField(overlay, "blockerView") != null);
+        long atBlock = currentSession();
+        long usage = onMonitor(() -> FlowDatabase.get(context).flowDao().usageSeconds(day, TARGET));
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 2_000L));
+        assertEquals(atBlock, currentSession());
+        ShadowSystemClock.advanceBy(24_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 26_000L));
+        assertEquals(atBlock, currentSession());
+        assertEquals(usage, (long) onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .usageSeconds(day, TARGET)));
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 26_500L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + 28_000L));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(getField(overlay, "blockerView") == null);
+        assertEquals("BLOCKED", preferences.getString("blockState", ""));
+        assertEquals(atBlock, currentSession());
+    }
+
     @Test public void activeMonitorCountsShortIntervalsWithNoTargetAtEitherEndpoint() throws Exception {
         ShadowSystemClock.advanceBy(30_000L, TimeUnit.MILLISECONDS);
         createServiceAndAwaitInitialLoad();
@@ -270,8 +340,8 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         preferences.edit().putInt("limitMinutes", 30).commit();
         onMonitor(() -> {
             invoke(service, "handleEngineCommand",
-                    new Class<?>[]{String.class, long.class, String.class},
-                    FlowForegroundService.ACTION_RELOAD, 0L, "");
+                    new Class<?>[]{String.class, long.class, String.class, String.class},
+                    FlowForegroundService.ACTION_RELOAD, 0L, "", "");
             // Assert before the immediate monitor callback can cover up a lost checkpoint.
             assertEquals(1_700L, ((BlockStateMachine) getField(service, "machine")).getSessionMs());
             assertEquals(1_700L, preferences.getLong("sessionMs", 0L));

@@ -134,11 +134,56 @@ public class FlowOverlayControllerTest {
         assertFalse(grace.isCurrent(graceShow));
     }
 
-    @Test public void existingBlockerRefreshesEmergencyActionWhenPreferenceChanges()
-            throws Exception {
+    @Test public void stageReminderIsBriefAndDoesNotReopenOnEveryTick() throws Exception {
+        FlowOverlayController controller = createOverlayController();
+        org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
+        controller.showWarningBar(1, 240_000L, 5);
+        main.idle();
+        View first = (View) getField(controller, "warningBar");
+        assertNotNull(first);
+        assertTrue(controller.isStageVisible(BlockStateMachine.State.PERCEPTION));
+        assertFalse(controller.isStageVisible(BlockStateMachine.State.COGNITION));
+        int screenWidth = first.getResources().getDisplayMetrics().widthPixels;
+        assertTrue(first.getLayoutParams().width > 0 && first.getLayoutParams().width < screenWidth);
+        main.idleFor(7, TimeUnit.SECONDS);
+        assertNull(getField(controller, "warningBar"));
+        assertFalse(controller.isStageVisible(BlockStateMachine.State.PERCEPTION));
+        controller.showWarningBar(1, 250_000L, 5);
+        main.idle();
+        assertNull("same stage should stay quiet", getField(controller, "warningBar"));
+        controller.showWarningBar(2, 300_000L, 5);
+        main.idle();
+        assertNotNull(getField(controller, "warningBar"));
+        main.idleFor(4, TimeUnit.SECONDS);
+        controller.dismissAll();
+        controller.showWarningBar(2, 309_000L, 5);
+        main.idleFor(3, TimeUnit.SECONDS);
+        assertNotNull("the old timer must not dismiss a new bar", getField(controller, "warningBar"));
+        controller.dismissAll();
+        main.idle();
+    }
+
+    @Test public void onlyVisibleOverlaySuppressesDuplicateHeadsUp() {
+        android.app.Application app = ApplicationProvider.getApplicationContext();
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        android.app.NotificationManager manager = app.getSystemService(android.app.NotificationManager.class);
+        FlowNotificationController notifications = new FlowNotificationController(app);
+        notifications.createChannels();
+        notifications.alert("准备休息", "即将到限", false, true);
+        android.app.Notification shown = Shadows.shadowOf(manager)
+                .getNotification(FlowNotificationController.ALERT_NOTIFICATION_ID);
+        assertEquals(R.drawable.ic_stat_flowbreak, shown.getSmallIcon().getResId());
+        assertEquals(android.app.Notification.PRIORITY_LOW, shown.priority);
+        notifications.alert("应用已暂停", "请先休息", true, false);
+        android.app.Notification fallback = Shadows.shadowOf(manager)
+                .getNotification(FlowNotificationController.ALERT_NOTIFICATION_ID);
+        assertEquals(android.app.Notification.PRIORITY_HIGH, fallback.priority);
+    }
+
+    private FlowOverlayController createOverlayController() {
         Context context = ApplicationProvider.getApplicationContext();
         ShadowSettings.setCanDrawOverlays(true);
-        FlowOverlayController controller = new FlowOverlayController(
+        return new FlowOverlayController(
                 context,
                 (WindowManager) context.getSystemService(Context.WINDOW_SERVICE),
                 new Handler(Looper.getMainLooper()),
@@ -153,9 +198,16 @@ public class FlowOverlayControllerTest {
                     @Override public boolean allowEmergencyUnlock() { return false; }
                 }
         );
+    }
+
+    @Test public void existingBlockerRefreshesEmergencyActionWhenPreferenceChanges()
+            throws Exception {
+        FlowOverlayController controller = createOverlayController();
 
         controller.showBlocker("tv.example", 60_000L, false);
+        assertFalse(controller.isBlockerAttached());
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(controller.isBlockerAttached());
         TextView emergencyAction = emergencyAction(controller);
         assertNotNull(emergencyAction);
         assertEquals(View.GONE, emergencyAction.getVisibility());
@@ -169,6 +221,7 @@ public class FlowOverlayControllerTest {
         assertEquals(View.GONE, emergencyAction.getVisibility());
         controller.dismissBlocker();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(controller.isBlockerAttached());
     }
 
     @Test public void emergencyOverlayWaitsForTheActualUnlockResult() throws Exception {

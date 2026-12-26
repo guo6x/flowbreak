@@ -428,10 +428,10 @@ public class FlowForegroundService extends Service {
                 && !beginRequestToken.isEmpty()) {
             pendingRestBeginRequestToken = beginRequestToken;
         }
-        boolean commandQueued = postMonitorCommand(() -> {
+        boolean commandQueued = postEngineCommand(action, beginRequestToken, foreground -> {
             appliedStartId = startId;
             try {
-                handleEngineCommand(action, expectedRestSessionId, beginRequestToken);
+                handleEngineCommand(action, expectedRestSessionId, beginRequestToken, foreground);
             } catch (RuntimeException error) {
                 if (!ACTION_BEGIN_REST.equals(action)) throw error;
                 Log.e("FlowForegroundService", "BEGIN_REST engine command failed", error);
@@ -485,7 +485,8 @@ public class FlowForegroundService extends Service {
     private void handleEngineCommand(
             String action,
             long expectedRestSessionId,
-            String beginRequestToken
+            String beginRequestToken,
+            String restForeground
     ) {
         if (ACTION_BEGIN_REST.equals(action)) {
             if (stateStore == null) {
@@ -545,12 +546,12 @@ public class FlowForegroundService extends Service {
                 );
                 clearPendingBeginRequestTokenIfMatches(beginRequestToken);
             } else {
-                boolean started = beginRestSession(beginRequestToken);
+                boolean started = beginRestSession(beginRequestToken, restForeground);
                 if (started) {
                     RestBeginRequestTokenStore.recordAcceptedIfCurrent(
                             stateStore.preferences(), beginRequestToken
                     );
-                    postOverlayAction(() -> overlayController.dismissBlocker());
+                    postOverlayAction(() -> overlayController.dismissAll());
                 } else {
                     RestBeginRequestTokenStore.recordRejectedIfCurrent(
                             stateStore.preferences(),
@@ -565,7 +566,7 @@ public class FlowForegroundService extends Service {
             // monitor-owned request after a final history verification.
             load();
             persistState(true);
-            postOverlayAction(() -> overlayController.dismissBlocker());
+            postOverlayAction(() -> overlayController.dismissAll());
         } else if (ACTION_CANCEL_REST.equals(action)) {
             if (!cancelRestOnMonitor(expectedRestSessionId, beginRequestToken)) {
                 Log.i("FlowForegroundService", "Ignoring stale CANCEL_REST command");
@@ -577,7 +578,7 @@ public class FlowForegroundService extends Service {
             clearPullbackTracker();
             anchorCheckpointToNow(false, false, "");
             persistState(true);
-            postOverlayAction(() -> overlayController.dismissBlocker());
+            postOverlayAction(() -> overlayController.dismissAll());
         } else {
             // START and RELOAD must not rewind a live interval to the last periodic
             // checkpoint. REST transitions have their own durable, session-bound receipts.
@@ -1286,9 +1287,9 @@ public class FlowForegroundService extends Service {
         return targets.contains(blockedPackage) ? blockedPackage : "";
     }
 
-    private boolean beginRestSession(String beginRequestToken) {
-        // UsageStats can stall on OEM builds. Never wait for it while holding
-        // the lifecycle lock used by the main thread and the bridge.
+    /** Monitor owner only. A slow OEM UsageStats query must not hold the lock
+     * needed by the bridge, lifecycle callbacks and the teardown path. */
+    private String observeRestForeground() {
         boolean interactive = isInteractionAvailable();
         String observed = getPackageName();
         if (machine != null && machine.getState() != BlockStateMachine.State.RESTING
@@ -1297,13 +1298,10 @@ public class FlowForegroundService extends Service {
             if (foregroundDetector.wasLastLiveUsageQuerySuccessful()
                     && foreground != null && !foreground.isEmpty()) observed = foreground;
         }
-        synchronized (runtimeTracking) {
-            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return false;
-            return beginRestSessionCurrentGeneration(beginRequestToken, observed);
-        }
+        return observed;
     }
 
-    private boolean beginRestSessionCurrentGeneration(
+    private boolean beginRestSession(
             String beginRequestToken, String startForegroundPackage) {
         if (stateStore == null || machine == null) return false;
         if (isCurrentRestCancellationPending()) return false;
@@ -1496,7 +1494,7 @@ public class FlowForegroundService extends Service {
             // Pausing must not erase a just-committed manual rest between the
             // completion callback and the next dashboard read.
             notificationController.updateServiceNotification(snapshot());
-            postOverlayAction(() -> overlayController.dismissBlocker());
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         if (!checkpointInitialized) {
@@ -1516,7 +1514,7 @@ public class FlowForegroundService extends Service {
                 // until the owner completes or cancels it.
                 notificationController.updateServiceNotification(snapshot());
             }
-            postOverlayAction(() -> overlayController.dismissBlocker());
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         if (targetSetEmpty) {
@@ -1531,10 +1529,7 @@ public class FlowForegroundService extends Service {
                 // cancels it, just as when monitoring is manually paused.
                 notificationController.updateServiceNotification(snapshot());
             }
-            postOverlayAction(() -> {
-                overlayController.dismissBlocker();
-                overlayController.dismissWarningBar();
-            });
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         // The canonical paused marker is only valid until a normal configured
@@ -1557,10 +1552,7 @@ public class FlowForegroundService extends Service {
             machine.seedCheckpoint(now, false);
             recordCheckpoint(now, nowElapsed, false, false, "");
             persistState(justLocked);
-            postOverlayAction(() -> {
-                overlayController.dismissBlocker();
-                overlayController.dismissWarningBar();
-            });
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         if (!interactionAvailable && machine != null) {
@@ -1602,6 +1594,16 @@ public class FlowForegroundService extends Service {
         if (restHistoryOutcome == RestHistoryReplayOutcome.FAILED) return false;
         if (restHistoryOutcome == RestHistoryReplayOutcome.CANCELLED
                 || restHistoryOutcome == RestHistoryReplayOutcome.COMPLETED) return true;
+        // UsageEvents still reports the covered app as resumed. A real attached
+        // blocker prevents interaction. Keep checking which app is underneath
+        // so leaving dismisses it, but never replay the covered interval.
+        boolean covered = machine.getState() == BlockStateMachine.State.BLOCKED
+                && overlayController.isBlockerAttached();
+        if (covered) {
+            machine.seedCheckpoint(now, false);
+            usageAccumulator.restoreObservationAnchor(now, "", false);
+            recordCheckpoint(now, nowElapsed, false, false, "");
+        }
         long verifiedGapSafeEndWallMs = reconcileHistoricalGap(now, nowElapsed);
         if (historicalGapIntegrityFailure) {
             // An incomplete historical interval is an integrity failure, not
@@ -1655,6 +1657,26 @@ public class FlowForegroundService extends Service {
                 foregroundIsSelfPackage,
                 foregroundIsOtherNonTarget
         );
+
+        if (covered) {
+            // Preserve the sticky block and the foreground identity for the next
+            // check, without creating another target observation for accounting.
+            trackPullbackOutcome(false, 0L, now);
+            runtimeTracking.recordAccumulator(0L, false);
+            runtimeTracking.recordMachineSession(machine.getSessionMs(), machine.getSessionMs());
+            if (isTarget) {
+                long sessionMs = machine.getSessionMs();
+                boolean allowEmergency = stateStore.allowEmergencyUnlock();
+                postOverlayAction(() -> overlayController.showBlocker(foreground, sessionMs, allowEmergency));
+            } else {
+                machine.update(false, foreground, now, limitMinutes * 60_000L);
+                postOverlayAction(() -> overlayController.dismissBlocker());
+            }
+            recordCheckpoint(now, nowElapsed, false, !isTarget, foreground);
+            persistState(!isTarget);
+            notificationController.updateServiceNotification(snapshot());
+            return true;
+        }
 
         long machineSessionBeforeMs = machine.getSessionMs();
         long observedTargetMs;
@@ -1711,45 +1733,32 @@ public class FlowForegroundService extends Service {
             onStateChanged(state, foreground);
             lastAnnouncedState = state;
         }
+        long sessionMs = machine.getSessionMs();
         if (state == BlockStateMachine.State.BLOCKED && isTarget) {
-            String blockedPackage = foreground;
-            long sessionMs = machine.getSessionMs();
             boolean allowEmergency = stateStore.allowEmergencyUnlock();
             postOverlayAction(() -> {
-                overlayController.showBlocker(blockedPackage, sessionMs, allowEmergency);
                 overlayController.dismissWarningBar();
+                overlayController.dismissGraceCountdown();
+                overlayController.showBlocker(foreground, sessionMs, allowEmergency);
+            });
+        } else if (isTarget && (state == BlockStateMachine.State.PERCEPTION
+                || state == BlockStateMachine.State.COGNITION)) {
+            int level = state == BlockStateMachine.State.PERCEPTION ? 1 : 2;
+            int currentLimitMinutes = limitMinutes;
+            postOverlayAction(() -> {
+                overlayController.dismissBlocker();
+                overlayController.dismissGraceCountdown();
+                overlayController.showWarningBar(level, sessionMs, currentLimitMinutes);
+            });
+        } else if (state == BlockStateMachine.State.GRACE && isTarget) {
+            long graceUntil = machine.getGraceUntil();
+            postOverlayAction(() -> {
+                overlayController.dismissBlocker();
+                overlayController.dismissWarningBar();
+                overlayController.showGraceCountdown(graceUntil, System.currentTimeMillis());
             });
         } else {
-            long sessionMs = machine.getSessionMs();
-            int currentLimitMinutes = limitMinutes;
-            // 渐进式提醒：PERCEPTION / COGNITION 显示顶部浮条
-            if (state == BlockStateMachine.State.PERCEPTION && isTarget) {
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.showWarningBar(1, sessionMs, currentLimitMinutes);
-                });
-            } else if (state == BlockStateMachine.State.COGNITION && isTarget) {
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.showWarningBar(2, sessionMs, currentLimitMinutes);
-                });
-            } else if (state == BlockStateMachine.State.GRACE) {
-                handleGraceCountdown();
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.dismissWarningBar();
-                });
-            } else {
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.dismissWarningBar();
-                    overlayController.dismissGraceCountdown();
-                });
-            }
-        }
-        // GRACE 状态即使不在目标应用也要检查倒计时
-        if (state == BlockStateMachine.State.GRACE) {
-            handleGraceCountdown();
+            postOverlayAction(() -> overlayController.dismissAll());
         }
         recordCheckpoint(
                 now,
@@ -1829,7 +1838,7 @@ public class FlowForegroundService extends Service {
         // A valid paused tick refreshes the process-local monitor heartbeat,
         // but never increments normal session or usage accounting.
         notificationController.updateServiceNotification(snapshot());
-        postOverlayAction(() -> overlayController.dismissBlocker());
+        postOverlayAction(() -> overlayController.dismissAll());
         return true;
     }
 
@@ -2436,10 +2445,7 @@ public class FlowForegroundService extends Service {
             recordCheckpoint(now, SystemClock.elapsedRealtime(), false, false, "");
             persistState(true);
         }
-        postOverlayAction(() -> {
-            overlayController.dismissBlocker();
-            overlayController.dismissWarningBar();
-        });
+        postOverlayAction(() -> overlayController.dismissAll());
     }
 
     private void handleScreenOn(long now) {
@@ -2454,18 +2460,30 @@ public class FlowForegroundService extends Service {
         }
     }
 
-    /** All service commands and lifecycle transitions enter the engine owner. */
+    /** All commands enter the same monitor queue. Only a rest start needs an
+     * external foreground observation before the guarded state transition. */
     private boolean postMonitorCommand(Runnable command) {
+        return postEngineCommand("", "", ignored -> command.run());
+    }
+
+    private boolean postEngineCommand(
+            String action, String token, java.util.function.Consumer<String> command) {
         Handler worker = monitorHandler;
         if (worker == null || monitorShutdownRequested) return false;
         long serviceGeneration = livenessServiceGeneration;
         return worker.post(() -> {
+            if (monitorShutdownRequested || !runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) return;
+            String foreground = "";
+            if (ACTION_BEGIN_REST.equals(action) && stateStore != null
+                    && RestBeginRequestTokenStore.isPendingCurrentRequest(stateStore.preferences(), token)) {
+                foreground = observeRestForeground();
+            }
             synchronized (runtimeTracking) {
+                // A replacement, erase, cancellation or newer token may have
+                // arrived during the query. The command also rechecks its token.
                 if (monitorShutdownRequested
-                        || !runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) {
-                    return;
-                }
-                command.run();
+                        || !runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) return;
+                command.accept(foreground);
             }
         });
     }
@@ -2922,7 +2940,7 @@ public class FlowForegroundService extends Service {
                     load();
                     persistState(true);
                     notificationController.updateServiceNotification(snapshot());
-                    postOverlayAction(() -> overlayController.dismissBlocker());
+                    postOverlayAction(() -> overlayController.dismissAll());
                 } catch (Exception refreshError) {
                     // The committed GRACE/DB state is authoritative. A refresh
                     // failure must not turn a successful settlement into a
@@ -3241,30 +3259,34 @@ public class FlowForegroundService extends Service {
     /** Queue user feedback only after the machine/checkpoint transition commits. */
     private void postStateTransitionFeedbackLocked(PendingStateTransition transition) {
         long serviceGeneration = livenessServiceGeneration;
-        mainHandler.post(() -> {
+        // Let WindowManager attach first. A failed or unavailable overlay still
+        // needs a heads-up notification, a visible one only needs a tray entry.
+        mainHandler.postDelayed(() -> {
             synchronized (runtimeTracking) {
                 if (!runtimeTracking.isCurrentServiceGeneration(serviceGeneration)
-                        || monitorShutdownRequested) {
+                        || monitorShutdownRequested || transition.state != staticState) {
                     return;
                 }
             }
+            boolean visible = overlayController != null
+                    && overlayController.isStageVisible(transition.state);
             if (transition.state == BlockStateMachine.State.PERCEPTION) {
                 notificationController.alert(
-                        "注意连续使用", "已达到共享限额的 80%，建议准备休息。", false
+                        "快到限额了", "已用 80%，可以准备收尾了。", false, visible
                 );
                 vibrate(new long[]{0, 80});
             } else if (transition.state == BlockStateMachine.State.COGNITION) {
                 notificationController.alert(
-                        "需要休息", "已达到共享限额，请尽快完成一次休息。", false
+                        "已到使用限额", "记得保存进度，准备休息一下。", false, visible
                 );
                 vibrate(new long[]{0, 120, 80, 120});
             } else if (transition.state == BlockStateMachine.State.BLOCKED) {
                 notificationController.alert(
-                        "应用已暂停访问", "完成配置的休息活动后可获得 10 分钟访问窗口。", true
+                        "应用已暂停", "完成休息后，可以继续使用 10 分钟。", true, visible
                 );
                 vibrate(new long[]{0, 200, 100, 200});
             }
-        });
+        }, 300L);
     }
 
     private static final class PendingStateTransition {
@@ -4559,12 +4581,6 @@ public class FlowForegroundService extends Service {
             this.interactionUnavailableTickCount = interactionUnavailableTickCount;
             this.recentTicks = recentTicks;
         }
-    }
-
-    private void handleGraceCountdown() {
-        long graceUntil = machine.getGraceUntil();
-        long now = System.currentTimeMillis();
-        postOverlayAction(() -> overlayController.showGraceCountdown(graceUntil, now));
     }
 
     private void vibrate(long[] pattern) {

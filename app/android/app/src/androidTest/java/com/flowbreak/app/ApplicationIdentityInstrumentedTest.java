@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.getcapacitor.CapConfig;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -21,6 +22,14 @@ public class ApplicationIdentityInstrumentedTest {
         String expected = "domestic".equals(BuildConfig.CHANNEL)
                 ? "com.flowbreak.app.cn" : "com.flowbreak.app";
         assertEquals(expected, appContext.getPackageName());
+    }
+
+    @Test
+    public void bridgeDoesNotLogDeviceDataOrExposeWebViewInspection() {
+        Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        CapConfig config = CapConfig.loadDefault(appContext);
+        assertFalse(config.isLoggingEnabled());
+        assertFalse(config.isWebContentsDebuggingEnabled());
     }
 
     @Test

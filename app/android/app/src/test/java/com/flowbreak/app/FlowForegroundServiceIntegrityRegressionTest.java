@@ -10,6 +10,7 @@ import android.app.AppOpsManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Looper;
 import android.os.Process;
@@ -306,6 +307,40 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         assertEquals("HEARTBEAT_MISSING",
                 FlowForegroundService.getCurrentProtectionRuntimeHealth().reason);
         assertEquals(8L, bridge.blockState(preferences).getLong("sessionSeconds"));
+    }
+
+    @Test public void startRestReadsForegroundWithoutBlockingHealthOrAcceptingOldRequest()
+            throws Exception {
+        createServiceAndAwaitInitialLoad();
+        Object lifecycleLock = getStaticField(FlowForegroundService.class, "runtimeTracking");
+        AtomicBoolean queried = new AtomicBoolean();
+        AtomicBoolean locked = new AtomicBoolean();
+        CountDownLatch observed = new CountDownLatch(1);
+        String first = "test-rest-original";
+        String next = "test-rest-replacement";
+        onMonitor(() -> {
+            setField(service, "screenOn", true);
+            setField(service, "keyguardManager", null);
+            setField(service, "foregroundDetector", newDetector((from, to) -> {
+                if (queried.compareAndSet(false, true)) {
+                    locked.set(Thread.holdsLock(lifecycleLock));
+                    RestBeginRequestTokenStore.persistLatestRequest(preferences, next);
+                    observed.countDown();
+                }
+                return usageStatsManager.queryEvents(from, to);
+            }));
+            return null;
+        });
+        assertTrue(RestBeginRequestTokenStore.persistLatestRequest(preferences, first));
+        Intent intent = new Intent(context, FlowForegroundService.class)
+                .setAction(FlowForegroundService.ACTION_BEGIN_REST)
+                .putExtra(FlowForegroundService.EXTRA_REST_BEGIN_REQUEST_TOKEN, first);
+        service.onStartCommand(intent, 0, 1);
+        assertTrue("rest must check foreground on the monitor", observed.await(5, TimeUnit.SECONDS));
+        onMonitor(() -> null);
+        assertFalse("the bridge and service teardown need this lock", locked.get());
+        assertTrue(RestBeginRequestTokenStore.isPendingCurrentRequest(preferences, next));
+        assertEquals(0L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
     }
 
     @Test public void stoppingMonitoringKeepsRuntimeSnapshotInSyncWithPersistedState()

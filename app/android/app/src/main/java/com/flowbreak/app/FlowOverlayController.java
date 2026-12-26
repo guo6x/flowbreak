@@ -42,7 +42,9 @@ public final class FlowOverlayController {
     private final Callbacks callbacks;
 
     private volatile View blockerView;
+    private volatile boolean blockerAttached;
     private volatile TextView blockerEmergencyAction;
+    private static final long WARNING_DURATION_MS = 6_000L;
     private volatile View warningBar;
     private volatile int warningBarLevel; // 0=无, 1=80%, 2=100%
     private volatile View graceCountdownBar;
@@ -89,6 +91,19 @@ public final class FlowOverlayController {
         this.callbacks = callbacks;
     }
 
+    boolean isBlockerAttached() {
+        return blockerAttached;
+    }
+
+    boolean isStageVisible(BlockStateMachine.State stage) {
+        if (stage == BlockStateMachine.State.BLOCKED) return isBlockerAttached();
+        if (stage != BlockStateMachine.State.PERCEPTION
+                && stage != BlockStateMachine.State.COGNITION) return false;
+        int level = stage == BlockStateMachine.State.PERCEPTION ? 1 : 2;
+        View view = warningBar;
+        return warningBarLevel == level && view != null && view.isAttachedToWindow();
+    }
+
     /** 显示阻断全屏层。 */
     public void showBlocker(String packageName, long sessionMs, boolean allowEmergency) {
         View existingBlocker = blockerView;
@@ -113,6 +128,20 @@ public final class FlowOverlayController {
         }
         handler.post(() -> {
             BlockPromptView root = new BlockPromptView(context, packageName, sessionMs, allowEmergency);
+            root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View view) {
+                    if (isCurrentBlocker(view, generation)) blockerAttached = true;
+                }
+
+                @Override public void onViewDetachedFromWindow(View view) {
+                    synchronized (blockerGeneration) {
+                        if (blockerView != view) return;
+                        blockerAttached = false;
+                        blockerView = null;
+                        blockerEmergencyAction = null;
+                    }
+                }
+            });
             root.rest.setOnClickListener(v -> {
                 if (isCurrentBlocker(root, generation)) callbacks.onStartRest();
             });
@@ -125,7 +154,7 @@ public final class FlowOverlayController {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     type,
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    0, // Cover the app, leaving the system status and navigation bars legible.
                     PixelFormat.OPAQUE
             );
             // dismissBlocker() may have run while the view was being built. Do not
@@ -139,6 +168,7 @@ public final class FlowOverlayController {
                 try {
                     windowManager.addView(root, params);
                 } catch (Exception ignored) {
+                    blockerAttached = false;
                     blockerView = null;
                     blockerEmergencyAction = null;
                     fallbackToBlockActivity = true;
@@ -189,6 +219,7 @@ public final class FlowOverlayController {
         synchronized (blockerGeneration) {
             if (blockerView == null) return;
             view = blockerView;
+            blockerAttached = false;
             blockerView = null;
             blockerEmergencyAction = null;
         }
@@ -203,7 +234,7 @@ public final class FlowOverlayController {
      * level 1 (PERCEPTION 80%) 提醒，level 2 (COGNITION 100%) 即将暂停。
      */
     public void showWarningBar(int level, long sessionMs, int limitMinutes) {
-        if (warningBar != null && warningBarLevel == level) return;
+        if (warningBarLevel == level) return;
         dismissWarningBar();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && !Settings.canDrawOverlays(context)) {
@@ -215,7 +246,7 @@ public final class FlowOverlayController {
             LinearLayout root = new LinearLayout(context);
             root.setOrientation(LinearLayout.HORIZONTAL);
             root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(20), dp(12), dp(20), dp(12));
+            root.setPadding(dp(14), dp(12), dp(14), dp(12));
 
             GradientDrawable bg = new GradientDrawable();
             int color = level == 1 ? Color.rgb(32, 99, 77) : Color.rgb(147, 66, 27);
@@ -228,9 +259,9 @@ public final class FlowOverlayController {
             msg.setTextSize(14);
             msg.setGravity(Gravity.CENTER);
             if (level == 1) {
-                msg.setText("用时已达 80% · 准备休息一下");
+                msg.setText("已用 80% · 可以准备收尾了");
             } else {
-                msg.setText("已用满 " + limitMinutes + " 分钟 · 请准备保存进度");
+                msg.setText("已用满 " + limitMinutes + " 分钟 · 记得保存进度");
             }
             root.addView(msg, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -240,7 +271,7 @@ public final class FlowOverlayController {
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE;
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    barWidth(),
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -249,7 +280,7 @@ public final class FlowOverlayController {
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
             );
-            params.gravity = Gravity.TOP;
+            params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             params.y = dp(40);
             synchronized (warningBarGeneration) {
                 if (!warningBarGeneration.isCurrent(generation)
@@ -257,8 +288,17 @@ public final class FlowOverlayController {
                 warningBar = root;
                 try {
                     windowManager.addView(root, params);
+                    handler.postDelayed(() -> {
+                        synchronized (warningBarGeneration) {
+                            if (!warningBarGeneration.isCurrent(generation) || warningBar != root) return;
+                            // Keep the level until the user leaves or the stage changes.
+                            warningBar = null;
+                        }
+                        try { windowManager.removeView(root); } catch (Exception ignored) { }
+                    }, WARNING_DURATION_MS);
                 } catch (Exception ignored) {
                     warningBar = null;
+                    warningBarLevel = 0;
                 }
             }
         });
@@ -303,7 +343,7 @@ public final class FlowOverlayController {
             LinearLayout root = new LinearLayout(context);
             root.setOrientation(LinearLayout.HORIZONTAL);
             root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(20), dp(10), dp(20), dp(10));
+            root.setPadding(dp(14), dp(10), dp(14), dp(10));
 
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(Color.rgb(33, 76, 61));
@@ -324,7 +364,7 @@ public final class FlowOverlayController {
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE;
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    barWidth(),
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -333,7 +373,7 @@ public final class FlowOverlayController {
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
             );
-            params.gravity = Gravity.BOTTOM;
+            params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             params.y = dp(40);
             synchronized (graceCountdownGeneration) {
                 if (!graceCountdownGeneration.isCurrent(generation)
@@ -425,6 +465,11 @@ public final class FlowOverlayController {
             // HyperOS 可能拒绝后台 Activity 启动；阻断入口由无障碍横幅兜底。
             Log.w(TAG, "openBlockActivity rejected for " + packageName, e);
         }
+    }
+
+    private int barWidth() {
+        int available = context.getResources().getDisplayMetrics().widthPixels - dp(32);
+        return Math.max(1, Math.min(available, dp(400)));
     }
 
     private int dp(int value) {

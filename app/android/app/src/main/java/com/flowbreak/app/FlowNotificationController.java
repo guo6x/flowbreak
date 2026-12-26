@@ -62,7 +62,8 @@ public final class FlowNotificationController {
         String content = formatServiceContent(snapshot);
         String title = formatTitle(snapshot);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_SERVICE)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setSmallIcon(R.drawable.ic_stat_flowbreak)
+                .setColor(0xff1c5943)
                 .setContentTitle(title)
                 .setContentText(content)
                 .setOngoing(true)
@@ -89,6 +90,11 @@ public final class FlowNotificationController {
 
     /** 发送高优先级提醒通知。 */
     public void alert(String title, String body, boolean blocked) {
+        alert(title, body, blocked, false);
+    }
+
+    /** Keep a tray entry, but don't put a second banner over the active overlay. */
+    void alert(String title, String body, boolean blocked, boolean overlayVisible) {
         if (!canPostNotifications()) return;
         Intent open = new Intent(context, MainActivity.class);
         open.putExtra("navigateTo", blocked ? "rest" : "dashboard");
@@ -96,13 +102,15 @@ public final class FlowNotificationController {
                 context, 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         Notification notification = new NotificationCompat.Builder(context, CHANNEL_ALERT)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setSmallIcon(R.drawable.ic_stat_flowbreak)
+                .setColor(0xff1c5943)
+                .setSilent(overlayVisible)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
                 .setContentIntent(pending)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(overlayVisible ? NotificationCompat.PRIORITY_LOW : NotificationCompat.PRIORITY_HIGH)
                 .build();
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(ALERT_NOTIFICATION_ID, notification);
