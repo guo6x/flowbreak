@@ -71,7 +71,7 @@ describe("BlockingSettings", () => {
     renderBlockingSettings();
     expect(screen.getByRole("group", { name: "轻提醒时间" })).toHaveTextContent("12分钟轻提醒");
     expect(screen.getByRole("group", { name: "强提醒时间" })).toHaveTextContent("15分钟强提醒");
-    expect(screen.getByRole("group", { name: "休息引导时间" })).toHaveTextContent("18分钟休息引导");
+    expect(screen.getByRole("group", { name: "暂停访问时间" })).toHaveTextContent("18分钟暂停访问");
   });
 
   it("紧急解锁Toggle元素为BUTTON且role=switch", () => {
@@ -225,7 +225,7 @@ describe("BlockingSettings", () => {
     expect(slider).toHaveAttribute("aria-valuetext", "15 分钟");
     fireEvent.change(slider, { target: { value: "30" } });
     expect(slider).toHaveAttribute("aria-valuetext", "30 分钟");
-    expect(screen.getByRole("group", { name: "休息引导时间" })).toHaveTextContent("36分钟休息引导");
+    expect(screen.getByRole("group", { name: "暂停访问时间" })).toHaveTextContent("36分钟暂停访问");
     expect(screen.getByRole("combobox", { name: "解锁所需休息" })).toHaveValue("120");
   });
 

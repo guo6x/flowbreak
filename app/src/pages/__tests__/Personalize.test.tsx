@@ -89,7 +89,7 @@ describe("Personalize", () => {
     await waitForSettings();
     expect(screen.getByText(/轻提醒/)).toBeInTheDocument();
     expect(screen.getByText(/强提醒/)).toBeInTheDocument();
-    expect(screen.getByText(/进入休息引导/)).toBeInTheDocument();
+    expect(screen.getByText(/暂停访问/)).toBeInTheDocument();
   });
 
   it("选择应用入口导航到target-apps带returnTo", async () => {

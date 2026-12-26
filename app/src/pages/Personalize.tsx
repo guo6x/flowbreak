@@ -224,7 +224,7 @@ export default function Personalize() {
         <div className="grid grid-cols-3 gap-1.5 text-[13px] text-gray-600 text-center border-t border-gray-100 pt-3" aria-live="polite">
           <p><strong className="block text-[16px] text-primary">{limits.perceptionMinutes} 分</strong>轻提醒</p>
           <p><strong className="block text-[16px] text-secondary">{limits.cognitionMinutes} 分</strong>强提醒</p>
-          <p><strong className="block text-[16px] text-accent">{limits.blockedMinutes} 分</strong>进入休息引导</p>
+          <p><strong className="block text-[16px] text-accent">{limits.blockedMinutes} 分</strong>暂停访问</p>
         </div>
         </section>
 

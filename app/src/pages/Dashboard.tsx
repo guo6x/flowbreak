@@ -30,6 +30,15 @@ function formatGoal(minutes: number) {
   return `${hours.toFixed(1)}小时`;
 }
 
+function describeBudget(used: number, budget: number) {
+  if (budget <= 0) return '未设置目标';
+  const difference = budget - used;
+  if (difference === 0) return '今日额度已用完';
+  if (Math.abs(difference) < 60) return difference > 0 ? '剩余不足1分钟' : '刚超过每日目标';
+  const time = formatUsageTime(Math.round(Math.abs(difference) / 60) * 60);
+  return difference > 0 ? `还剩约 ${time}` : `已超出约 ${time}`;
+}
+
 const NATIVE_STATUS_LABELS: Record<NativeProtectionStatus['status'], string> = {
   PAUSED: '已暂停',
   UNCONFIGURED: '未配置',
@@ -263,9 +272,9 @@ function ProtectionStatusCard({
             <span className="font-medium text-primary text-right">{formatRemainingTime(vm.nextThreshold.remainingSeconds)} 后{vm.nextThreshold.label}</span>
           </div>
         )}
-        {protectionActive && currentAppName && (
+        {protectionActive && blockState !== 'RESTING' && blockState !== 'GRACE' && currentAppName && (
           <div className="flex justify-between">
-            <span className="text-gray-500">当前应用</span>
+            <span className="text-gray-500">最近识别</span>
             <span className="font-medium truncate text-right max-w-[62%]">{currentAppName}</span>
           </div>
         )}
@@ -284,10 +293,10 @@ export default function Dashboard() {
   const isMonitoring = useStore(s => s.isMonitoring);
   const setMonitoring = useStore(s => s.setMonitoring);
   const setServiceError = useStore(s => s.setServiceError);
-  const level = useStore(s => s.fatigueLevel);
+  const blockState = useStore(s => s.blockState);
   const currentAppName = useStore(s => s.currentAppName);
-  const resting = useStore(s => s.blockState === 'RESTING');
-  const inGrace = useStore(s => s.blockState === 'GRACE');
+  const resting = blockState === 'RESTING';
+  const inGrace = blockState === 'GRACE';
   const restNotice = useStore(s => s.restNotice);
   const graceUntil = useStore(s => s.graceUntil);
   const [now, setNow] = useState(Date.now());
@@ -566,6 +575,12 @@ export default function Dashboard() {
   const dailyScreenSeconds = isNative ? nativeScreenSeconds : stats.totalScreenTime;
   const progress = goalSeconds > 0 && dailyScreenSeconds !== null ? Math.min(1, Math.max(0, dailyScreenSeconds / goalSeconds)) : 0;
   const graceSeconds = inGrace && !unsupportedDevice && !noTargetApps ? Math.max(0, Math.ceil((graceUntil - now) / 1000)) : 0;
+  const duration = formatDuration(profile.restDuration);
+  const restHint = resting ? '返回正在进行的休息'
+    : protectionActive && blockState === 'BLOCKED' ? `休息${duration}后，可继续使用10分钟`
+    : protectionActive && blockState === 'COGNITION' ? `已到连续使用限额，休息${duration}吧`
+    : protectionActive && blockState === 'PERCEPTION' ? '快到连续使用限额了'
+    : `${duration}，放松一下眼睛和身体`;
   const summaryUnavailable = isNative && (!summaryLoaded || summaryError);
   const displayedRestCount = summaryUnavailable ? '--' : isNative ? summary.restCount : stats.restCount;
   const displayedInterventionCount = summaryUnavailable ? '--' : isNative ? summary.blockCount : stats.interventionCount;
@@ -609,13 +624,13 @@ export default function Dashboard() {
         <div className="relative bg-primary-dark text-white">
           <div className="absolute inset-0"><Landscape /></div>
           <div className="relative scene-fade p-5">
-            <p className="text-[14px] font-medium">今日目标应用时间</p>
+            <p className="text-[14px] font-medium">今日受限应用用时</p>
             <h2 className="text-[clamp(30px,9vw,40px)] font-bold tabular-nums mt-1 mb-6 drop-shadow-sm" data-testid="dashboard-total-time">
               {dailyScreenSeconds === null ? '--' : formatUsageTime(dailyScreenSeconds)}
             </h2>
             <div className="flex items-end justify-between flex-wrap gap-x-3 gap-y-1 text-[13px] font-medium mb-2">
               <span>{dailyScreenSeconds === null ? nativeTimeError ? '暂时无法读取设备记录' : '正在读取设备记录'
-                : !goalSeconds ? '未设置目标' : progress >= 1 ? '已达到每日目标' : `距目标还剩 ${formatUsageTime(goalSeconds - dailyScreenSeconds)}`}</span>
+                : describeBudget(dailyScreenSeconds, goalSeconds)}</span>
               {goalSeconds > 0 && <span>每日目标 {formatGoal(profile.dailyGoal)}</span>}
             </div>
             <div className="w-full h-1.5 bg-white/30 rounded-full overflow-hidden" role="progressbar" aria-label="今日目标应用使用时间占每日目标" aria-valuemin={0} aria-valuemax={100} aria-valuenow={dailyScreenSeconds === null ? undefined : Math.round(progress * 100)} aria-valuetext={dailyScreenSeconds === null ? '设备记录尚未读取' : undefined}>
@@ -695,12 +710,7 @@ export default function Dashboard() {
           </span>
           <div className="flex-1">
             <p className="text-[17px] font-semibold">{resting ? '继续休息' : '开始休息'}</p>
-            <p className="mt-0.5 text-[13px] leading-relaxed">
-              {resting ? '返回正在进行的休息' : level === 'NONE' || !protectionActive
-                ? `${formatDuration(profile.restDuration)}，放松一下眼睛和身体`
-                : level === 'ACTION' ? '连续使用已较久，暂停一下吧'
-                : level === 'COGNITION' ? '已达到连续使用限额' : '快到连续使用限额了'}
-            </p>
+            <p className="mt-0.5 text-[13px] leading-relaxed">{restHint}</p>
           </div>
           <ArrowUpRight size={21} aria-hidden="true" />
         </motion.button>

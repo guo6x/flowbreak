@@ -172,8 +172,10 @@ describe("Dashboard", () => {
   });
 
   it("BLOCKED状态显示开始休息入口", () => {
-    renderDashboard({ blockState: "BLOCKED" });
-    expect(screen.getByText("已进入休息引导")).toBeInTheDocument();
+    renderDashboard({ blockState: "BLOCKED", profile: { restDuration: 180 } });
+    expect(screen.getByText("受限应用已暂停")).toBeInTheDocument();
+    expect(screen.queryByText("正在休息")).toBeNull();
+    expect(screen.getByText("休息3分钟后，可继续使用10分钟")).toBeInTheDocument();
     const restBtns = screen.getAllByText("开始休息");
     expect(restBtns.length).toBeGreaterThanOrEqual(1);
   });
@@ -212,9 +214,9 @@ describe("Dashboard", () => {
     expect(pausedNodes.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("显示当前应用", () => {
+  it("区分最近识别的受限应用和实时前台", () => {
     renderDashboard({ currentAppName: "抖音" });
-    expect(screen.getByText("当前应用")).toBeInTheDocument();
+    expect(screen.getByText("最近识别")).toBeInTheDocument();
     expect(screen.getByText("抖音")).toBeInTheDocument();
   });
 
@@ -253,8 +255,8 @@ describe("Dashboard", () => {
     expect(screen.queryByText("监控中")).toBeNull();
     // Header must NOT show "当前: 抖音"
     expect(screen.queryByText("当前: 抖音")).toBeNull();
-    // Status card must NOT show 当前应用
-    expect(screen.queryByText("当前应用")).toBeNull();
+    // Status card must NOT show 最近识别
+    expect(screen.queryByText("最近识别")).toBeNull();
     // Grace window stat must show "--"
     const cards = screen.getAllByText("--");
     expect(cards.length).toBeGreaterThanOrEqual(1);
@@ -835,7 +837,13 @@ describe("Dashboard", () => {
   it.each(["NONE", "PERCEPTION", "COGNITION", "ACTION"])("%s stage does not claim physiological fatigue detection", level => {
     renderDashboard({ fatigueLevel: level, fatigueScore: 0.9 });
     expect(screen.queryByText(/未检测到明显疲劳|认知疲劳|轻度疲劳|疲劳指数/)).not.toBeInTheDocument();
-    expect(screen.getByText("今日目标应用时间")).toBeInTheDocument();
+    expect(screen.getByText("今日受限应用用时")).toBeInTheDocument();
+  });
+
+  it("does not frame reaching a usage budget as a goal to chase", () => {
+    renderDashboard({ todayStats: { totalScreenTime: 3_740 } });
+    expect(screen.getByText("已超出约 2分钟")).toBeInTheDocument();
+    expect(screen.queryByText("已达到每日目标")).toBeNull();
   });
 
   it("paused protection never presents a stale normal-use state as operational", () => {

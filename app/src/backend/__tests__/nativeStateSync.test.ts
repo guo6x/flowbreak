@@ -157,6 +157,27 @@ describe('native state polling', () => {
     stopPolling();
   });
 
+  it('does not show the launcher or an unrelated app from the last foreground sample', async () => {
+    useStore.setState({ currentAppName: 'B站' });
+    vi.mocked(NativeFlow.getCurrentApp)
+      .mockResolvedValueOnce({ packageName: 'com.google.android.apps.nexuslauncher' })
+      .mockResolvedValue({ packageName: 'com.android.settings' });
+    vi.mocked(NativeFlow.getUsageStats).mockResolvedValue({ screenTimeSeconds: 15 });
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue({
+      state: 'IDLE', sessionSeconds: 0, graceUntil: 0,
+      blockedPackage: '', restStartedAt: 0, restRequiredSeconds: 0,
+    });
+    const stop = startNativeStatePolling(15, 1_000);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useStore.getState().currentAppName).toBe('');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useStore.getState().currentAppName).toBe('');
+    } finally {
+      stop();
+    }
+  });
+
   it('refreshes the clock without showing FlowBreak as the current target on a statistics failure', async () => {
     vi.mocked(NativeFlow.getCurrentApp).mockResolvedValue({ packageName: 'com.flowbreak.app.cn' });
     vi.mocked(NativeFlow.getUsageStats).mockRejectedValue(new Error('stats failed'));

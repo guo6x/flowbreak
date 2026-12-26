@@ -99,8 +99,10 @@ export function startNativeStatePolling(sessionLimit: number, intervalMs?: numbe
     ([app, usage]) => {
       const store = useStore.getState();
       const pkg = app.status === 'fulfilled' ? app.value.packageName : '';
-      const name = pkg && pkg !== 'com.flowbreak.app' && pkg !== 'com.flowbreak.app.cn'
-        ? getAppName(pkg) : '';
+      // The last foreground sample can still point at Home or Settings on resume.
+      // Only a selected target belongs in the user's protection summary.
+      const name = pkg && store.profile.targetApps.includes(pkg)
+        && pkg !== 'com.flowbreak.app' && pkg !== 'com.flowbreak.app.cn' ? getAppName(pkg) : '';
       if (name !== store.currentAppName) store.setCurrentAppName(name);
       if (usage.status !== 'fulfilled') return;
       const seconds = Math.max(0, usage.value.screenTimeSeconds);

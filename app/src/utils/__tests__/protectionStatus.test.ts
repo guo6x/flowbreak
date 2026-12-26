@@ -16,15 +16,15 @@ describe("getNextThreshold", () => {
     expect(r.blocked).toBe(false);
   });
 
-  it("100%到120%返回休息引导", () => {
+  it("100%到120%返回暂停访问", () => {
     const r = getNextThreshold(15 * 60, 15);
-    expect(r.label).toBe("进入休息引导");
+    expect(r.label).toBe("暂停访问");
     expect(r.blocked).toBe(false);
   });
 
   it("120%以上blocked为true", () => {
     const r = getNextThreshold(18 * 60, 15);
-    expect(r.label).toBe("已进入休息引导");
+    expect(r.label).toBe("受限应用已暂停");
     expect(r.blocked).toBe(true);
     expect(r.remainingSeconds).toBe(0);
   });
@@ -196,7 +196,7 @@ describe("STATE_LABELS", () => {
     expect(STATE_LABELS.IDLE).toBe("正常使用");
     expect(STATE_LABELS.PERCEPTION).toBe("轻提醒阶段");
     expect(STATE_LABELS.COGNITION).toBe("强提醒阶段");
-    expect(STATE_LABELS.BLOCKED).toBe("已进入休息引导");
+    expect(STATE_LABELS.BLOCKED).toBe("受限应用已暂停");
     expect(STATE_LABELS.RESTING).toBe("正在休息");
     expect(STATE_LABELS.GRACE).toBe("访问窗口");
   });

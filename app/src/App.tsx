@@ -21,7 +21,8 @@ const ProfilePreferences = lazy(() => import('./pages/ProfilePreferences'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Statistics = lazy(() => import('./pages/Statistics'));
 const Profile = lazy(() => import('./pages/Profile'));
-const RestMode = lazy(() => import('./pages/RestMode'));
+const loadRestMode = () => import('./pages/RestMode');
+const RestMode = lazy(loadRestMode);
 const TargetApps = lazy(() => import('./pages/TargetApps'));
 const BlockingSettings = lazy(() => import('./pages/BlockingSettings'));
 const PrivacyAndData = lazy(() => import('./pages/PrivacyAndData'));
@@ -320,6 +321,14 @@ export function AppRouter() {
     void hydrate();
     return () => { active = false; };
   }, [updateProfile]);
+
+  // Load the rest screen from the APK before the first tap on a blocker.
+  // This only fetches the module. The native timer starts on an explicit visit.
+  useEffect(() => {
+    if (!done || !Capacitor.isNativePlatform()) return;
+    const timer = window.setTimeout(() => { void loadRestMode().catch(() => {}); }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [done]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;

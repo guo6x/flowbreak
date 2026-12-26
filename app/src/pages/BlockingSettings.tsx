@@ -168,9 +168,9 @@ export default function BlockingSettings() {
               <p className="text-[18px] font-semibold whitespace-nowrap">{times.cognitionMinutes}<span className="text-[12px] font-normal ml-0.5">分钟</span></p>
               <p className="text-[13px] mt-1 whitespace-nowrap">强提醒</p>
             </div>
-            <div role="group" aria-label="休息引导时间" className="rounded-xl bg-accent/10 px-1 py-3 text-gray-700 text-center">
+            <div role="group" aria-label="暂停访问时间" className="rounded-xl bg-accent/10 px-1 py-3 text-gray-700 text-center">
               <p className="text-[18px] font-semibold whitespace-nowrap">{times.blockedMinutes}<span className="text-[12px] font-normal ml-0.5">分钟</span></p>
-              <p className="text-[13px] mt-1 whitespace-nowrap">休息引导</p>
+              <p className="text-[13px] mt-1 whitespace-nowrap">暂停访问</p>
             </div>
           </div>
         </section>
