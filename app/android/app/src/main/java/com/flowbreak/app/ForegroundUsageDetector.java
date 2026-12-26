@@ -174,10 +174,11 @@ public final class ForegroundUsageDetector {
      */
     TargetSessionGapReconciler.Result liveInterval(long from, long to,
             String previousPackage, boolean previousTarget, java.util.Set<String> targets,
-            String currentPackage, boolean currentTarget) {
-        if (!lastLiveUsageQuerySucceeded || from < liveWindowStart || from >= to
-                || liveTransitions.isEmpty()
-                || liveTransitions.get(liveTransitions.size() - 1).timestamp <= from) return null;
+            String currentPackage, boolean currentTarget, boolean crossesGrace) {
+        if (!lastLiveUsageQuerySucceeded || from < liveWindowStart || from >= to) return null;
+        boolean hasTransition = !liveTransitions.isEmpty()
+                && liveTransitions.get(liveTransitions.size() - 1).timestamp > from;
+        if (!hasTransition && !crossesGrace) return null;
         TargetSessionGapReconciler.Result interval = TargetSessionGapReconciler.reconcile(
                 new TargetSessionGapReconciler.Input(from, to, previousPackage, previousTarget,
                         true, targets, liveTransitions));

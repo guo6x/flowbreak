@@ -1694,11 +1694,16 @@ public class FlowForegroundService extends Service {
         }
         // The closed gap ends exactly at the start of this tail. Both intervals
         // are disjoint, and a live transition still has to agree with the detector.
+        // An uninterrupted visit can cross the exact access deadline without
+        // generating a new UsageEvent. Split that verified interval at expiry.
+        boolean crossesGrace = machine.getState() == BlockStateMachine.State.GRACE
+                && checkpointTargetActive && isTarget
+                && checkpointWallMs < machine.getGraceUntil() && machine.getGraceUntil() < now;
         TargetSessionGapReconciler.Result live = clockContinuous && checkpointInteractionAvailable
                 && elapsed <= TargetSessionGapReconciler.LIVE_TAIL_MS
                 && wall <= TargetSessionGapReconciler.LIVE_TAIL_MS
                 ? foregroundDetector.liveInterval(checkpointWallMs, now, checkpointForegroundPackage,
-                        checkpointTargetActive, targetApps, foreground, isTarget)
+                        checkpointTargetActive, targetApps, foreground, isTarget, crossesGrace)
                 : null;
         if (live != null) {
             machine.seedCheckpoint(checkpointWallMs, checkpointTargetActive);

@@ -173,6 +173,45 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
                 .countEventsSince("rest_complete", 0L)));
     }
 
+    @Test public void unchangedTargetCountsOnlyTheRemainderOfTheTickThatEndsGrace() throws Exception {
+        assertGraceRemainderAfter(2_000L);
+    }
+
+    @Test public void delayedTickCountsGraceRemainderOnceAfterVerifiedReplay() throws Exception {
+        assertGraceRemainderAfter(24_000L);
+    }
+
+    private void assertGraceRemainderAfter(long intervalMs) throws Exception {
+        ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
+        long deadline = System.currentTimeMillis() + 12_000L;
+        preferences.edit().putString("blockState", "GRACE").putLong("graceUntil", deadline).commit();
+        createServiceAndAwaitInitialLoad();
+        // The installed trial had no app transitions between these samples.
+        long first = deadline + 742L - intervalMs;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, first - 1_000L);
+        assertTrue(tickAt(first));
+        assertEquals(0L, currentSession());
+        ShadowSystemClock.advanceBy(intervalMs, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(deadline + 742L));
+        assertEquals(742L, currentSession());
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(deadline + 2_742L));
+        assertEquals(2_742L, currentSession());
+    }
+
+    @Test public void enteringTargetAfterGraceDoesNotChargeTimeBeforeEntry() throws Exception {
+        ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
+        long deadline = System.currentTimeMillis() + 12_000L;
+        preferences.edit().putString("blockState", "GRACE").putLong("graceUntil", deadline).commit();
+        createServiceAndAwaitInitialLoad();
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, deadline - 2_000L);
+        assertTrue(tickAt(deadline - 1_000L));
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, deadline + 600L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(deadline + 1_000L));
+        assertEquals(400L, currentSession());
+    }
+
     @Test public void accessCountdownAppearsOnlyOverTargetsAndClearsWhenLeaving() throws Exception {
         ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
         long now = System.currentTimeMillis();
