@@ -249,7 +249,9 @@ public final class FlowOverlayController {
             root.setPadding(dp(14), dp(12), dp(14), dp(12));
 
             GradientDrawable bg = new GradientDrawable();
-            int color = level == 1 ? Color.rgb(32, 99, 77) : Color.rgb(147, 66, 27);
+            // Non-touchable overlays can be translucent on newer Android versions.
+            // Keep contrast even when the underlying app has a bright toolbar.
+            int color = level == 1 ? Color.rgb(12, 68, 51) : Color.rgb(112, 48, 12);
             bg.setColor(color);
             bg.setCornerRadius(dp(12));
             root.setBackground(bg);
@@ -257,6 +259,7 @@ public final class FlowOverlayController {
             TextView msg = new TextView(context);
             msg.setTextColor(Color.WHITE);
             msg.setTextSize(14);
+            msg.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             msg.setGravity(Gravity.CENTER);
             if (level == 1) {
                 msg.setText("已用 80% · 可以准备收尾了");
@@ -346,7 +349,7 @@ public final class FlowOverlayController {
             root.setPadding(dp(14), dp(10), dp(14), dp(10));
 
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.rgb(33, 76, 61));
+            bg.setColor(Color.rgb(14, 56, 45));
             bg.setCornerRadius(dp(10));
             root.setBackground(bg);
 
@@ -354,6 +357,7 @@ public final class FlowOverlayController {
             msg.setTextColor(Color.WHITE);
             msg.setGravity(Gravity.CENTER);
             msg.setTextSize(14);
+            msg.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             msg.setText(countdown);
             root.addView(msg, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,

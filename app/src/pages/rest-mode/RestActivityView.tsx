@@ -61,7 +61,7 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
       : '请返回面板核对保护状态。';
   const exitContext = !nativeRestUnconfirmed ? 'active'
     : nativeStartPending || !nativeRestObserved ? 'unconfirmed' : 'recovering';
-  const percent = Math.round(progress * 100);
+  const percent = timeLeft <= 0 ? 100 : Math.min(99, Math.round(progress * 100));
 
   return (
     <div className="fixed inset-0 z-[100] text-white overflow-y-auto overscroll-contain"
@@ -115,37 +115,49 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
                 </div>
               </div>
 
-              <div className="w-full rounded-[26px] bg-[#081e21]/65 p-3 min-[360px]:p-5">
-                <div className="flex gap-1 items-center">
-                  <button onClick={() => onSwitchActivity(-1)} disabled={busy} aria-label="上一个休息活动" className="grid place-items-center w-11 h-11 shrink-0 rounded-full bg-white/10"><ChevronLeft size={21} /></button>
-                  <div className="flex-1">
-                    <h1 className="flex items-center justify-center gap-2 text-[20px] font-semibold">
-                      <Icon size={21} aria-hidden="true" />{activity.title}
-                    </h1>
-                    <p className="text-[13px] text-white/85 mt-1">{activity.desc}</p>
+              {timeLeft <= 0 ? (
+                <section className="w-full rounded-[26px] bg-[#081e21]/65 px-5 py-6">
+                  <h1 className="text-[20px] font-semibold">放松一下，慢慢回来</h1>
+                  <p className="mt-2 text-[15px] leading-relaxed text-white/90">
+                    {isNative ? '等看到休息完成的提示，再打开受限应用。' : '点击下方按钮，记录这次休息。'}
+                  </p>
+                </section>
+              ) : (
+                <div className="w-full rounded-[26px] bg-[#081e21]/65 p-3 min-[360px]:p-5">
+                  <div className="flex gap-1 items-center">
+                    <button onClick={() => onSwitchActivity(-1)} disabled={busy} aria-label="上一个休息活动" className="grid place-items-center w-11 h-11 shrink-0 rounded-full bg-white/10"><ChevronLeft size={21} /></button>
+                    <div className="flex-1">
+                      <h1 className="flex items-center justify-center gap-2 text-[20px] font-semibold">
+                        <Icon size={21} aria-hidden="true" />{activity.title}
+                      </h1>
+                      <p className="text-[13px] text-white/85 mt-1">{activity.desc}</p>
+                    </div>
+                    <button onClick={() => onSwitchActivity(1)} disabled={busy} aria-label="下一个休息活动" className="grid place-items-center w-11 h-11 shrink-0 rounded-full bg-white/10"><ChevronRight size={21} /></button>
                   </div>
-                  <button onClick={() => onSwitchActivity(1)} disabled={busy} aria-label="下一个休息活动" className="grid place-items-center w-11 h-11 shrink-0 rounded-full bg-white/10"><ChevronRight size={21} /></button>
-                </div>
-                <div className="flex justify-center gap-1.5 my-3" aria-label={`第 ${activityIdx + 1} 个休息活动，共 3 个`}>
-                  {[0, 1, 2].map(index => <span key={index} className={`h-1 rounded-full ${index === activityIdx ? 'w-4 bg-white' : 'w-1 bg-white/45'}`} />)}
-                </div>
-                <div className="pt-3 border-t border-white/15">
-                  <AnimatePresence mode="wait" initial={false}>
-                    <motion.p key={`${activity.id}-${stepIdx}`} className="text-[17px] font-medium leading-snug"
-                      initial={{ opacity: 0, x: reduceMotion ? 0 : slideDirection * 9 }} animate={{ opacity: 1, x: 0 }}
-                      exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }}>
-                      {timeLeft <= 0 ? '可以放下动作了' : activity.steps[stepIdx]}
-                    </motion.p>
-                  </AnimatePresence>
-                  <div className="flex items-center gap-3 mt-2 px-1 text-[13px] text-white/85">
-                    <span>步骤 {stepIdx + 1}/{activity.steps.length}</span>
-                    <div aria-hidden="true" className="h-1 flex-1 rounded-full bg-white/20 overflow-hidden">
-                      <div className="h-full bg-white/80 rounded-full" style={{ width: `${stepProgress}%` }} />
+                  <div className="flex justify-center gap-1.5 my-3" aria-label={`第 ${activityIdx + 1} 个休息活动，共 3 个`}>
+                    {[0, 1, 2].map(index => <span key={index} className={`h-1 rounded-full ${index === activityIdx ? 'w-4 bg-white' : 'w-1 bg-white/45'}`} />)}
+                  </div>
+                  <div className="pt-3 border-t border-white/15">
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.p key={`${activity.id}-${stepIdx}`} className="text-[17px] font-medium leading-snug"
+                        initial={{ opacity: 0, x: reduceMotion ? 0 : slideDirection * 9 }} animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }}>
+                        {activity.steps[stepIdx]}
+                      </motion.p>
+                    </AnimatePresence>
+                    <div className="flex items-center gap-3 mt-2 px-1 text-[13px] text-white/85">
+                      <span>步骤 {stepIdx + 1}/{activity.steps.length}</span>
+                      <div aria-hidden="true" className="h-1 flex-1 rounded-full bg-white/20 overflow-hidden">
+                        <motion.div key={`${activity.id}-${stepIdx}`} className="h-full bg-white/80 rounded-full origin-left"
+                          initial={{ scaleX: stepProgress / 100 }}
+                          animate={{ scaleX: Math.min(1, stepProgress / 100 + (isPaused || reduceMotion ? 0 : 1 / 6)) }}
+                          transition={{ duration: isPaused || reduceMotion ? 0 : 1, ease: 'linear' }} />
+                      </div>
                     </div>
                   </div>
+                  <p className="mt-2 text-[13px] text-white/85">按自己的节奏进行，不适时停止动作。</p>
                 </div>
-                <p className="mt-2 text-[13px] text-white/85">按自己的节奏进行，不适时停止动作。</p>
-              </div>
+              )}
             </>
           )}
         </main>

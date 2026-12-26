@@ -92,6 +92,45 @@ afterEach(() => {
 });
 
 describe('RestMode completion flow (web)', () => {
+  it('preserves partial steps over pause and starts a new activity at the beginning', () => {
+    mockStore.profile.restDuration = 60;
+    render(withRouter(<RestMode />));
+    act(() => vi.advanceTimersByTime(4_000));
+    fireEvent.click(screen.getByRole('button', { name: '暂停休息计时' }));
+    act(() => vi.advanceTimersByTime(9_000));
+    fireEvent.click(screen.getByRole('button', { name: '继续休息计时' }));
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(screen.getByText('步骤 2/6')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(3_000));
+    fireEvent.click(screen.getByRole('button', { name: '下一个休息活动' }));
+    expect(screen.getByText('步骤 1/6')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(screen.getByText('步骤 1/6')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.getByText('步骤 2/6')).toBeInTheDocument();
+  });
+
+  it('keeps a muted rest quiet even when steps change', () => {
+    const vibrate = vi.fn();
+    const browser = Object.create(navigator);
+    Object.defineProperties(browser, {
+      vibrate: { value: vibrate },
+      userActivation: { value: { hasBeenActive: true } },
+    });
+    vi.stubGlobal('navigator', browser);
+    try {
+      mockStore.profile.restDuration = 60;
+      render(withRouter(<RestMode />));
+      expect(vibrate).toHaveBeenCalled();
+      vibrate.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: '静音' }));
+      act(() => vi.advanceTimersByTime(9_000));
+      expect(vibrate).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('handles Android Back as a reversible exit request, including when time runs out', () => {
     const { unmount } = render(withRouter(<RestMode />));
     const host = window as Window & { __flowbreakHandleBack?: () => boolean };

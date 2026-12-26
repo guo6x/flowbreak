@@ -33,6 +33,27 @@ describe('RestActivityView accessible controls', () => {
     expect(screen.getByText('完成前累计使用受限应用满 5 秒会中断')).toBeInTheDocument();
   });
 
+  it('keeps 100 percent for the end of the last second', () => {
+    renderActivity({ timeLeft: 1, progress: 299 / 300 });
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99');
+  });
+
+  it('replaces the exercise with a clear next action at zero', () => {
+    renderActivity({ isNative: true, restTimerReady: true, timeLeft: 0, progress: 1 });
+    expect(screen.queryByText(/步骤/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '下一个休息活动' })).toBeNull();
+    expect(screen.getByRole('heading', { name: '放松一下，慢慢回来' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '完成休息' })).toBeEnabled();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+  });
+
+  it('does not offer an unlock before the device confirms the last second', () => {
+    renderActivity({ isNative: true, restTimerReady: true, nativeReadyToFinish: false, timeLeft: 0, progress: 1 });
+    expect(screen.queryByRole('button', { name: '完成休息' })).toBeNull();
+    expect(screen.queryByText(/步骤/)).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('休息计时正在重新核验');
+  });
+
   it('blocks exit while completion is being settled', () => {
     const props = renderActivity({ completing: true, timeLeft: 0, progress: 1 });
     const exit = screen.getByRole('button', { name: '退出休息模式' });

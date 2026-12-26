@@ -266,6 +266,8 @@ try {
         await page.getByRole('button', { name: '继续休息', exact: true }).click();
         // Advance this browser's clock only; never shorten an Android rest.
         await page.clock.runFor(121_000);
+        await page.getByRole('heading', { name: '放松一下，慢慢回来' }).waitFor();
+        await page.screenshot({ path: path.join(output, '393-rest-zero.png'), fullPage: true });
         await page.getByRole('button', { name: '完成休息', exact: true }).click();
         await page.clock.runFor(2_000);
         await page.getByRole('heading', { name: '休息完成！' }).waitFor();

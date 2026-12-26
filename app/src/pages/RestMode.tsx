@@ -125,10 +125,9 @@ export default function RestMode() {
   const [nativeBeginTokenAvailable, setNativeBeginTokenAvailable] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [stepIdx, setStepIdx] = useState(0);
+  const [activityStartSecond, setActivityStartSecond] = useState(0);
   const [showReward, setShowReward] = useState(false);
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
-  const [stepProgress, setStepProgress] = useState(0);
   const [rewardBadgeTitle, setRewardBadgeTitle] = useState<string | null>(null);
   const [rewardContentVisible, setRewardContentVisible] = useState(false);
   const [completing, setCompleting] = useState(false);
@@ -137,7 +136,6 @@ export default function RestMode() {
   const [confirmingEarlyExit, setConfirmingEarlyExit] = useState(false);
 
   // ===== Refs =====
-  const stepIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const completedRestRef = useRef(false);
   // Synchronous re-entrancy guard for the async completion flow. `completing`
   // state is rendered asynchronously and cannot reliably prevent two rapid
@@ -172,7 +170,7 @@ export default function RestMode() {
     isPaused,
   });
 
-  const guidancePaused = isPaused || !restReady || timeLeft <= 0 || closing || completing;
+  const guidancePaused = isPaused || !restReady || timeLeft <= 0 || closing || completing || confirmingEarlyExit;
   const { stopAmbient } = useRestAudio({
     isMuted,
     isPaused: guidancePaused,
@@ -529,49 +527,24 @@ export default function RestMode() {
     [activity.color, progress],
   );
 
-  // ===== Step cycle (6s per step) =====
-  useEffect(() => {
-    if (showReward || guidancePaused) return;
-    stepIntervalRef.current = setInterval(() => {
-      setStepIdx(prev => (prev + 1) % activity.steps.length);
-    }, 6000);
-    return () => {
-      if (stepIntervalRef.current) clearInterval(stepIntervalRef.current);
-    };
-  }, [activity.steps.length, showReward, guidancePaused, activityIdx]);
+  // Reuse the displayed clock. A late render, pause or return from another app
+  // must not start a second, independent timeline for the exercise.
+  const elapsedSeconds = Math.max(0, totalDuration - timeLeft);
+  const activitySeconds = Math.max(0, elapsedSeconds - activityStartSecond);
+  const stepNumber = Math.floor(activitySeconds / 6);
+  const stepIdx = stepNumber % activity.steps.length;
+  const stepProgress = (activitySeconds % 6) * 100 / 6;
 
-  // ===== Step progress bar (resets on step change, fills over 6s) =====
+  const lastCue = useRef('');
   useEffect(() => {
-    setStepProgress(0);
-  }, [stepIdx]);
-
-  useEffect(() => {
-    if (showReward || guidancePaused) return;
-    const timer = setInterval(() => {
-      setStepProgress(p => (p >= 100 ? 100 : p + 100 / 60)); // 60 ticks over 6s = 100ms each
-    }, 100);
-    return () => clearInterval(timer);
-  }, [showReward, stepIdx, guidancePaused]);
-
-  // ===== Chime + light vibration on step change =====
-  useEffect(() => {
-    if (!showReward && !isMuted && !guidancePaused) {
-      playChime(500 + stepIdx * 40, 0.25);
-    }
-    // 步骤切换时轻震动，帮助用户感知节奏变化
-    if (!showReward && !guidancePaused) {
-      vibrateIfActivated(30, isNative);
-    }
-  }, [stepIdx, showReward, isMuted, guidancePaused, isNative]);
-
-  // ===== 呼吸节奏震动：4 秒周期，吸气开始时轻震一下，与呼吸圆圈动画同步 =====
-  useEffect(() => {
-    if (showReward || guidancePaused) return;
-    const interval = setInterval(() => {
-      vibrateIfActivated(50, isNative);
-    }, 4000);
-    return () => clearInterval(interval);
-  }, [showReward, guidancePaused, isNative]);
+    if (showReward || guidancePaused || document.visibilityState === 'hidden') return;
+    const cue = `${activity.id}:${stepNumber}`;
+    if (cue === lastCue.current) return;
+    lastCue.current = cue;
+    if (isMuted) return;
+    playChime(500 + stepIdx * 40, 0.25);
+    vibrateIfActivated(30, isNative);
+  }, [activity.id, stepNumber, stepIdx, showReward, isMuted, guidancePaused, isNative]);
 
   // ===== Reward delay + counting animation =====
   useEffect(() => {
@@ -741,7 +714,7 @@ export default function RestMode() {
   const switchActivity = (dir: 1 | -1) => {
     setSlideDirection(dir);
     setActivityIdx(i => (i + dir + activities.length) % activities.length);
-    setStepIdx(0);
+    setActivityStartSecond(elapsedSeconds);
   };
 
   // ===== Render =====
