@@ -142,13 +142,13 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ hasBeenActive: false, vibrate });
 
     await mountRest();
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
 
     expect(vibrate).not.toHaveBeenCalled();
     expect(screen.getByLabelText('remaining seconds')).toBeInTheDocument();
   });
 
-  it('keeps browser haptics after sticky user activation', async () => {
+  it('cues only at six-second step boundaries after sticky user activation', async () => {
     mockCapacitor.isNative = false;
     const vibrate = vi.fn().mockReturnValue(true);
     setVibrationEnvironment({ hasBeenActive: true, vibrate });
@@ -156,8 +156,9 @@ describe('RestMode native state reconciliation', () => {
     await mountRest();
     expect(vibrate).toHaveBeenCalledWith(30);
     await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
-
-    expect(vibrate).toHaveBeenCalledWith(50);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(vibrate.mock.calls).toEqual([[30], [30]]);
     expect(screen.getByLabelText('remaining seconds')).toBeInTheDocument();
   });
 
@@ -167,9 +168,9 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ hasBeenActive: true, vibrate });
 
     await mountRest();
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
 
-    expect(vibrate).toHaveBeenCalledWith(50);
+    expect(vibrate.mock.calls).toEqual([[30], [30]]);
     expect(screen.getByLabelText('remaining seconds')).toBeInTheDocument();
     expect(screen.getByLabelText('native clock valid')).toHaveTextContent('true');
   });
@@ -189,7 +190,7 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ vibrate });
 
     await mountRest();
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
 
     expect(vibrate).not.toHaveBeenCalled();
     expect(screen.getByLabelText('remaining seconds')).toBeInTheDocument();

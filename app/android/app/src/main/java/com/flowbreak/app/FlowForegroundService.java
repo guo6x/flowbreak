@@ -73,6 +73,7 @@ public class FlowForegroundService extends Service {
     public static final String PREF_REST_CHEAT_CANCELLATION_SESSION_ID =
             "restCheatCancellationSessionId";
     public static final String PREF_INTERRUPTED_REST_SESSION_ID = "interruptedRestSessionId";
+    public static final String PREF_INTERRUPTED_REST_AT = "interruptedRestAt";
     public static final String PREF_COMPLETED_REST_SESSION_ID = "completedRestSessionId";
     public static final String PREF_COMPLETED_REST_GRACE_UNTIL = "completedRestGraceUntil";
     public static final String PREF_PULLBACK_SESSION_ID = "pullbackSessionId";

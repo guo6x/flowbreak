@@ -781,6 +781,8 @@ public final class FlowServiceStateStore {
 
             SharedPreferences.Editor editor = prefs.edit()
                     .putLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, expectedRestSessionId)
+                    .putLong(FlowForegroundService.PREF_INTERRUPTED_REST_AT,
+                            checkpoint == null ? 0L : checkpoint.wallMs)
                     .putString("blockState", resultingState.name())
                     .putLong("sessionMs", sessionMs)
                     .putLong("graceUntil", graceUntil)
@@ -979,6 +981,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
                     .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
                     .remove(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID)
+                    .remove(FlowForegroundService.PREF_INTERRUPTED_REST_AT)
                     .putString("blockState", BlockStateMachine.State.RESTING.name())
                     .putLong(FlowForegroundService.PREF_REST_STARTED_AT, startedAt)
                     .putLong(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT, startedAtElapsed)

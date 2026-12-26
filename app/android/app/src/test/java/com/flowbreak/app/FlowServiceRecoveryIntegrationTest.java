@@ -635,9 +635,11 @@ public class FlowServiceRecoveryIntegrationTest {
                 FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID
         ));
         assertEquals(sessionId, prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        assertEquals(NOW, prefs.getLong("interruptedRestAt", 0L));
         assertTrue(store.persistBeginRest(NOW, 180_000L, sessionId + 1L, false, true, "",
                 "begin-new", setOf("com.example.video"), NOW, TEST_BOOT_COUNT));
         assertFalse(prefs.contains(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID));
+        assertFalse(prefs.contains("interruptedRestAt"));
     }
 
     @Test

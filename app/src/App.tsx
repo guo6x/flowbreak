@@ -147,7 +147,9 @@ function GlobalMonitor() {
   // state so the UI never starts a second competing usage tracker.
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
-      if (location.pathname !== '/rest') return startNativeStatePolling(profile.sessionLimit);
+      if (location.pathname !== '/rest') {
+        return startNativeStatePolling(profile.sessionLimit, undefined, location.pathname === '/dashboard');
+      }
       return;
     }
 

@@ -117,6 +117,8 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         assertFalse(preferences.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
         assertEquals(903L, new NativeFlowServiceController(context).blockState(preferences)
                 .getLong("interruptedRestSessionId"));
+        assertTrue(new NativeFlowServiceController(context).blockState(preferences)
+                .getLong("interruptedRestAt") > 0L);
         assertEquals("next-request", preferences.getString(
                 FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""));
     }

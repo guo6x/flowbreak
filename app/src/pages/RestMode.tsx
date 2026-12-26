@@ -15,6 +15,7 @@ import { Capacitor } from '@capacitor/core';
 import { useStore } from '../hooks/useStore';
 import { NativeFlow } from '../backend/nativeFlow';
 import { nativeRead } from '../backend/nativeRead';
+import { markRestInterruptionSeen, REST_INTERRUPTED_NOTICE } from '../backend/storage';
 
 import { activities, getActivityByIndex } from './rest-mode/activities';
 import { themedParticles, calmColor } from './rest-mode/themeData';
@@ -46,7 +47,8 @@ function clockIssue(state: NativeRestState) {
 // request. Only a matching native receipt proves why this session ended.
 function restEndNotice(state: NativeRestState, sessionId: number | null) {
   if (sessionId && state.interruptedRestSessionId === sessionId) {
-    return '休息期间累计使用受限应用满 5 秒，本次休息已中断。';
+    markRestInterruptionSeen(sessionId);
+    return REST_INTERRUPTED_NOTICE;
   }
   if (sessionId && state.completedRestSessionId === sessionId) {
     return '本次休息已完成，记录已保存。';

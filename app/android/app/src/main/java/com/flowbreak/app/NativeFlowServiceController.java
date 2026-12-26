@@ -142,6 +142,8 @@ public final class NativeFlowServiceController {
                 FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
         result.put("interruptedRestSessionId", prefs.getLong(
                 FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        result.put("interruptedRestAt", prefs.getLong(
+                FlowForegroundService.PREF_INTERRUPTED_REST_AT, 0L));
         result.put("restClockValid", restClockValid);
         result.put("restRemainingMs", remainingMs);
         result.put("restRemainingSeconds", remainingSeconds);

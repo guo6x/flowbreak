@@ -3,16 +3,15 @@ import { NativeFlow, type BlockState } from './nativeFlow';
 import type { InterventionLevel } from './fatigueEngine';
 import { useStore } from '../hooks/useStore';
 import { nativeRead } from './nativeRead';
+import { markRestInterruptionSeen, REST_INTERRUPTED_NOTICE } from './storage';
+
+const INTERRUPTION_NOTICE_LIFETIME_MS = 10 * 60_000;
 
 /** The protection counter has a separate lifetime from the statistics query. */
 function applyBlock(
-  block: {
-    state: BlockState;
-    sessionSeconds: number;
-    graceUntil: number;
-    blockedPackage: string;
-  },
+  block: Awaited<ReturnType<typeof NativeFlow.getBlockState>>,
   sessionLimit: number,
+  onDashboard: boolean,
 ): void {
   const levelMap: Partial<Record<BlockState, InterventionLevel>> = {
     PERCEPTION: 'PERCEPTION',
@@ -23,7 +22,17 @@ function applyBlock(
     1,
     Math.max(0, block.sessionSeconds / 60 / Math.max(1, sessionLimit)),
   );
+  // A process restart can skip RestMode's final read. Recover only an explicit,
+  // recent interruption on Home, never guess a cause from a return to IDLE.
+  const id = block.interruptedRestSessionId ?? 0;
+  const at = block.interruptedRestAt ?? 0;
+  const age = Date.now() - at;
+  const notify = onDashboard && block.state !== 'RESTING' && block.state !== 'GRACE'
+    && !block.restSessionId && id > (block.completedRestSessionId ?? 0)
+    && at > 0 && age >= 0 && age <= INTERRUPTION_NOTICE_LIFETIME_MS
+    && !useStore.getState().restNotice && markRestInterruptionSeen(id);
   useStore.setState({
+    ...(notify ? { restNotice: REST_INTERRUPTED_NOTICE } : {}),
     fatigueScore: normalizedScore,
     fatigueLevel: levelMap[block.state] || 'NONE',
     continuousSessionSeconds: Math.max(0, block.sessionSeconds),
@@ -90,9 +99,9 @@ function pollWhenVisible<T>(
   };
 }
 
-export function startNativeStatePolling(sessionLimit: number, intervalMs?: number): () => void {
+export function startNativeStatePolling(sessionLimit: number, intervalMs?: number, onDashboard = false): () => void {
   const stopCounter = pollWhenVisible(
-    () => NativeFlow.getBlockState(), block => applyBlock(block, sessionLimit), intervalMs ?? 2_000, true,
+    () => NativeFlow.getBlockState(), block => applyBlock(block, sessionLimit, onDashboard), intervalMs ?? 2_000, true,
   );
   const stopSummary = pollWhenVisible(
     async () => Promise.allSettled([NativeFlow.getCurrentApp(), NativeFlow.getUsageStats()]),

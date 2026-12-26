@@ -27,6 +27,7 @@ public class RestStateCommitTest {
                 .remove(FlowForegroundService.PREF_REST_SESSION_ID)
                 .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
                 .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
+                .putLong("interruptedRestAt", 1234L)
                 .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 82L);
         SharedPreferences.Editor failed = (SharedPreferences.Editor) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class},
@@ -43,6 +44,7 @@ public class RestStateCommitTest {
                 prefs.getStringSet(FlowForegroundService.PREF_REST_TARGET_APPS, null));
         assertTrue(prefs.getBoolean(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, false));
         assertFalse(prefs.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
+        assertFalse(prefs.contains("interruptedRestAt"));
         assertEquals(45, prefs.getInt("limitMinutes", 0));
     }
 

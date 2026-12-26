@@ -161,6 +161,7 @@ export interface NativeFlowPlugin {
     restCancellationPending?: boolean;
     completedRestSessionId?: number;
     interruptedRestSessionId?: number;
+    interruptedRestAt?: number;
     restClockValid?: boolean;
     restRemainingMs?: number;
     restRemainingSeconds?: number;

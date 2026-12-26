@@ -31,6 +31,7 @@ final class RestStateCommit {
         FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING,
         FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID,
         FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID,
+        FlowForegroundService.PREF_INTERRUPTED_REST_AT,
         FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID,
         FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL,
         FlowForegroundService.PREF_PULLBACK_SESSION_ID,

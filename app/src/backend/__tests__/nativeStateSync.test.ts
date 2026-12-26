@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeFlow } from '../nativeFlow';
 import { startNativeStatePolling } from '../nativeStateSync';
 import { useStore } from '../../hooks/useStore';
+import { clearAllLocalData, exportLegacyPayload } from '../storage';
 
 vi.mock('../nativeFlow', () => ({
   NativeFlow: {
@@ -30,6 +31,7 @@ function resetStore() {
     graceUntil: 0,
     blockedPackage: '',
     serviceError: '',
+    restNotice: '',
   });
 }
 
@@ -37,11 +39,83 @@ describe('native state polling', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    localStorage.clear();
     resetStore();
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  const interrupted = {
+    state: 'IDLE' as const, sessionSeconds: 0, graceUntil: 0, blockedPackage: '',
+    restStartedAt: 0, restRequiredSeconds: 0, interruptedRestSessionId: 77,
+  };
+
+  it('recovers a recent interruption once on Home, including after a restart', async () => {
+    vi.mocked(NativeFlow.getCurrentApp).mockResolvedValue({ packageName: '' });
+    vi.mocked(NativeFlow.getUsageStats).mockResolvedValue({ screenTimeSeconds: 7 });
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue({ ...interrupted, interruptedRestAt: Date.now() - 30_000 });
+    const away = startNativeStatePolling(15, 1000, false);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useStore.getState().restNotice).toBe('');
+    } finally {
+      away();
+    }
+    const home = startNativeStatePolling(15, 1000, true);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useStore.getState().restNotice).toMatch(/累计使用受限应用满 5 秒/);
+      expect(useStore.getState().isMonitoring).toBe(false);
+      expect(useStore.getState().graceUntil).toBe(0);
+      resetStore();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(useStore.getState().restNotice).toBe('');
+    } finally {
+      home();
+    }
+    expect(JSON.stringify(exportLegacyPayload())).not.toContain('fb_last_rest_interruption');
+    expect(localStorage.getItem('fb_last_rest_interruption')).toBe('77');
+    const reopened = startNativeStatePolling(15, 1_000, true);
+    await vi.advanceTimersByTimeAsync(0);
+    reopened();
+    expect(useStore.getState().restNotice).toBe('');
+    clearAllLocalData();
+    expect(localStorage.getItem('fb_last_rest_interruption')).toBeNull();
+  });
+
+  it('ignores stale, future, unbound, active and superseded interruption receipts', async () => {
+    const now = Date.now();
+    const recent = { ...interrupted, interruptedRestAt: now };
+    for (const block of [interrupted, { ...recent, interruptedRestAt: now - 11 * 60_000 },
+      { ...recent, interruptedRestAt: now + 1 }, { ...recent, interruptedRestSessionId: 0 },
+      { ...recent, state: 'RESTING' as const }, { ...recent, completedRestSessionId: 78 },
+      { ...recent, state: 'GRACE' as const, graceUntil: now + 1_000 }]) {
+      vi.mocked(NativeFlow.getBlockState).mockResolvedValue(block);
+      const stop = startNativeStatePolling(15, 1000, true);
+      await vi.advanceTimersByTimeAsync(0);
+      stop();
+      expect(useStore.getState().restNotice).toBe('');
+    }
+    expect(localStorage.getItem('fb_last_rest_interruption')).toBeNull();
+  });
+
+  it('keeps the native counter authoritative when the notice receipt cannot be stored', async () => {
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue({
+      ...interrupted, state: 'BLOCKED', sessionSeconds: 360, interruptedRestAt: Date.now(),
+    });
+    const stop = startNativeStatePolling(5, 1_000, true);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useStore.getState().blockState).toBe('BLOCKED');
+      expect(useStore.getState().continuousSessionSeconds).toBe(360);
+      expect(useStore.getState().restNotice).toBe('');
+    } finally {
+      stop();
+      write.mockRestore();
+    }
   });
 
   it('drops a pre-resume read and immediately reads the current state once', async () => {
