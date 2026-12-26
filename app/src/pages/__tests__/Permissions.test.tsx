@@ -47,8 +47,8 @@ function renderPermissions(overrides: Record<string, any> = {}) {
   (useNativePermissions as any).mockReturnValue({
     isNative: overrides.isNative ?? false,
     permissions: { ...basePermissions, ...overrides },
-    checking: false,
-    error: "",
+    checking: overrides.checking ?? false,
+    error: overrides.error ?? "",
     refresh: mockRefresh,
   });
   return render(
@@ -68,6 +68,23 @@ describe("Permissions", () => {
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockResolvedValue();
     vi.mocked(NativeFlow.openAutoStartSettings).mockReset();
     vi.mocked(NativeFlow.openAutoStartSettings).mockResolvedValue();
+  });
+
+  it.each([
+    { checking: true, error: "" },
+    { checking: false, error: "检测失败，请重试" },
+  ])("未获得本次读数时不把默认或缓存权限展示为可操作的结论 ($checking)", ({ checking, error }) => {
+    renderPermissions({ isNative: true, checking, error, hasOverlay: true });
+    expect(screen.queryByText("去开启")).toBeNull();
+    expect(screen.queryByText("查看设置")).toBeNull();
+    expect(screen.getByRole("button", { name: "检测使用情况访问" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "检测悬浮窗权限" })).toBeDisabled();
+    const retry = screen.getByRole("button", { name: "重新检测权限" });
+    if (checking) expect(retry).toBeDisabled();
+    else {
+      fireEvent.click(retry);
+      expect(mockRefresh).toHaveBeenCalledOnce();
+    }
   });
 
   it("两个必需权限都开启时可继续", () => {

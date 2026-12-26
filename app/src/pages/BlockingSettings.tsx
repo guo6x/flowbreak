@@ -27,6 +27,9 @@ export default function BlockingSettings() {
   const [accessibilityDisclosureOpen, setAccessibilityDisclosureOpen] = useState(false);
   const [accessibilityBusy, setAccessibilityBusy] = useState(false);
   const unsupportedDevice = isNative && permissions.unsupportedDevice === true;
+  const permissionsUnknown = isNative && (checking || !!permissionError);
+  const needsStrongCheck = permissionsUnknown && !unsupportedDevice && strong && !profile.strongBlockingEnabled;
+  const cannotSave = loading || loadFailed || saving || needsStrongCheck;
   const savingRef = useRef(false);
   const dirty = limit !== profile.sessionLimit || restDuration !== profile.restDuration
     || strong !== profile.strongBlockingEnabled || emergency !== profile.allowEmergencyUnlock;
@@ -82,9 +85,9 @@ export default function BlockingSettings() {
   }, [loadSettings]);
 
   const save = async () => {
-    if (loading || loadFailed || savingRef.current) return;
+    if (cannotSave || savingRef.current) return;
     leave.dismiss();
-    if (permissions.isDomestic && !unsupportedDevice && strong && !permissions.hasAccessibility) {
+    if (permissions.isDomestic && !unsupportedDevice && strong && !permissionsUnknown && !permissions.hasAccessibility) {
       setError('开启强阻断前，请先授权无障碍服务。');
       return;
     }
@@ -145,7 +148,7 @@ export default function BlockingSettings() {
         <h1 className="text-[24px] font-bold tracking-tight">阻断设置</h1>
       </div>
       {leave.confirming && <UnsavedChanges onSave={save} onDiscard={goBack} onCancel={leave.dismiss}
-        cannotSave={loading || loadFailed || saving} />}
+        cannotSave={cannotSave} />}
 
       {unsupportedDevice && <div role="status" className="mb-5 p-4 rounded-2xl bg-warning/10 border border-warning/20 text-[13px] text-gray-700 leading-relaxed"><p className="font-semibold mb-1">{UNSUPPORTED_DEVICE_MESSAGE}</p>你仍可保存规则，已有配置与历史记录不会被删除。这里不会引导你继续开启权限。</div>}
 
@@ -190,8 +193,8 @@ export default function BlockingSettings() {
         {permissions.isDomestic && !unsupportedDevice && (
           <section className="card p-4 min-[360px]:p-5">
             <Toggle label="无障碍强阻断" description="命中已阻断应用时返回桌面并显示阻断页，不读取页面内容。" value={strong} onChange={setStrong} />
-            <button onClick={openAccessibility} disabled={checking} className="mt-4 w-full min-h-[48px] py-3 rounded-xl bg-secondary/10 text-secondary text-[13px] font-medium disabled:opacity-60">
-              {checking ? '正在检测...' : permissions.hasAccessibility ? '无障碍服务已授权' : '前往授权无障碍服务'}
+            <button onClick={permissionError ? () => void refresh() : openAccessibility} disabled={checking} className="mt-4 w-full min-h-[48px] py-3 rounded-xl bg-secondary/10 text-secondary text-[13px] font-medium disabled:opacity-60">
+              {checking ? '正在检测…' : permissionError ? '重新检测权限' : permissions.hasAccessibility ? '无障碍服务已授权' : '前往授权无障碍服务'}
             </button>
             <div className="mt-4 p-4 rounded-xl bg-gray-50 text-[13px] text-gray-600 leading-relaxed space-y-2">
               <p>· 仅监听「窗口切换」事件，用于判断前台应用是否为已阻断的目标。</p>
@@ -210,9 +213,15 @@ export default function BlockingSettings() {
         onConfirm={() => void confirmAccessibilityDisclosure()}
         error={error}
       />
-      {(permissionError || (error && !accessibilityDisclosureOpen)) && <p role="alert" className="text-[14px] text-error bg-red-50 p-3 rounded-xl mt-4">{permissionError || error}</p>}
+      {error && !accessibilityDisclosureOpen && <p role="alert" className="text-[14px] text-error bg-red-50 p-3 rounded-xl mt-4">{error}</p>}
+      {permissionError && !unsupportedDevice && (
+        <div className="text-[14px] text-error bg-red-50 p-3 rounded-xl mt-4">
+          <p role="alert">{permissionError}</p>
+          {!permissions.isDomestic && <button onClick={() => void refresh()} disabled={checking} className="min-h-11 font-semibold text-secondary disabled:opacity-60">重新检测权限</button>}
+        </div>
+      )}
       {loadFailed && <button onClick={loadSettings} className="flex items-center justify-center gap-2 w-full min-h-[48px] mt-4 rounded-2xl bg-secondary/10 text-secondary text-[14px] font-medium"><RefreshCw size={17} aria-hidden="true" />重新读取设置</button>}
-      <button onClick={save} disabled={loading || loadFailed || saving} className="btn-primary w-full mt-5 disabled:opacity-50">
+      <button onClick={save} disabled={cannotSave} className="btn-primary w-full mt-5 disabled:opacity-50">
         {saving ? '正在保存...' : '保存设置'}
       </button>
     </div>

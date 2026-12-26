@@ -33,6 +33,8 @@ let mockIsNative = false;
 let mockHasUsage = true;
 let mockHasOverlay = true;
 let mockUnsupported = false;
+let mockChecking = false;
+let mockPermissionError = "";
 
 function protectionStatus(
   overrides: Partial<NativeProtectionStatus> = {}
@@ -85,8 +87,8 @@ vi.mock("../../hooks/useNativePermissions", () => ({
       unsupportedDevice: mockUnsupported,
       protectionRuntimeAvailable: !mockUnsupported,
     },
-    checking: false,
-    error: "",
+    checking: mockChecking,
+    error: mockPermissionError,
     refresh: vi.fn(),
   }),
 }));
@@ -137,6 +139,8 @@ describe("Dashboard", () => {
     mockHasUsage = true;
     mockHasOverlay = true;
     mockUnsupported = false;
+    mockChecking = false;
+    mockPermissionError = "";
     vi.mocked(NativeFlow.getProtectionStatus).mockReset().mockResolvedValue(null as never);
     vi.mocked(NativeFlow.saveSettings).mockReset().mockResolvedValue(undefined);
     vi.mocked(NativeFlow.startService).mockReset().mockResolvedValue(undefined);
@@ -264,6 +268,37 @@ describe("Dashboard", () => {
     expect(screen.queryByRole('button', { name: '暂停保护' })).toBeNull();
     // No 下一阶段
     expect(screen.queryByText("下一阶段")).toBeNull();
+  });
+
+  it.each([
+    { checking: true, error: "" },
+    { checking: false, error: "无法读取权限" },
+  ])("权限状态未知时不把初始值当成授权已经失效 ($checking)", ({ checking, error }) => {
+    mockIsNative = true;
+    mockHasUsage = false;
+    mockHasOverlay = false;
+    mockChecking = checking;
+    mockPermissionError = error;
+    renderDashboard();
+    expect(screen.getByText("等待设备确认")).toBeInTheDocument();
+    expect(screen.queryByText(/权限已失效/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "去授权" })).toBeNull();
+    expect(screen.queryByText("已开启")).toBeNull();
+    expect(screen.getByRole("button", { name: "暂停保护" })).toBeEnabled();
+  });
+
+  it("独立权限读取未结束时仍显示设备已确认的缺失项", async () => {
+    mockIsNative = true;
+    mockChecking = true;
+    mockHasUsage = false;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "DEGRADED", reason: "OVERLAY_MISSING", coreProtectionOperational: false,
+      permissions: { ...protectionStatus().permissions, hasOverlay: false },
+    }));
+    renderDashboard();
+    expect(await screen.findByText("悬浮窗权限已失效")).toBeInTheDocument();
+    expect(screen.queryByText("使用情况访问权限已失效")).toBeNull();
+    expect(screen.getByRole("button", { name: "去授权" })).toBeEnabled();
   });
 
   it("权限失效-缺usage显示警告", () => {

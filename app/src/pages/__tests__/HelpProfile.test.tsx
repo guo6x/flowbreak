@@ -70,6 +70,30 @@ describe('帮助与我的', () => {
     expect(navigate).toHaveBeenLastCalledWith('/help');
   });
 
+  it.each([
+    { checking: true, error: '', label: '检测中…' },
+    { checking: false, error: '读取失败', label: '重新检测' },
+  ])('通知权限未知时显示 $label，不声称未开启', ({ checking, error, label }) => {
+    const refresh = vi.fn();
+    vi.mocked(useNativePermissions).mockReturnValue({
+      isNative: true, permissions: { hasNotification: false }, checking, error, refresh,
+    } as never);
+    vi.mocked(NativeFlow.getBuildInfo).mockReturnValueOnce(new Promise(() => {}));
+    try {
+      render(<MemoryRouter><Profile /></MemoryRouter>);
+      const button = screen.getByRole('button', { name: /通知权限/ });
+      expect(button).toHaveTextContent(label);
+      expect(button).not.toHaveTextContent('未开启');
+      if (checking) expect(button).toBeDisabled();
+      else {
+        fireEvent.click(button);
+        expect(refresh).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.mocked(useNativePermissions).mockReset();
+    }
+  });
+
   it('我的页面展示安装包真实版本和渠道', async () => {
     vi.mocked(useNativePermissions).mockReturnValue({ isNative: true, permissions: {}, refresh: vi.fn() } as never);
     vi.mocked(NativeFlow.getBuildInfo).mockResolvedValueOnce({

@@ -20,6 +20,7 @@ interface MenuItem {
   desc?: string;
   color: string;
   action?: () => void;
+  disabled?: boolean;
 }
 
 function formatGoal(minutes: number) {
@@ -34,7 +35,7 @@ export default function Profile() {
   const profile = useStore(s => s.profile);
   const points = useStore(s => s.points);
   const streak = useStore(s => s.streak);
-  const { isNative, permissions, refresh: refreshPermissions } = useNativePermissions();
+  const { isNative, permissions, checking, error: permissionError, refresh: refreshPermissions } = useNativePermissions();
   const [actionError, setActionError] = useState('');
   const [notifGranted, setNotifGranted] = useState(
     typeof Notification !== 'undefined' && Notification.permission === 'granted',
@@ -54,11 +55,16 @@ export default function Profile() {
   }, [isNative]);
 
   const requestNotifications = async () => {
+    if (isNative && checking) return;
     setActionError('');
     try {
       if (isNative) {
+        if (permissionError) {
+          await refreshPermissions();
+          return;
+        }
         await NativeFlow.requestNotificationPermission();
-        void refreshPermissions(false);
+        void refreshPermissions();
       } else if (typeof Notification !== 'undefined') {
         const result = await Notification.requestPermission();
         setNotifGranted(result === 'granted');
@@ -67,6 +73,9 @@ export default function Profile() {
       setActionError('无法打开通知权限设置，请稍后重试。');
     }
   };
+  const notificationStatus = isNative && checking ? '检测中…'
+    : isNative && permissionError ? '重新检测'
+    : (isNative ? permissions.hasNotification : notifGranted) ? '已开启' : '未开启';
   const sections: { title: string; items: MenuItem[] }[] = [
     {
       title: '保护与提醒',
@@ -80,7 +89,7 @@ export default function Profile() {
           color: '#247353',
           action: () => navigate('/profile-preferences') 
         },
-        { icon: Bell, label: '通知权限', desc: isNative ? (permissions.hasNotification ? '已开启' : '未开启') : (notifGranted ? '已开启' : '未开启'), color: '#A36519', action: requestNotifications },
+        { icon: Bell, label: '通知权限', desc: notificationStatus, disabled: isNative && checking, color: '#A36519', action: requestNotifications },
       ],
     },
     {
@@ -145,6 +154,7 @@ export default function Profile() {
                 <button
                   key={i}
                   onClick={item.action}
+                  disabled={item.disabled}
                   className="flex items-center gap-3 w-full px-4 py-3.5 border-b border-gray-300/20 last:border-b-0 active:bg-gray-50 transition-colors text-left"
                 >
                   <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: item.color + '15' }}>

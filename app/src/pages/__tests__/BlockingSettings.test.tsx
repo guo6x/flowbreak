@@ -8,6 +8,8 @@ import { NativeFlow } from "../../backend/nativeFlow";
 const mockNavigate = vi.fn();
 let isNative = false;
 let permissionOverrides: Record<string, boolean> = {};
+let permissionReadError = "";
+const refreshPermissions = vi.fn();
 
 vi.mock("react-router", async () => {
   const actual = await vi.importActual("react-router");
@@ -24,7 +26,7 @@ vi.mock("../../hooks/useNativePermissions", () => ({
       unsupportedDevice: false, protectionRuntimeAvailable: true,
       ...permissionOverrides,
     },
-    checking: false, error: "", refresh: vi.fn(),
+    checking: false, error: permissionReadError, refresh: refreshPermissions,
   }),
 }));
 
@@ -52,6 +54,8 @@ describe("BlockingSettings", () => {
     mockNavigate.mockClear();
     isNative = false;
     permissionOverrides = {};
+    permissionReadError = "";
+    refreshPermissions.mockClear();
     vi.mocked(NativeFlow.saveSettings).mockClear().mockResolvedValue(undefined);
     vi.mocked(NativeFlow.loadSettings).mockClear().mockResolvedValue({ limitMinutes: 15, restDuration: 120, allowEmergencyUnlock: false, strongBlockingEnabled: false, targetApps: [], monitoringEnabled: true, channel: "base" });
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockReset().mockResolvedValue(undefined);
@@ -245,6 +249,21 @@ describe("BlockingSettings", () => {
     expect(screen.getByRole("slider")).toHaveValue("30");
     expect(useStore.getState().profile.sessionLimit).toBe(30);
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it("无障碍权限读取失败时保留普通设置，先重新检测再启用强阻断", async () => {
+    mockPermissions(true, true);
+    permissionReadError = "无法读取系统权限状态，请重试。";
+    renderBlockingSettings();
+    await waitFor(() => expect(screen.getByRole("slider")).toBeEnabled());
+    expect(screen.queryByText("前往授权无障碍服务")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新检测权限" }));
+    expect(refreshPermissions).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("switch", { name: "无障碍强阻断" }));
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("switch", { name: "无障碍强阻断" }));
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
+    expect(NativeFlow.requestAccessibilityPermission).not.toHaveBeenCalled();
   });
 
   it("国内版强阻断仍必须先取得无障碍授权", async () => {

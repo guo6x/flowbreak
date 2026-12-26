@@ -30,6 +30,7 @@ export default function Permissions() {
   const unsupportedDevice = isNative && state.unsupportedDevice === true;
   const backgroundGuide = getOemBackgroundGuide(state.manufacturer);
   const showBackgroundSettings = isNative && !unsupportedDevice;
+  const permissionUnknown = isNative && (checking || !!checkError);
 
   const requiredItems = unsupportedDevice ? [] : [
       { key: 'usage', icon: Clock, title: '使用情况访问', desc: '统计所选应用的连续使用时长', granted: state.hasUsageStats },
@@ -64,7 +65,7 @@ export default function Permissions() {
   ];
 
   const request = async (key: string) => {
-    if (requesting || unsupportedDevice) return;
+    if (requesting || unsupportedDevice || permissionUnknown) return;
     setActionError('');
     setRequesting(key);
     try {
@@ -176,7 +177,7 @@ export default function Permissions() {
           </div>
         )}
 
-        {showBackgroundSettings && state.backgroundRestriction === 'restricted' && (
+        {showBackgroundSettings && !permissionUnknown && state.backgroundRestriction === 'restricted' && (
           <div className="mb-6 rounded-2xl border border-secondary/20 bg-secondary/5 p-4 text-[13px] text-gray-700 leading-relaxed" role="alert">
             <p>系统当前限制后台运行，可能延迟计时和提醒。厂商后台开关需要单独设置。</p>
             <button onClick={revealBackgroundHelp} className="mt-2 min-h-[44px] text-secondary font-semibold">
@@ -195,11 +196,11 @@ export default function Permissions() {
         {!unsupportedDevice && <div className="flex flex-col gap-3 mb-6">
           {requiredItems.map(item => {
             const Icon = item.icon;
-            const isGranted = item.granted;
+            const isGranted = !permissionUnknown && item.granted;
             const statusText = getStatusText(isGranted);
             const statusClass = getStatusClass(isGranted);
             const isReq = requesting === item.key;
-            const disabled = !isNative || requesting !== null;
+            const disabled = !isNative || permissionUnknown || requesting !== null;
             return (
               <div
                 key={item.key}
@@ -219,10 +220,10 @@ export default function Permissions() {
                   <button
                     onClick={() => request(item.key)}
                     disabled={isReq || disabled}
-                    aria-label={`${isGranted ? '查看' : '开启'}${item.title}`}
-                    className={`min-h-[44px] shrink-0 px-4 rounded-xl text-[14px] font-semibold transition-colors disabled:opacity-50 ${item.granted ? 'bg-primary/10 text-primary' : 'bg-primary text-white'}`}
+                    aria-label={`${permissionUnknown ? '检测' : isGranted ? '查看' : '开启'}${item.title}`}
+                    className={`min-h-[44px] shrink-0 px-4 rounded-xl text-[14px] font-semibold transition-colors disabled:opacity-50 ${isGranted ? 'bg-primary/10 text-primary' : 'bg-primary text-white'}`}
                   >
-                    {isReq ? '请求中…' : isGranted ? '查看设置' : '去开启'}
+                    {isReq ? '请求中…' : permissionUnknown ? '待确认' : isGranted ? '查看设置' : '去开启'}
                   </button>
                 </div>
               </div>
@@ -245,11 +246,11 @@ export default function Permissions() {
             <div id="optional-permissions" className="flex flex-col gap-3 mt-3">
               {optionalItems.map(item => {
                 const Icon = item.icon;
-                const isGranted = item.granted;
+                const isGranted = !permissionUnknown && item.granted;
                 const statusText = getStatusText(isGranted);
                 const statusClass = getStatusClass(isGranted);
                 const isReq = requesting === item.key;
-                const disabled = requesting !== null || (!isNative && item.key !== 'notification');
+                const disabled = permissionUnknown || requesting !== null || (!isNative && item.key !== 'notification');
                 return (
                   <div
                     key={item.key}
@@ -274,14 +275,14 @@ export default function Permissions() {
                       </>
                     )}
                     <div className="mt-2 min-[380px]:pl-12 flex items-center justify-between gap-3">
-                      <span className={`text-[13px] font-medium ${statusClass}`}>{item.key === 'autostart' ? (autoStartOpened ? '请在系统中确认' : '需手动设置') : statusText}</span>
+                      <span className={`text-[13px] font-medium ${statusClass}`}>{!permissionUnknown && item.key === 'autostart' ? (autoStartOpened ? '请在系统中确认' : '需手动设置') : statusText}</span>
                       <button
                         onClick={() => request(item.key)}
                         disabled={isReq || disabled}
-                        aria-label={`设置${item.title}`}
+                        aria-label={`${permissionUnknown ? '检测' : '设置'}${item.title}`}
                         className={`min-h-[44px] px-4 rounded-xl text-[13px] font-medium transition-colors disabled:opacity-50 ${isGranted ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-700'}`}
                       >
-                        {isReq ? '请求中…' : isGranted ? '查看设置' : '设置'}
+                        {isReq ? '请求中…' : permissionUnknown ? '待确认' : isGranted ? '查看设置' : '设置'}
                       </button>
                     </div>
                   </div>

@@ -321,7 +321,7 @@ export default function Dashboard() {
   const [recoveryPending, setRecoveryPending] = useState(false);
   const monitoringOperation = useRef(false);
   const statusRequest = useRef(0);
-  const { isNative, permissions } = useNativePermissions();
+  const { isNative, permissions, checking: checkingPermissions, error: permissionError } = useNativePermissions();
   const [nativeProtectionStatus, setNativeProtectionStatus] = useState<NativeProtectionStatus | null>(null);
   const noTargetApps = profile.targetApps.length === 0;
   const unsupportedDevice = isNative && (
@@ -336,10 +336,9 @@ export default function Dashboard() {
   const missingPermission = isNative && nativeProtectionStatus
     ? nativePermissionsMissing(nativeProtectionStatus)
     : false;
-  const missingCritical = isNative && !nativeProtectionStatus && localProtectionActive && (
-    !permissions.hasUsageStats
-    || !permissions.hasOverlay
-  );
+  const missingCritical = isNative && !nativeProtectionStatus && localProtectionActive
+    && !checkingPermissions && !permissionError
+    && (!permissions.hasUsageStats || !permissions.hasOverlay);
   const missingCriticalLabel = !permissions.hasUsageStats
     ? '使用情况访问权限已失效'
     : !permissions.hasOverlay
