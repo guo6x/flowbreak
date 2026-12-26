@@ -204,6 +204,11 @@ jobs:
           aapt2_bin=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
           test -n "$aapt2_bin"
           badging=$("$aapt2_bin" dump badging "$domestic_apk")
+          apk_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$domestic_apk")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$apk_tree"; then
+            echo 'Unexpected downloadable emoji startup in Domestic APK'
+            exit 1
+          fi
           if grep -Fq 'android.permission.INTERNET' <<< "$badging"; then
             echo 'Unexpected INTERNET permission in Domestic APK'
             exit 1
@@ -228,6 +233,10 @@ jobs:
               z.write(sys.argv[1], 'AndroidManifest.xml')
           PYEOF
           aab_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/aab-version/aab-manifest.zip")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$aab_tree"; then
+            echo 'Unexpected downloadable emoji startup in Play bundle'
+            exit 1
+          fi
           if grep -Fq 'android.permission.INTERNET' <<< "$aab_tree"; then
             echo 'Unexpected INTERNET permission in Play bundle'
             exit 1
@@ -299,6 +308,10 @@ jobs:
             grep -q 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE' "$manifest"
             if grep -Fq 'android.permission.INTERNET' "$manifest"; then
               echo "Unexpected INTERNET permission in $manifest"
+              exit 1
+            fi
+            if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' "$manifest"; then
+              echo "Unexpected downloadable emoji startup in $manifest"
               exit 1
             fi
           done
@@ -540,6 +553,11 @@ jobs:
           aapt2_bin=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
           test -n "$aapt2_bin"
           badging=$("$aapt2_bin" dump badging "$domestic_apk")
+          apk_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$domestic_apk")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$apk_tree"; then
+            echo 'Unexpected downloadable emoji startup in Domestic APK'
+            exit 1
+          fi
           if grep -Fq 'android.permission.INTERNET' <<< "$badging"; then
             echo 'Unexpected INTERNET permission in Domestic APK'
             exit 1
@@ -563,6 +581,10 @@ jobs:
               z.write(sys.argv[1], 'AndroidManifest.xml')
           PYEOF
           aab_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/aab-version/aab-manifest.zip")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$aab_tree"; then
+            echo 'Unexpected downloadable emoji startup in Play bundle'
+            exit 1
+          fi
           if grep -Fq 'android.permission.INTERNET' <<< "$aab_tree"; then
             echo 'Unexpected INTERNET permission in Play bundle'
             exit 1

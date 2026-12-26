@@ -75,6 +75,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- Native controls use the system font. Do not ask a downloadable font
+             provider to fetch emoji on startup. Keep the other startup entries. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

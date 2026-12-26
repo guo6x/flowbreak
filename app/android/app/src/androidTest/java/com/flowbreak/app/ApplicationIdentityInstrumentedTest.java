@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.content.pm.ProviderInfo;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.getcapacitor.CapConfig;
@@ -15,6 +16,16 @@ import org.junit.runner.RunWith;
 /** Installed-binary smoke only; this does not certify OEM enforcement behavior. */
 @RunWith(AndroidJUnit4.class)
 public class ApplicationIdentityInstrumentedTest {
+    @Test
+    public void automaticFontDownloadsAreDisabledWithoutRemovingLifecycleStartup() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ProviderInfo startup = context.getPackageManager().resolveContentProvider(
+                context.getPackageName() + ".androidx-startup", PackageManager.GET_META_DATA);
+        assertNotNull(startup);
+        assertNotNull(startup.metaData);
+        assertTrue(startup.metaData.containsKey("androidx.lifecycle.ProcessLifecycleInitializer"));
+        assertFalse(startup.metaData.containsKey("androidx.emoji2.text.EmojiCompatInitializer"));
+    }
 
     @Test
     public void installedIdentityMatchesTheSelectedChannel() {
