@@ -95,7 +95,7 @@ describe("Personalize", () => {
   it("选择应用入口导航到target-apps带returnTo", async () => {
     renderPersonalize(["com.test.app"]);
     await waitForSettings();
-    fireEvent.click(screen.getAllByText("受限应用")[1]);
+    fireEvent.click(screen.getByRole("button", { name: /受限应用/ }));
     expect(mockNavigate).toHaveBeenCalledWith("/target-apps", {
       state: { returnTo: "/personalize", setupDraft: { session: 15, restDur: 120, emergencyUnlock: false } },
     });
@@ -107,7 +107,7 @@ describe("Personalize", () => {
     fireEvent.click(screen.getByRole("button", { name: "30分钟" }));
     fireEvent.click(screen.getByRole("button", { name: "5分钟" }));
     fireEvent.click(screen.getByRole("switch", { name: "允许每日一次紧急使用" }));
-    fireEvent.click(screen.getAllByText("受限应用")[1]);
+    fireEvent.click(screen.getByRole("button", { name: /受限应用/ }));
     expect(mockNavigate).toHaveBeenCalledWith("/target-apps", {
       state: { returnTo: "/personalize", setupDraft: { session: 30, restDur: 300, emergencyUnlock: true } },
     });
@@ -239,6 +239,23 @@ describe("Personalize", () => {
     await act(async () => resolveSave());
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/dashboard"));
     expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
+  });
+
+  it("从受限应用返回仍保留自定义连续限额", async () => {
+    renderPersonalize(["com.test.app"], { session: 65, restDur: 120, emergencyUnlock: true });
+    await waitForSettings();
+    expect(screen.getByRole("button", { name: "65分钟" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("保存已落盘但服务报错时同步真实配置，保留引导状态", async () => {
+    vi.mocked(NativeFlow.saveSettings).mockRejectedValueOnce(new Error("设置已保存，但保护服务重载失败"));
+    renderPersonalize(["com.test.app"]);
+    await waitForSettings();
+    vi.mocked(NativeFlow.loadSettings).mockResolvedValueOnce({ ...nativeSettings, limitMinutes: 30, targetApps: ["com.device.new"] });
+    fireEvent.click(screen.getByRole("button", { name: "开启保护" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("设置已保存，但保护服务重载失败");
+    expect(useStore.getState().profile).toMatchObject({ sessionLimit: 30, targetApps: ["com.device.new"], onboardingDone: false });
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
   });
 
   it("保存设置失败时不尝试启动原生服务", async () => {

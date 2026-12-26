@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router";
 import Permissions from "../Permissions";
 import { NativeFlow } from "../../backend/nativeFlow";
 import { useNativePermissions } from "../../hooks/useNativePermissions";
+import { useStore } from "../../hooks/useStore";
 
 const mockNavigate = vi.fn();
 const mockRefresh = vi.fn();
@@ -60,6 +61,7 @@ function renderPermissions(overrides: Record<string, any> = {}) {
 describe("Permissions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useStore.setState({ profile: { ...useStore.getState().profile, onboardingDone: false } });
     mockNavigate.mockClear();
     mockRefresh.mockClear();
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockReset();
@@ -73,6 +75,13 @@ describe("Permissions", () => {
     const btn = screen.getByText("继续设置保护");
     expect(btn).toBeInTheDocument();
     expect((btn as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('复查权限后直接返回首页，不要求重新设置时长和应用', () => {
+    useStore.setState({ profile: { ...useStore.getState().profile, onboardingDone: true } });
+    renderPermissions({ isNative: true, hasUsageStats: true, hasOverlay: true });
+    fireEvent.click(screen.getByRole('button', { name: '返回首页' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
 
   it("缺usage时按钮提示usage", () => {
@@ -125,6 +134,9 @@ describe("Permissions", () => {
     expect(screen.queryByText("提升后台稳定性（可稍后设置）")).toBeNull();
     const btn = screen.getByRole("button", { name: "当前版本暂不支持在此设备上开启保护" });
     expect(btn).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '查看使用指南和支持范围' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/help', { state: { fromPermissions: true } });
+    expect(NativeFlow.requestUsageStatsPermission).not.toHaveBeenCalled();
   });
 
   it("可选区域默认收起", () => {

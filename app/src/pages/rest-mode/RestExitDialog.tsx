@@ -1,5 +1,4 @@
-// Inline exit-confirmation block shown when the user taps "提前结束".
-// Preserves the exact copy and button behaviour from the original page.
+import { useEffect, useRef } from 'react';
 
 import { formatTime } from './colorUtils';
 
@@ -18,29 +17,46 @@ export default function RestExitDialog({ timeLeft, closing, exitContext = 'activ
     ? '提前结束不会解锁'
     : unconfirmedStart ? '设备尚未确认休息' : '计时正在恢复核验';
   const description = activeRest
-    ? `剩余 ${formatTime(timeLeft)}，目标应用仍将被阻断。坚持完成才能获得 10 分钟访问窗口。`
+    ? timeLeft > 0
+      ? `还剩 ${formatTime(timeLeft)}。提前结束将恢复之前的保护规则，本次休息不计入完成次数。`
+      : '时间到了。返回休息页并点「完成休息」才会记录本次休息，直接退出将放弃本次记录。'
     : unconfirmedStart
-      ? '离开后会安全取消本次启动请求；确认前不会开始计时，也不会开放解锁窗口。'
-      : '设备状态暂时无法确认。完成与解锁入口会保持关闭；你可以继续等待，或结束本次休息返回面板。';
+      ? '返回时会取消本次启动请求。设备确认前不会开始计时。'
+      : '计时恢复前无法完成休息。你可以继续等待，也可以结束本次休息。';
+
+  const resume = useRef<HTMLButtonElement>(null);
+  const confirm = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    resume.current?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+
   return (
-    <div className="w-full space-y-3" role="group" aria-labelledby="rest-exit-title">
-      <div className="rounded-2xl border border-white/20 bg-white/10 px-4 py-3 text-center">
-        <p id="rest-exit-title" className="text-[14px] font-semibold text-white">{title}</p>
-        <p className="text-[12px] text-white/85 mt-2 leading-relaxed">{description}</p>
-      </div>
-      <div className="flex gap-3">
-        <button
-          onClick={onCancel}
-          disabled={closing}
-          className="flex-1 min-h-12 py-3 rounded-xl bg-white text-primary-dark text-[14px] font-semibold disabled:opacity-50"
-        >
-          {activeRest ? '继续休息' : '继续等待'}
+    <div role="dialog" aria-modal="true" aria-labelledby="rest-exit-title" aria-describedby="rest-exit-description"
+      className="fixed inset-0 z-50 bg-[#061d19]/65 flex items-end justify-center overscroll-contain"
+      onKeyDown={event => {
+        if (closing) return;
+        if (event.key === 'Escape') onCancel();
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          (document.activeElement === resume.current ? confirm : resume).current?.focus();
+        }
+      }}
+      onClick={event => { if (event.target === event.currentTarget && !closing) onCancel(); }}>
+      <div className="w-full max-w-[520px] max-h-[90dvh] overflow-y-auto bg-white rounded-t-[28px] text-left text-gray-900 p-6"
+        style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+        role="group" aria-labelledby="rest-exit-title">
+        <h2 id="rest-exit-title" className="text-[21px] font-bold">{title}</h2>
+        <p id="rest-exit-description" className="text-[15px] mt-3 leading-relaxed text-gray-600">{description}</p>
+        <button ref={resume} onClick={onCancel} disabled={closing} className="btn-primary w-full mt-6">
+          {activeRest ? timeLeft <= 0 ? '返回休息页' : '继续休息' : '继续等待'}
         </button>
-        <button
-          onClick={onConfirm}
-          disabled={closing}
-          className="flex-1 min-h-12 py-3 rounded-xl border border-white/20 bg-white/5 text-white text-[14px] font-medium disabled:opacity-50"
-        >
+        <button ref={confirm} onClick={onConfirm} disabled={closing}
+          className="w-full text-[15px] font-medium text-gray-700 min-h-12 mt-2 rounded-xl active:bg-gray-100">
           {closing ? '正在退出...' : activeRest ? '确认提前结束' : unconfirmedStart ? '取消启动并返回' : '结束休息并返回'}
         </button>
       </div>

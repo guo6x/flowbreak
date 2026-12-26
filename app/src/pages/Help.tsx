@@ -1,53 +1,60 @@
-import { ArrowLeft, ArrowRight, Leaf, LockKeyhole, ShieldCheck, Smartphone } from 'lucide-react';
-import { useNavigate } from 'react-router';
+import { ArrowLeft, ArrowRight, ChevronDown } from 'lucide-react';
+import { useNavigate, useLocation } from 'react-router';
 import { Capacitor } from '@capacitor/core';
-import Brand from '../components/Brand';
+import Landscape from '../components/Landscape';
 import SupportContact from '../components/SupportContact';
 
 const questions = [
-  ['为什么切换到另一个应用，时间还在累计？', '所有受限应用共用一段连续使用时间。尚未进入阻断时，离开所有受限应用或熄屏超过 30 秒会重置连续会话；已经进入阻断后，单纯离开或锁屏不会解除阻断。'],
-  ['到达限额就会马上阻断吗？', '不会。达到限额的 80% 先轻提醒，100% 再提醒，120% 才进入阻断。例如设置 25 分钟，对应 20、25、30 分钟。它衡量的是连续使用时间，不是生理疲劳。'],
-  ['休息和紧急使用有什么区别？', '完整休息后会有 10 分钟访问窗口。若开启紧急使用，每天可长按 10 秒获得一次 5 分钟窗口。提前退出休息不会解锁；窗口结束后重新计算连续使用。'],
-  ['为什么有时提醒会延迟？', 'Android 或厂商系统可能暂停后台执行。可检查必需权限、电池优化及自启动设置，但不能保证系统始终调度服务。诊断页可检查最近心跳；诊断正常也不是全天候保护保证。'],
-  ['我的设备支持吗？', '当前已验证参考设备为 Xiaomi / Redmi。vivo / iQOO 在当前版本中不支持开启保护；其他厂商仍属未验证范围。国内版可选的无障碍强阻断及微信视频号识别均为实验性能力。'],
-  ['数据会上传吗？可以换手机吗？', '使用记录与配置只保存在本机，不需要账号，没有广告或第三方统计。可以从“隐私与数据”导出备份；当前没有导入或云同步功能，卸载或清除数据可能导致记录丢失。'],
+  ['切换应用后，为什么时间还在累计？', '所有受限应用共用一次连续计时。未被阻断时，离开所有受限应用或熄屏满 30 秒会重置连续计时。已经被阻断时，离开或锁屏不能解锁。'],
+  ['到达限额就会马上阻断吗？', '达到连续限额的 80% 时轻提醒，100% 时再提醒，120% 时才阻断。比如限额 25 分钟，对应 20、25、30 分钟。首页的每日目标仅用作参考。'],
+  ['为什么休息中断了？', '从开始到确认完成前打开受限应用，累计使用满 5 秒会取消本次休息。分几次打开也会累计。休息开始时选定的应用在这次休息内持续生效，暂停保护不会取消这项检查。'],
+  ['倒计时结束了，为什么还没解锁？', '在休息页等设备确认计时结束，再点「完成休息」。如果界面提示核验中，请检查使用情况访问权限和系统时间。提前退出不会增加访问时间，已有窗口仍按原时间结束。'],
+  ['紧急使用和休息有什么区别？', '完成休息后有 10 分钟访问窗口。开启紧急使用后，每天可长按 10 秒获得一次 5 分钟窗口。窗口结束后重新计算连续使用时间。'],
+  ['提醒延迟或保护停止，怎么处理？', '先去首页查看保护状态。缺少权限时点「去授权」，服务未运行时点「恢复保护」。如果仍有延迟，检查电池优化和厂商后台设置，再查看运行诊断。'],
+  ['我的设备支持吗？', 'vivo / iQOO 目前不支持开启保护。小米和红米做过部分实测，休息中断仍有待验证的情况。其他品牌提供设置指引，尚未逐机型验证。国内版强阻断及微信视频号识别为实验功能。'],
+  ['数据会上传吗？能换手机吗？', '记录保存在本机，无需账号。可以在「隐私与数据」导出记录，当前没有导入或云同步功能。卸载或清除数据可能导致记录丢失。'],
 ] as const;
-const quickSteps = [{ icon: Smartphone, label: '选应用' }, { icon: ShieldCheck, label: '定限额' }, { icon: Leaf, label: '留白休息' }];
 
 export default function Help() {
   const navigate = useNavigate();
+  const fromPermissions = useLocation().state?.fromPermissions === true;
   return (
-    <div className="min-h-dvh px-5 pt-6 pb-10">
-      <header className="flex items-center gap-3 mb-7">
-        <button type="button" aria-label="返回我的" onClick={() => navigate('/profile')} className="w-11 h-11 rounded-2xl bg-white flex items-center justify-center border border-gray-200">
+    <div className="full-screen px-4 min-[360px]:px-5 pt-5 pb-10 sm:px-8">
+      <header className="flex items-center gap-3 mb-5">
+        <button type="button" data-page-back aria-label={fromPermissions ? '返回权限页' : '返回我的'} onClick={() => fromPermissions ? navigate(-1) : navigate('/profile')} className="w-11 h-11 rounded-full card grid place-items-center">
           <ArrowLeft size={20} aria-hidden="true" />
         </button>
-        <div><h1 className="text-[23px] font-bold">使用指南</h1><p className="text-[12px] text-gray-500 mt-1">少一点刷屏，多一点自己的时间</p></div>
+        <h1 className="text-[24px] font-bold tracking-tight">使用指南</h1>
       </header>
-      <section className="card-lg p-6 mb-6">
-        <Brand />
-        <h2 className="text-[23px] font-bold mt-7 mb-3">从一个小小的停顿开始</h2>
-        <p className="text-[14px] text-gray-500 leading-7">不必一次改变所有习惯。先选几个最容易让你忘记时间的应用，给自己一个合理的连续使用限额。</p>
-        <div className="grid grid-cols-3 gap-3 mt-6">
-          {quickSteps.map(({ icon: Icon, label }) => <div key={label} className="flex flex-col items-center gap-2 rounded-2xl bg-primary/5 py-4"><Icon size={22} aria-hidden="true" className="text-primary" /><span className="text-[12px] text-gray-700">{label}</span></div>)}
+      {!fromPermissions && <section className="card mb-4 overflow-hidden">
+        <div className="h-28"><Landscape theme={1} /></div>
+        <div className="p-4 min-[360px]:p-5">
+          <h2 className="text-[18px] font-semibold">第一次使用</h2>
+          <ol className="mt-3 space-y-3 text-[14px] leading-6 text-gray-700">
+            {['在「受限应用」选出最容易刷过头的应用。', '在「阻断设置」调整连续使用限额和休息时长。', '开启保护，回到首页确认设备显示「已开启」。'].map((step, index) => (
+              <li key={step} className="flex items-start gap-2.5">
+                <span className="grid place-items-center w-6 h-6 bg-primary/10 shrink-0 text-primary rounded-full font-semibold text-[13px]">{index + 1}</span>
+                {step}
+              </li>
+            ))}
+          </ol>
         </div>
-      </section>
-      {!Capacitor.isNativePlatform() && <p role="note" className="rounded-2xl bg-secondary/8 border border-secondary/15 p-4 text-[13px] text-secondary leading-6 mb-6">你正在浏览网页预览。这里可以了解界面、调整本地演示设置；不能识别或阻断手机上其他应用。实际保护需 Android 应用及系统权限。</p>}
-      <h2 className="text-[18px] font-bold mb-3">你可能想知道</h2>
-      <div className="space-y-3 mb-6">
+      </section>}
+      {!Capacitor.isNativePlatform() && <p role="note" className="rounded-2xl bg-secondary/10 p-4 text-[14px] text-gray-700 leading-6 mb-5">网页预览不能识别或阻断手机上其他应用。实际保护需 Android 应用及系统权限。</p>}
+      <h2 className="text-[17px] font-bold mb-3">常见问题</h2>
+      <div className="card px-4 min-[360px]:px-5 divide-y divide-gray-100 mb-4">
         {questions.map(([question, answer]) => (
-          <details key={question} className="card group p-4">
-            <summary className="cursor-pointer text-[14px] font-semibold leading-6 min-h-11 content-center pr-2">{question}</summary>
-            <p className="text-[13px] text-gray-500 leading-7 pt-3 border-t border-gray-100 mt-2">{answer}</p>
+          <details key={question} open={fromPermissions && question === '我的设备支持吗？'} className="group">
+            <summary className="flex items-center justify-between gap-2 py-4 cursor-pointer text-[15px] font-medium leading-relaxed">
+              {question}<ChevronDown size={17} className="shrink-0 text-gray-500 group-open:rotate-180" aria-hidden="true" />
+            </summary>
+            <p className="text-[14px] text-gray-600 leading-6 pb-4">{answer}</p>
           </details>
         ))}
       </div>
-      <div className="card p-5 mb-4">
-        <div className="flex items-center gap-2 mb-2"><LockKeyhole size={18} className="text-primary" aria-hidden="true" /><h2 className="text-[15px] font-semibold">从了解开始，而不是从自责开始</h2></div>
-        <p className="text-[13px] text-gray-500 leading-6">FlowBreak 是数字习惯辅助工具，不做医疗诊断，也不承诺健康疗效。今天少刷一会儿、完成一次休息，都可以是自己的节奏。</p>
-      </div>
+      <p className="text-[13px] text-gray-500 leading-6 mb-5">FlowBreak 用于管理使用习惯，不做医疗诊断。</p>
       <SupportContact />
-      <button type="button" onClick={() => navigate('/validation')} className="btn-secondary w-full flex items-center justify-between gap-3 text-[14px]">检查权限与运行状态<ArrowRight size={18} aria-hidden="true" /></button>
+      {!fromPermissions && <button type="button" onClick={() => navigate('/validation')} className="btn-primary w-full flex items-center justify-center gap-3">检查权限与运行状态<ArrowRight size={18} aria-hidden="true" /></button>}
     </div>
   );
 }

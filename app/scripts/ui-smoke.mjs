@@ -15,7 +15,7 @@ const url = arg('--url') ?? 'http://127.0.0.1:4175';
 const output = path.resolve(root, arg('--out') ?? '../.tmp/ui-smoke');
 const routes = ['/onboarding', '/permissions', '/personalize', '/dashboard', '/stats', '/profile', '/profile-preferences', '/target-apps', '/blocking-settings', '/privacy', '/validation', '/help', '/rest'];
 const expectedHeadings = {
-  '/onboarding': '自然唤醒', '/permissions': '开始保护前需要两项权限',
+  '/onboarding': '刷了多久，心里有数', '/permissions': '开始保护前需要两项权限',
   '/personalize': '设置你的保护规则', '/dashboard': '把时间，留给自己',
   '/stats': '使用统计', '/profile': '我的', '/profile-preferences': '偏好设置',
   '/target-apps': '受限应用', '/blocking-settings': '阻断设置',
@@ -195,6 +195,31 @@ try {
       await page.waitForURL('**/stats');
       await page.getByRole('button', { name: '今日', exact: true }).click();
       assert.equal(await page.getByRole('button', { name: '今日', exact: true }).getAttribute('aria-pressed'), 'true');
+      const androidBack = () => page.evaluate(() =>
+        !!(window.__flowbreakHandleBack?.() || window.__flowbreakNavigateBack?.()));
+      assert.equal(await androidBack(), true);
+      await page.waitForURL('**/dashboard');
+      await page.goto(`${url}/profile-preferences`); await page.waitForLoadState('networkidle');
+      await page.locator('#profile-nickname').fill('同一部手机上的昵称');
+      assert.equal(await androidBack(), true);
+      const unsaved = page.getByRole('dialog', { name: '有未保存的修改' });
+      await unsaved.waitFor({ state: 'visible', timeout: 5000 });
+      await page.screenshot({ path: path.join(output, `${viewport.width}-unsaved-dialog.png`) });
+      assert.equal(await androidBack(), true);
+      await unsaved.waitFor({ state: 'hidden', timeout: 5000 });
+      assert.equal(await page.locator('#profile-nickname').inputValue(), '同一部手机上的昵称');
+      assert.equal(await androidBack(), true);
+      await page.getByRole('button', { name: '放弃修改' }).click();
+      await page.waitForURL('**/profile');
+      await page.goto(`${url}/target-apps`); await page.waitForLoadState('networkidle');
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      const obscured = await page.evaluate(() => {
+        const footer = document.querySelector('.app-fixed-bottom');
+        const note = footer?.previousElementSibling;
+        return !note || note.getBoundingClientRect().bottom > footer.getBoundingClientRect().top + 1;
+      });
+      assert.equal(obscured, false, 'App selection footer obscures the last note');
+      results.push({ viewport: viewport.width, route: 'system-back-and-save-visibility', status: 'PASS' });
       await page.goto(`${url}/login`); await page.waitForURL('**/permissions');
       results.push({ viewport: viewport.width, route: 'navigation-and-controls', status: 'PASS' });
     } catch (error) {

@@ -3,9 +3,12 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { BrowserRouter, MemoryRouter } from "react-router";
 import Onboarding from "../Onboarding";
 import { AppRouter } from "../../App";
+import { Capacitor } from "@capacitor/core";
+import { NativeFlow } from "../../backend/nativeFlow";
+import { useStore } from "../../hooks/useStore";
 
 vi.mock("@capacitor/core", () => ({
-  Capacitor: { isNativePlatform: () => false },
+  Capacitor: { isNativePlatform: vi.fn(() => false) },
 }));
 
 vi.mock("../../backend/nativeFlow", () => ({
@@ -14,6 +17,11 @@ vi.mock("../../backend/nativeFlow", () => ({
     loadSettings: vi.fn().mockResolvedValue({ limitMinutes: 15, restDuration: 120, targetApps: [], allowEmergencyUnlock: false, strongBlockingEnabled: false }),
     getDashboardSummary: vi.fn().mockResolvedValue({ blockCount: 0, restCount: 0, unlockSeconds: 0, pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0, postRestTargetSeconds: 0, reflectionValue: 0, points: 0, streak: 0 }),
     consumePendingNavigation: vi.fn().mockResolvedValue({ path: "" }),
+    getUsageStats: vi.fn().mockResolvedValue({ screenTimeSeconds: 0 }),
+    getCurrentApp: vi.fn().mockResolvedValue({ packageName: "" }),
+    getBlockState: vi.fn().mockResolvedValue({ state: "IDLE", sessionSeconds: 0, graceUntil: 0, blockedPackage: "" }),
+    startService: vi.fn(),
+    stopService: vi.fn(),
     addListener: vi.fn().mockResolvedValue({ remove: vi.fn() }),
   },
 }));
@@ -41,10 +49,10 @@ describe("Onboarding", () => {
 
   it("下一步切换到下一页", async () => {
     renderOnboarding();
-    expect(screen.getByText("自然唤醒")).toBeInTheDocument();
+    expect(screen.getByText("刷了多久，心里有数")).toBeInTheDocument();
     fireEvent.click(screen.getByText("下一步"));
     await waitFor(() => {
-      expect(screen.getByText("三层渐进式干预")).toBeInTheDocument();
+      expect(screen.getByText("先提醒，再停下来")).toBeInTheDocument();
     });
   });
 
@@ -67,7 +75,7 @@ describe("Onboarding", () => {
     renderOnboarding();
     expect(screen.getByRole("button", { name: "跳转到第 1 页" })).toHaveAttribute("aria-current", "step");
     fireEvent.click(screen.getByRole("button", { name: "跳转到第 3 页" }));
-    expect(screen.getByText("从上头里拉回来")).toBeInTheDocument();
+    expect(screen.getByText("留几分钟给自己")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "跳转到第 3 页" })).toHaveAttribute("aria-current", "step");
     expect(screen.getByText(/仅支持 Android/)).toBeInTheDocument();
   });
@@ -90,4 +98,26 @@ describe("Login路由重定向-使用生产AppRouter", () => {
     // and should not render old Login content
     expect(screen.queryByText("先认识一下你")).toBeNull();
   });
+});
+
+it("统计迁移无回应也恢复 Android 设置，网页旧开关不会覆盖已有保护", async () => {
+  const before = useStore.getState();
+  useStore.setState({ profile: { ...before.profile, onboardingDone: true }, isMonitoring: false });
+  vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+  vi.mocked(NativeFlow.migrateLegacyData).mockImplementationOnce(() => new Promise(() => {}));
+  vi.mocked(NativeFlow.loadSettings).mockResolvedValueOnce({
+    limitMinutes: 37, restDuration: 120, allowEmergencyUnlock: true,
+    strongBlockingEnabled: false, monitoringEnabled: true, targetApps: ["example.app"], channel: "play",
+  });
+  const page = render(<MemoryRouter initialEntries={["/onboarding"]}><AppRouter /></MemoryRouter>);
+  try {
+    await waitFor(() => expect(useStore.getState().profile.sessionLimit).toBe(37));
+    expect(useStore.getState().isMonitoring).toBe(true);
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
+    expect(NativeFlow.stopService).not.toHaveBeenCalled();
+  } finally {
+    page.unmount();
+    useStore.setState(before);
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+  }
 });

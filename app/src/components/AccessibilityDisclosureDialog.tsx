@@ -139,7 +139,7 @@ export default function AccessibilityDisclosureDialog({
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#061d19]/60 px-4 py-5"
       role="presentation"
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onDecline();
@@ -151,7 +151,7 @@ export default function AccessibilityDisclosureDialog({
         aria-modal="true"
         aria-labelledby="accessibility-disclosure-title"
         tabIndex={-1}
-        className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl"
+        className="w-full max-w-md max-h-[calc(100dvh-3rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 shadow-xl"
       >
         <div className="flex items-start justify-between gap-3 mb-3">
           <h2 ref={titleRef} id="accessibility-disclosure-title" tabIndex={-1} className="text-[17px] font-bold text-gray-900">
@@ -159,29 +159,27 @@ export default function AccessibilityDisclosureDialog({
           </h2>
           <button
             type="button"
-            aria-label="关闭告知"
+            data-modal-back aria-label="关闭告知"
             onClick={onDecline}
             disabled={busy}
-            className="w-9 h-9 shrink-0 rounded-full bg-gray-100 text-gray-700 flex items-center justify-center disabled:opacity-50"
+            className="w-11 h-11 shrink-0 rounded-full bg-gray-100 text-gray-700 flex items-center justify-center disabled:opacity-50"
           >
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        <p className="text-[13px] leading-relaxed text-gray-700">
-          这是国内版的可选辅助阻断功能。启用后，FlowBreak 通过 Android 无障碍服务监听窗口切换事件中的应用包名，以及必要时用于识别特定页面的窗口类名，
-          遇到微信窗口时，FlowBreak 会根据窗口类名在本机保存“是否为视频号页面”的判断值及最近检测时间，用于短时间内的目标识别；不保存页面文字。
-          仅在命中你选定的受限应用且已达到阻断条件时，尝试返回桌面并显示阻断提示。
-          不会读取、保存或上传页面文字、聊天内容或输入内容。你可以拒绝，基础保护设置仍可使用；
-          也可以随时从 Android 系统设置关闭。具体效果受系统与设备后台限制影响。
-        </p>
+        <div className="space-y-3 text-[14px] leading-relaxed text-gray-700">
+          <p>这是国内版的可选功能。启用后，FlowBreak 通过 Android 无障碍服务监听窗口切换事件中的应用包名，以及识别特定页面所需的窗口类名。</p>
+          <p>遇到微信窗口时，本机会保存“是否为视频号页面”的判断值及最近检测时间，用于短时间内的目标识别。仅在命中你选定的受限应用且达到阻断条件时，尝试返回桌面并显示阻断提示。</p>
+          <p>不会读取、保存或上传页面文字、聊天内容或输入内容。你可以拒绝，也可以随时从 Android 系统设置关闭，基础保护仍可使用。具体效果受系统与设备后台限制影响。</p>
+        </div>
         {error && <p role="alert" className="mt-3 text-[12px] text-error">{error}</p>}
-        <div className="mt-5 flex gap-3">
+        <div className="mt-5 grid gap-2">
           <button type="button" onClick={onDecline} disabled={busy}
-            className="flex-1 min-h-[44px] rounded-xl bg-gray-100 text-[13px] font-medium text-gray-700 disabled:opacity-50">
+            className="flex-1 min-h-[44px] rounded-xl bg-gray-100 text-[15px] font-medium text-gray-700 disabled:opacity-50">
             暂不开启
           </button>
           <button type="button" onClick={onConfirm} disabled={busy}
-            className="flex-1 min-h-[44px] rounded-xl bg-secondary text-[13px] font-medium text-white disabled:opacity-50">
+            className="flex-1 min-h-[44px] rounded-xl bg-primary text-[15px] font-medium text-white disabled:opacity-50">
             {busy ? '正在打开…' : '我理解，前往系统设置'}
           </button>
         </div>

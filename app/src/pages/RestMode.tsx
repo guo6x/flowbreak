@@ -8,14 +8,13 @@
 // data in ./rest-mode/activities.ts, theme data in ./rest-mode/themeData.ts,
 // and pure colour/time helpers in ./rest-mode/colorUtils.ts.
 //
-// Behaviour (timing, audio, vibration, native calls, rewards, exit flow,
-// browser fallback) is preserved exactly from the previous monolithic page.
 
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router';
 import { Capacitor } from '@capacitor/core';
 import { useStore } from '../hooks/useStore';
 import { NativeFlow } from '../backend/nativeFlow';
+import { nativeRead } from '../backend/nativeRead';
 
 import { activities, getActivityByIndex } from './rest-mode/activities';
 import { themedParticles, calmColor } from './rest-mode/themeData';
@@ -27,6 +26,33 @@ import RestActivityView from './rest-mode/RestActivityView';
 import RestCompleteView from './rest-mode/RestCompleteView';
 
 const NATIVE_BEGIN_CONFIRMATION_TIMEOUT_MS = 30_000;
+
+type NativeRestState = Awaited<ReturnType<typeof NativeFlow.getBlockState>>;
+
+function hasRestClock(state: NativeRestState): state is NativeRestState & { restRemainingMs: number } {
+  return state.restClockValid === true && !state.restCancellationPending
+    && Number.isFinite(state.restRequiredSeconds) && state.restRequiredSeconds > 0
+    && typeof state.restRemainingMs === 'number' && Number.isFinite(state.restRemainingMs)
+    && state.restRemainingMs >= 0 && state.restRemainingMs <= state.restRequiredSeconds * 1000;
+}
+
+function clockIssue(state: NativeRestState) {
+  return state.restCancellationPending
+    ? '本次休息已中断，正在同步取消结果。'
+    : '休息计时暂时无法确认，正在恢复保护状态。';
+}
+
+// State changes also follow permission loss, clock recovery, or a newer
+// request. Only a matching native receipt proves why this session ended.
+function restEndNotice(state: NativeRestState, sessionId: number | null) {
+  if (sessionId && state.interruptedRestSessionId === sessionId) {
+    return '休息期间累计使用受限应用满 5 秒，本次休息已中断。';
+  }
+  if (sessionId && state.completedRestSessionId === sessionId) {
+    return '本次休息已完成，记录已保存。';
+  }
+  return '本次休息已结束，未确认完成。可以重新开始休息。';
+}
 
 /**
  * Vibration is best-effort and must not run in a browser before sticky user
@@ -76,16 +102,21 @@ export default function RestMode() {
   const navigate = useNavigate();
   const location = useLocation();
   const profile = useStore(s => s.profile);
+  const isMonitoring = useStore(s => s.isMonitoring);
   const completeRest = useStore(s => s.completeRestActivity);
   const setBlockState = useStore(s => s.setBlockState);
 
   const initialActivityIdx = (location.state as { activityIdx?: number })?.activityIdx ?? 0;
   const isNative = Capacitor.isNativePlatform();
-  const totalDuration = profile.restDuration || 180;
+  const [nativeDuration, setNativeDuration] = useState<number>();
+  const [configuredDuration] = useState(profile.restDuration || 180);
+  const totalDuration = nativeDuration ?? configuredDuration;
 
   // ===== Page state =====
   const [activityIdx, setActivityIdx] = useState(initialActivityIdx);
   const [nativeRemainingMs, setNativeRemainingMs] = useState<number | null>(null);
+  const [nativeSampleAt, setNativeSampleAt] = useState<number>();
+  const [syncIssue, setSyncIssue] = useState('');
   const [restClockValid, setRestClockValid] = useState(!isNative);
   const [restReady, setRestReady] = useState(!isNative);
   const [nativeRestConfirmed, setNativeRestConfirmed] = useState(false);
@@ -116,6 +147,10 @@ export default function RestMode() {
   // stays true for the lifetime of this page instance, paired with
   // `completedRestRef`, to guarantee settlement happens exactly once.
   const completionInFlightRef = useRef(false);
+  const closingRef = useRef(false);
+  const mounted = useRef(true);
+  const readVersion = useRef(0);
+  const latestZero = useRef(false);
   // Fanfare timeouts created in handleComplete. Tracked so that unmount
   // during the 300ms chime sequence cannot fire setState on an unmounted
   // component or leak pending callbacks.
@@ -131,21 +166,35 @@ export default function RestMode() {
     totalDuration,
     initialSeconds: totalDuration,
     nativeRemainingMs,
+    nativeSampleAt,
     isNative,
     active: !showReward && restReady,
     isPaused,
   });
 
-  // ===== Audio hook =====
+  const guidancePaused = isPaused || !restReady || timeLeft <= 0 || closing || completing;
   const { stopAmbient } = useRestAudio({
     isMuted,
-    isPaused,
+    isPaused: guidancePaused,
     stopOnReward: showReward,
   });
+
+  const acceptSample = (state: NativeRestState & { restRemainingMs: number }) => {
+    latestZero.current = state.restRemainingMs === 0;
+    setNativeDuration(state.restRequiredSeconds);
+    setNativeSampleAt(performance.now());
+    setNativeRemainingMs(state.restRemainingMs);
+    setTimeLeft(Math.ceil(state.restRemainingMs / 1000));
+    setRestClockValid(true);
+    setRestReady(true);
+    setSyncIssue('');
+  };
 
   // ===== Native rest bootstrap =====
   useEffect(() => {
     if (!isNative) return;
+    mounted.current = true;
+    useStore.setState({ restNotice: '' });
     let active = true;
     let startupFinished = false;
     let observedResting = false;
@@ -187,7 +236,7 @@ export default function RestMode() {
         // (or a stale BLOCKED snapshot) is not evidence that REST has started.
         const begin = await NativeFlow.beginRest();
         beginRequestToken = begin.beginRequestToken;
-        beginRequestTokenRef.current = beginRequestToken;
+        if (active) beginRequestTokenRef.current = beginRequestToken;
         if (!active) {
           if (cancelWhenBeginResolves) cancelBoundRequest(beginRequestToken);
           return;
@@ -288,17 +337,15 @@ export default function RestMode() {
             observedResting = true;
             setNativeRestObserved(true);
           }
-          if (state.state === 'RESTING'
-              && (state.restClockValid !== true
-                  || typeof state.restRemainingMs !== 'number'
-                  || !Number.isFinite(state.restRemainingMs))) {
+          if (state.state === 'RESTING' && !hasRestClock(state)) {
             observedInvalidRestClock = true;
+            if (state.restSessionId) restSessionIdRef.current = state.restSessionId;
             setNativeStartPending(false);
             setRestClockValid(false);
-            setNativeRemainingMs(0);
+            setNativeRemainingMs(null);
             setTimeLeft(0);
             setRestReady(false);
-            setOperationError('休息计时暂时无法确认，正在恢复保护状态。');
+            setOperationError(clockIssue(state));
             await new Promise<void>(resolve => window.setTimeout(resolve, 500));
             continue;
           }
@@ -306,23 +353,20 @@ export default function RestMode() {
             finishStartup();
             cancelledRestRef.current = true;
             setBlockState(state.state, state.graceUntil, state.blockedPackage);
+            useStore.setState({ restNotice: restEndNotice(state, restSessionIdRef.current) });
             navigate('/dashboard', { replace: true });
             return;
           }
           if (state.state === 'RESTING'
+              && hasRestClock(state)
               && state.restStartedAt > 0
-              && state.restRequiredSeconds > 0
               && typeof state.restSessionId === 'number'
               && state.restSessionId > 0) {
             finishStartup();
             restSessionIdRef.current = state.restSessionId;
-            const remainingMs = state.restRemainingMs as number;
             setNativeStartPending(false);
-            setRestClockValid(true);
-            setNativeRemainingMs(remainingMs);
-            setTimeLeft(Math.max(0, Math.ceil(remainingMs / 1000)));
+            acceptSample(state);
             setOperationError('');
-            setRestReady(true);
             setNativeRestConfirmed(true);
             return;
           }
@@ -330,8 +374,8 @@ export default function RestMode() {
             // BEGIN_REST is asynchronous, so tolerate a short-lived snapshot
             // of the prior GRACE state. If it remains authoritative, leave
             // the rest screen and let the dashboard render the grace window.
-            graceObservedAt ??= Date.now();
-            if (Date.now() - graceObservedAt >= 6_000) {
+            graceObservedAt ??= performance.now();
+            if (performance.now() - graceObservedAt >= 6_000) {
               finishStartup();
               setBlockState(state.state, state.graceUntil, state.blockedPackage);
               navigate('/dashboard', { replace: true });
@@ -369,75 +413,89 @@ export default function RestMode() {
     void restoreOrStartRest();
     return () => {
       active = false;
+      mounted.current = false;
       window.clearTimeout(startupTimeout);
-      if (!completedRestRef.current && !cancelledRestRef.current) {
+      if (!completedRestRef.current && !cancelledRestRef.current && !completionInFlightRef.current) {
         if (beginRequestToken) cancelBoundRequest(beginRequestToken);
         else cancelWhenBeginResolves = true;
       }
     };
   }, []);
 
-  // The native service can cancel REST while the WebView is backgrounded.
-  // Reconcile on resume and periodically while visible; the displayed timer
-  // follows native monotonic remaining-time samples, never Date.now().
-  // Keep observing the confirmed session even when an invalid sample stops
-  // its timer. `restReady` must not control this recovery effect's lifetime.
+  // One active read at a time. Expired calls cannot publish a late result.
+  // Resume invalidates the previous snapshot and requests one fresh sample.
   useEffect(() => {
     if (!isNative || !nativeRestConfirmed || showReward) return;
     let active = true;
     let checking = false;
-    const reconcileNativeRest = async () => {
-      if (!active || checking || completedRestRef.current
-          || completionInFlightRef.current || cancelledRestRef.current
-          || document.visibilityState === 'hidden') return;
+    let refreshQueued = false;
+    const canRead = () => active && !completedRestRef.current && !completionInFlightRef.current
+      && !closingRef.current && !cancelledRestRef.current && document.visibilityState !== 'hidden';
+    const suspend = (message: string) => {
+      latestZero.current = false;
+      setRestClockValid(false);
+      setNativeRemainingMs(null);
+      setTimeLeft(0);
+      setRestReady(false);
+      setSyncIssue(message);
+    };
+    const reconcile = async () => {
+      if (!canRead() || checking) return;
+      const request = readVersion.current;
       checking = true;
       try {
-        const nativeState = await NativeFlow.getBlockState();
-        if (!active) return;
-        if (nativeState.state === 'RESTING'
-            && (nativeState.restSessionId !== restSessionIdRef.current
-                || nativeState.restClockValid !== true
-                || typeof nativeState.restRemainingMs !== 'number'
-                || !Number.isFinite(nativeState.restRemainingMs))) {
-          setRestClockValid(false);
-          setNativeRemainingMs(0);
-          setTimeLeft(0);
-          setRestReady(false);
-          setOperationError('休息计时暂时无法确认，正在恢复保护状态。');
-          return;
-        }
-        if (nativeState.state !== 'RESTING') {
-          // A native transition already happened. Avoid a second CANCEL_REST
-          // during unmount that could overwrite a legitimate GRACE/IDLE state.
+        const state = await nativeRead(NativeFlow.getBlockState(), 6_000);
+        if (!canRead() || request !== readVersion.current) return;
+        if (state.state !== 'RESTING') {
           cancelledRestRef.current = true;
-          setBlockState(nativeState.state, nativeState.graceUntil, nativeState.blockedPackage);
+          latestZero.current = false;
+          setBlockState(state.state, state.graceUntil, state.blockedPackage);
+          useStore.setState({ restNotice: restEndNotice(state, restSessionIdRef.current) });
           navigate('/dashboard', { replace: true });
+        } else if (state.restSessionId !== restSessionIdRef.current
+            || (state.restBeginRequestToken && state.restBeginRequestToken !== beginRequestTokenRef.current)) {
+          // This page no longer owns the session. In particular its unmount
+          // cleanup must not issue CANCEL_REST against the replacement.
+          cancelledRestRef.current = true;
+          beginRequestRejectedRef.current = true;
+          suspend('休息已由其他页面接管，请返回面板查看。');
+        } else if (!hasRestClock(state)) {
+          suspend(clockIssue(state));
         } else {
-          const remainingMs = nativeState.restRemainingMs as number;
-          setRestClockValid(true);
-          setNativeRemainingMs(remainingMs);
-          setTimeLeft(Math.max(0, Math.ceil(remainingMs / 1000)));
-          setRestReady(true);
-          setOperationError('');
+          acceptSample(state);
         }
       } catch {
-        if (active) setOperationError('暂时无法确认休息状态，请返回后重试。');
+        if (canRead() && request === readVersion.current) {
+          suspend('暂时无法确认休息状态，正在重试。');
+        }
       } finally {
         checking = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          void reconcile();
+        }
       }
     };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') void reconcileNativeRest();
+    const refresh = () => {
+      readVersion.current++;
+      latestZero.current = false;
+      if (!canRead()) {
+        if (document.visibilityState === 'hidden') suspend('');
+        return;
+      }
+      if (checking) refreshQueued = true;
+      else void reconcile();
     };
-    const onFocus = () => { void reconcileNativeRest(); };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('focus', onFocus);
-    const timer = window.setInterval(() => { void reconcileNativeRest(); }, 2_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', refresh);
+    const timer = window.setInterval(() => { void reconcile(); }, 2_000);
     return () => {
       active = false;
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', refresh);
     };
   }, [isNative, nativeRestConfirmed, showReward, navigate, setBlockState]);
 
@@ -473,14 +531,14 @@ export default function RestMode() {
 
   // ===== Step cycle (6s per step) =====
   useEffect(() => {
-    if (showReward || isPaused) return;
+    if (showReward || guidancePaused) return;
     stepIntervalRef.current = setInterval(() => {
       setStepIdx(prev => (prev + 1) % activity.steps.length);
     }, 6000);
     return () => {
       if (stepIntervalRef.current) clearInterval(stepIntervalRef.current);
     };
-  }, [activity.steps.length, showReward, isPaused, activityIdx]);
+  }, [activity.steps.length, showReward, guidancePaused, activityIdx]);
 
   // ===== Step progress bar (resets on step change, fills over 6s) =====
   useEffect(() => {
@@ -488,32 +546,32 @@ export default function RestMode() {
   }, [stepIdx]);
 
   useEffect(() => {
-    if (showReward || isPaused) return;
+    if (showReward || guidancePaused) return;
     const timer = setInterval(() => {
       setStepProgress(p => (p >= 100 ? 100 : p + 100 / 60)); // 60 ticks over 6s = 100ms each
     }, 100);
     return () => clearInterval(timer);
-  }, [showReward, stepIdx, isPaused]);
+  }, [showReward, stepIdx, guidancePaused]);
 
   // ===== Chime + light vibration on step change =====
   useEffect(() => {
-    if (!showReward && !isMuted) {
+    if (!showReward && !isMuted && !guidancePaused) {
       playChime(500 + stepIdx * 40, 0.25);
     }
     // 步骤切换时轻震动，帮助用户感知节奏变化
-    if (!showReward && !isPaused) {
+    if (!showReward && !guidancePaused) {
       vibrateIfActivated(30, isNative);
     }
-  }, [stepIdx, showReward, isMuted, isPaused, isNative]);
+  }, [stepIdx, showReward, isMuted, guidancePaused, isNative]);
 
   // ===== 呼吸节奏震动：4 秒周期，吸气开始时轻震一下，与呼吸圆圈动画同步 =====
   useEffect(() => {
-    if (showReward || isPaused) return;
+    if (showReward || guidancePaused) return;
     const interval = setInterval(() => {
       vibrateIfActivated(50, isNative);
     }, 4000);
     return () => clearInterval(interval);
-  }, [showReward, isPaused, isNative]);
+  }, [showReward, guidancePaused, isNative]);
 
   // ===== Reward delay + counting animation =====
   useEffect(() => {
@@ -540,30 +598,19 @@ export default function RestMode() {
   // `completedRestRef` is the permanent settlement marker — once true, the
   // reward has been credited and no further completion is allowed.
   const handleComplete = async () => {
-    if (isNative && !restClockValid) {
-      setOperationError('休息计时暂时无法确认，保护状态正在恢复。');
+    if (closingRef.current || confirmingEarlyExit || timeLeft > 0) return;
+    if (isNative && (!restClockValid || !restReady || !latestZero.current
+        || cancelledRestRef.current || document.visibilityState === 'hidden')) {
+      setSyncIssue('休息计时暂时无法确认，保护状态正在恢复。');
       return;
     }
     if (completionInFlightRef.current || completedRestRef.current) {
       return;
     }
     completionInFlightRef.current = true;
+    readVersion.current++;
     setCompleting(true);
     setOperationError('');
-    // Play completion fanfare. Track the timeouts so unmount during the
-    // 300ms sequence cannot leak pending callbacks.
-    if (!isMuted) {
-      playChime(523, 0.2);
-      fanfareTimeoutsRef.current.push(
-        setTimeout(() => playChime(659, 0.2), 150),
-      );
-      fanfareTimeoutsRef.current.push(
-        setTimeout(() => playChime(784, 0.3), 300),
-      );
-    }
-
-    // 完成时完全终止背景音乐
-    stopAmbient();
 
     if (isNative) {
       try {
@@ -576,11 +623,13 @@ export default function RestMode() {
         useStore.setState({ points: result.points, streak: result.streak });
         setRewardBadgeTitle(result.achievement === 'health_guardian' ? '健康守护者' : null);
         completedRestRef.current = true;
-      } catch {
-        // Release the in-flight lock so the user can tap "重试解锁".
-        // `completedRestRef` stays false — settlement has not happened.
+      } catch (error) {
+        // An acknowledgement can be lost after the native commit. The next
+        // authoritative read reconciles its receipt without a second award.
         completionInFlightRef.current = false;
-        setOperationError('解锁失败，休息记录尚未提交，请点击重试。');
+        if (!mounted.current) return;
+        setOperationError(error instanceof Error && /休息|解锁|使用情况/.test(error.message)
+          ? error.message : '未能确认解锁结果，请点击重试。');
         setCompleting(false);
         return;
       }
@@ -598,22 +647,37 @@ export default function RestMode() {
       // to the native path.
       completedRestRef.current = true;
     }
+    if (!mounted.current) return;
+    stopAmbient();
+    // Play completion fanfare. Track the timeouts so unmount during the
+    // 300ms sequence cannot leak pending callbacks.
+    if (!isMuted) {
+      playChime(523, 0.2);
+      fanfareTimeoutsRef.current.push(
+        setTimeout(() => playChime(659, 0.2), 150),
+      );
+      fanfareTimeoutsRef.current.push(
+        setTimeout(() => playChime(784, 0.3), 300),
+      );
+    }
     setShowReward(true);
     setCompleting(false);
   };
 
   const handleFinish = () => {
-    navigate('/dashboard');
+    navigate('/dashboard', { replace: true });
   };
 
   // ===== Early-exit flow =====
   const handleClose = async () => {
-    if (closing) return;
+    if (closingRef.current || completionInFlightRef.current || completedRestRef.current) return;
     // 第一次点击：弹出二次确认
     if (!confirmingEarlyExit) {
       setConfirmingEarlyExit(true);
       return;
     }
+    closingRef.current = true;
+    readVersion.current++;
     setConfirmingEarlyExit(false);
     setClosing(true);
     try {
@@ -630,20 +694,14 @@ export default function RestMode() {
           // If BEGIN_REST has not returned a token yet, navigating away lets
           // the effect cleanup cancel the request as soon as the token arrives.
         }
-      } else {
-        // Web 端：已休息 30 秒以上时记录部分休息
-        const elapsed = totalDuration - timeLeft;
-        if (elapsed >= 30) {
-          completeRest(activity.id, elapsed);
-        }
       }
-      navigate('/dashboard');
+      navigate('/dashboard', { replace: true });
     } catch (error) {
       if (isNative) {
         const beginRequestToken = beginRequestTokenRef.current;
         if (beginRequestToken) {
           try {
-            const nativeState = await NativeFlow.getBlockState();
+            const nativeState = await nativeRead(NativeFlow.getBlockState(), 6_000);
             if (nativeState.state !== 'RESTING'
                 && (!nativeState.restBeginRequestToken
                     || nativeState.restBeginRequestToken === beginRequestToken)
@@ -659,7 +717,7 @@ export default function RestMode() {
                 nativeState.graceUntil,
                 nativeState.blockedPackage,
               );
-              navigate('/dashboard');
+              navigate('/dashboard', { replace: true });
               return;
             }
           } catch {
@@ -670,6 +728,7 @@ export default function RestMode() {
       }
       setOperationError(error instanceof Error ? error.message : '退出休息模式失败，请重试。');
     } finally {
+      closingRef.current = false;
       setClosing(false);
     }
   };
@@ -686,10 +745,32 @@ export default function RestMode() {
   };
 
   // ===== Render =====
+  // The Activity asks the current screen before falling back to system Back.
+  // Never leave a stale /rest in history: visiting it would start a new session.
+  useEffect(() => {
+    const host = window as Window & { __flowbreakHandleBack?: () => boolean };
+    const previous = host.__flowbreakHandleBack;
+    const handleBack = () => {
+      if (showReward) navigate('/dashboard', { replace: true });
+      else if (!closingRef.current && !completionInFlightRef.current) {
+        setConfirmingEarlyExit(open => !open);
+      }
+      return true;
+    };
+    host.__flowbreakHandleBack = handleBack;
+    return () => {
+      if (host.__flowbreakHandleBack !== handleBack) return;
+      if (previous) host.__flowbreakHandleBack = previous;
+      else delete host.__flowbreakHandleBack;
+    };
+  }, [showReward, navigate]);
+
   if (showReward) {
     return (
       <RestCompleteView
         confetti={confetti}
+        selectedBackground={profile.selectedBackground}
+        isMonitoring={isMonitoring}
         rewardContentVisible={rewardContentVisible}
         rewardBadgeTitle={rewardBadgeTitle}
         onFinish={handleFinish}
@@ -714,10 +795,11 @@ export default function RestMode() {
       isNative={isNative}
       restClockValid={restClockValid}
       restTimerReady={restReady}
+      nativeReadyToFinish={nativeRemainingMs === 0}
       nativeRestObserved={nativeRestObserved}
       nativeStartPending={nativeStartPending}
       nativeBeginTokenAvailable={nativeBeginTokenAvailable}
-      operationError={operationError}
+      operationError={syncIssue || operationError}
       completing={completing}
       confirmingEarlyExit={confirmingEarlyExit}
       closing={closing}

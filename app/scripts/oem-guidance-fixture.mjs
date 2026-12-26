@@ -20,9 +20,9 @@ export async function checkOemGuidance(browser, url, output, observePage, record
       });
       const label = `synthetic-oem-${scenario.brand.toLowerCase()}-${width}`;
       try {
-        await context.addInitScript(({ brand, domestic, unsupported, restricted }) => {
+        await context.addInitScript(({ brand, domestic, unsupported, restricted, returning }) => {
           localStorage.setItem('fb_monitoring_enabled', 'false');
-          localStorage.setItem('fb_profile', JSON.stringify({ onboardingDone: true, targetApps: [] }));
+          localStorage.setItem('fb_profile', JSON.stringify({ onboardingDone: returning, targetApps: [] }));
           const permissions = {
             hasUsageStats: true, hasOverlay: true, hasNotification: false,
             hasAccessibility: false, isIgnoringBattery: false,
@@ -56,14 +56,20 @@ export async function checkOemGuidance(browser, url, output, observePage, record
               throw new Error(`Unimplemented synthetic method: ${method}`);
             },
           };
-        }, scenario);
+        }, { ...scenario, returning: width === 393 });
         const page = await context.newPage();
+        page.setDefaultTimeout(10_000);
         observePage(page);
         await page.goto(`${url}/permissions`);
         await page.waitForLoadState('networkidle');
         if (scenario.unsupported) {
           await page.getByRole('button', { name: '当前版本暂不支持在此设备上开启保护' }).waitFor();
           assert.equal(await page.getByText('提升后台稳定性（可稍后设置）').count(), 0);
+          await page.getByRole('button', { name: '查看使用指南和支持范围' }).click();
+          await page.getByText(/vivo.*iQOO.*不支持/).waitFor();
+          await page.getByRole('button', { name: '返回权限页' }).click();
+          await page.getByRole('heading', { name: '当前版本暂不支持在此设备上开启保护' }).waitFor();
+          assert.equal(await page.evaluate(() => window.__settingsCalls), 0);
         } else {
           const expand = page.getByRole('button', { name: '提升后台稳定性（可稍后设置）' });
           await expand.click();
@@ -75,7 +81,9 @@ export async function checkOemGuidance(browser, url, output, observePage, record
           await page.getByText('请在系统中确认', { exact: true }).waitFor();
           assert.equal(await page.evaluate(() => window.__settingsCalls), 1);
           assert.equal(await page.getByRole('button', { name: '设置无障碍强阻断' }).count(), scenario.domestic ? 1 : 0);
-          await page.getByRole('button', { name: '继续设置保护', exact: true }).scrollIntoViewIfNeeded();
+          const next = page.getByRole('button', { name: width === 393 ? '返回首页' : '继续设置保护', exact: true });
+          await next.scrollIntoViewIfNeeded();
+          assert.equal(await next.isEnabled(), true);
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Guidance overflows viewport');
         await page.screenshot({ path: path.join(output, `${label}.png`), fullPage: true });

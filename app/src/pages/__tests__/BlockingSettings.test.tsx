@@ -57,6 +57,16 @@ describe("BlockingSettings", () => {
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockReset().mockResolvedValue(undefined);
   });
 
+  it("更改限额后系统返回需要确认，可直接保存", () => {
+    renderBlockingSettings();
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "35" } });
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "保存并返回" }));
+    expect(useStore.getState().profile.sessionLimit).toBe(35);
+    expect(mockNavigate).toHaveBeenCalledWith("/profile");
+  });
+
   it("15分钟=12/15/18换算", () => {
     renderBlockingSettings();
     expect(screen.getByRole("group", { name: "轻提醒时间" })).toHaveTextContent("12分钟轻提醒");

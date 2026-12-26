@@ -1,13 +1,4 @@
-// Unit tests for the useRestTimer hook.
-//
-// These tests pin down the exact timer semantics inherited from the original
-// RestMode.tsx page so the refactor cannot regress them:
-//   - Web mode decrements via setTimeout(1s) re-armed on each tick.
-//   - Native mode derives remaining seconds from a monotonic native sample.
-//   - Pause stops the web timer; native has no pause.
-//   - The hook does NOT auto-fire a completion callback when the timer
-//     reaches zero (the page surfaces a "完成休息" button the user must tap;
-//     the page's `completing` state guards re-entry).
+// Display time follows elapsed time. Only a separate action settles a session.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
@@ -22,6 +13,19 @@ afterEach(() => {
 });
 
 describe('useRestTimer — web mode', () => {
+  it('catches up after long frame gaps and preserves a fraction across pause', () => {
+    const { result, rerender } = renderHook(({ paused }) => useRestTimer({
+      totalDuration: 60, initialSeconds: 60, isNative: false, nativeRemainingMs: null,
+      active: true, isPaused: paused,
+    }), { initialProps: { paused: false } });
+    act(() => vi.advanceTimersByTime(12_750));
+    expect(result.current.timeLeft).toBe(48);
+    rerender({ paused: true });
+    act(() => vi.advanceTimersByTime(20_000));
+    rerender({ paused: false });
+    act(() => vi.advanceTimersByTime(250));
+    expect(result.current.timeLeft).toBe(47);
+  });
   it('exposes the initial remaining seconds and a derived progress', () => {
     const { result } = renderHook(() =>
       useRestTimer({
@@ -196,6 +200,18 @@ describe('useRestTimer — web mode', () => {
 });
 
 describe('useRestTimer — native mode', () => {
+  it('accepts a fresh anchor for an identical sample without drifting', () => {
+    const { result, rerender } = renderHook(({ at }) => useRestTimer({
+      totalDuration: 60, initialSeconds: 60, isNative: true, nativeRemainingMs: 60_000,
+      nativeSampleAt: at, active: true, isPaused: false,
+    }), { initialProps: { at: performance.now() } });
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(result.current.timeLeft).toBe(58);
+    rerender({ at: performance.now() });
+    expect(result.current.timeLeft).toBe(60);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(result.current.timeLeft).toBe(59);
+  });
   it('derives remaining seconds from the monotonic native sample', () => {
     const now = Date.now();
     vi.setSystemTime(now);

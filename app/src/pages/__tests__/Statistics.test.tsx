@@ -70,6 +70,16 @@ describe('Statistics native data integrity and states', () => {
     expect(NativeFlow.getStatisticsHistory).toHaveBeenNthCalledWith(2, { days: 7 });
   });
 
+  it('refreshes the current period after returning from another app', async () => {
+    render(<Statistics />);
+    await screen.findByTestId('statistics-total-time');
+    const reads = vi.mocked(NativeFlow.getStatisticsHistory).mock.calls.length;
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(NativeFlow.getStatisticsHistory).toHaveBeenCalledTimes(reads + 1));
+    expect(NativeFlow.getStatisticsHistory).toHaveBeenLastCalledWith({ days: 7 });
+    await screen.findByTestId('statistics-total-time');
+  });
+
   it('keeps an empty native result empty instead of using old browser records', async () => {
     vi.mocked(NativeFlow.getStatisticsHistory).mockResolvedValue({ days: [] });
     render(<Statistics />);

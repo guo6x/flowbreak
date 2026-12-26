@@ -4,11 +4,13 @@ import { MemoryRouter } from 'react-router';
 import Help from '../Help';
 import Profile from '../Profile';
 import { useStore } from '../../hooks/useStore';
+import { NativeFlow } from '../../backend/nativeFlow';
+import { useNativePermissions } from '../../hooks/useNativePermissions';
 
 const navigate = vi.fn();
 vi.mock('react-router', async () => ({ ...await vi.importActual('react-router'), useNavigate: () => navigate }));
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => false }, registerPlugin: () => ({}) }));
-vi.mock('../../hooks/useNativePermissions', () => ({ useNativePermissions: () => ({ isNative: false, permissions: {}, refresh: vi.fn() }) }));
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => false }, registerPlugin: () => ({ getBuildInfo: vi.fn() }) }));
+vi.mock('../../hooks/useNativePermissions', () => ({ useNativePermissions: vi.fn(() => ({ isNative: false, permissions: {}, refresh: vi.fn() })) }));
 
 beforeEach(() => {
   navigate.mockClear();
@@ -41,10 +43,18 @@ describe('帮助与我的', () => {
     expect(navigate).toHaveBeenLastCalledWith('/profile');
   });
 
+  it('从不支持的设备进入指南时显示适用范围并可直接返回', () => {
+    render(<MemoryRouter initialEntries={[{ pathname: '/help', state: { fromPermissions: true } }]}><Help /></MemoryRouter>);
+    expect(screen.getByText(/vivo.*iQOO.*不支持/).closest('details')).toHaveAttribute('open');
+    expect(screen.queryByText('第一次使用')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回权限页' }));
+    expect(navigate).toHaveBeenCalledWith(-1);
+  });
+
   it('休息背景预览是键盘可操作且有名称的按钮', () => {
     render(<MemoryRouter><Profile /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '更换休息背景，当前森林' }));
-    expect(navigate).toHaveBeenLastCalledWith('/profile-preferences');
+    expect(navigate).toHaveBeenLastCalledWith('/profile-preferences#background');
   });
 
   it('再次查看引导不会清除已经完成的设置状态', () => {
@@ -58,5 +68,18 @@ describe('帮助与我的', () => {
     render(<MemoryRouter><Profile /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /使用指南/ }));
     expect(navigate).toHaveBeenLastCalledWith('/help');
+  });
+
+  it('我的页面展示安装包真实版本和渠道', async () => {
+    vi.mocked(useNativePermissions).mockReturnValue({ isNative: true, permissions: {}, refresh: vi.fn() } as never);
+    vi.mocked(NativeFlow.getBuildInfo).mockResolvedValueOnce({
+      versionName: 'trial-rest-1234', versionCode: 4, channel: 'domestic', packageName: 'com.flowbreak.app.cn',
+    });
+    try {
+      render(<MemoryRouter><Profile /></MemoryRouter>);
+      expect(await screen.findByText('国内版 · trial-rest-1234')).toBeInTheDocument();
+    } finally {
+      vi.mocked(useNativePermissions).mockReset();
+    }
   });
 });

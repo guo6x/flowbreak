@@ -1,12 +1,12 @@
 // src/App.tsx
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useNavigate, useLocation } from 'react-router';
 import { MotionConfig } from 'framer-motion';
 import { Capacitor } from '@capacitor/core';
 import { useStore } from './hooks/useStore';
 import { getLevelByPercent, InterventionLevel } from './backend/fatigueEngine';
 import { NativeFlow } from './backend/nativeFlow';
-import { syncNativeMonitoring } from './backend/nativeMonitoring';
+import { nativeRead } from './backend/nativeRead';
 import { startNativeStatePolling } from './backend/nativeStateSync';
 import { exportLegacyPayload } from './backend/storage';
 import InterventionOverlay from './components/InterventionOverlay';
@@ -56,8 +56,7 @@ function GlobalMonitor() {
   const incrementContinuousSession = useStore(s => s.incrementContinuousSession);
   const resetContinuousSession = useStore(s => s.resetContinuousSession);
   const snoozeContinuousSession = useStore(s => s.snoozeContinuousSession);
-  const setServiceError = useStore(s => s.setServiceError);
-  const targetApps = profile.targetApps || [];
+  const graceUntil = useStore(s => s.graceUntil);
 
   const lastActiveTimeRef = useRef(Date.now());
   const [isDocumentVisible, setIsDocumentVisible] = useState(true);
@@ -95,7 +94,7 @@ function GlobalMonitor() {
     const isInTargetScenario = isMonitoring && location.pathname !== '/rest' && !isOnSettingsPage;
 
     if (location.pathname === '/rest') {
-      resetContinuousSession();
+      // Opening the rest page does not settle the current session.
       if (exitTimerRef.current) {
         clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
@@ -135,66 +134,44 @@ function GlobalMonitor() {
     return () => clearInterval(timer);
   }, []);
 
-  // Sync native service when monitoring toggles
+  // Only an explicit user action writes Android's monitoring intent. On
+  // remount, a stale WebView preference must never stop an active manual REST.
   useEffect(() => {
-    if (!profile.onboardingDone) return;
-    if (!Capacitor.isNativePlatform()) {
-      if (isMonitoring) useStore.getState().startSession();
-      return;
+    if (!Capacitor.isNativePlatform() && profile.onboardingDone && isMonitoring) {
+      useStore.getState().startSession();
     }
-
-    let cancelled = false;
-    const syncService = async () => {
-      try {
-        if (isMonitoring) {
-          await syncNativeMonitoring(true, profile.sessionLimit, targetApps);
-          useStore.getState().startSession();
-        } else {
-          await syncNativeMonitoring(false, profile.sessionLimit, targetApps);
-        }
-        if (!cancelled && isMonitoring) setServiceError('');
-      } catch (error) {
-        if (cancelled) return;
-        const message = error instanceof Error && error.message
-          ? error.message
-          : isMonitoring ? '保护服务启动失败，请检查权限后重试。' : '保护服务停止失败，请重试。';
-        setServiceError(message);
-        if (isMonitoring) useStore.getState().setMonitoring(false);
-      }
-    };
-    void syncService();
-    return () => {
-      cancelled = true;
-    };
-  }, [isMonitoring, profile.onboardingDone, profile.sessionLimit, targetApps, setServiceError]);
+  }, [isMonitoring, profile.onboardingDone]);
 
   // Native owns UsageEvents scanning. The WebView only reads its persisted
   // state so the UI never starts a second competing usage tracker.
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
-      return startNativeStatePolling(profile.sessionLimit);
+      if (location.pathname !== '/rest') return startNativeStatePolling(profile.sessionLimit);
+      return;
     }
 
     // Web fallback
     const isOnSettingsPage = SETTINGS_PATHS.includes(location.pathname);
     const isInTargetScenario = isMonitoring && location.pathname !== '/rest' && !isOnSettingsPage;
 
-    if (!isInTargetScenario) {
-      return;
-    }
-
+    if (!isInTargetScenario || !isDocumentVisible) return;
+    let anchor = performance.now();
+    let remainder = 0;
     const timer = setInterval(() => {
-      // 活性判定：页面不可见，或者超过 60 秒无任何键鼠交互 -> 挂起累加
-      const isIdle = Date.now() - lastActiveTimeRef.current > 60000;
-      if (!isDocumentVisible || isIdle) {
-        return; 
-      }
-
-      useStore.getState().addScreenTime(5, '浏览器');
-      incrementContinuousSession(5);
-    }, 5000);
+      const current = performance.now();
+      const delta = Math.max(0, current - anchor);
+      anchor = current;
+      if (document.hidden || Date.now() - lastActiveTimeRef.current > 60_000) return;
+      remainder += Math.min(delta, 10_000);
+      const seconds = Math.floor(remainder / 1000);
+      if (seconds <= 0) return;
+      remainder -= seconds * 1000;
+      useStore.getState().addScreenTime(seconds, '浏览器');
+      if (Date.now() >= graceUntil) incrementContinuousSession(seconds);
+    }, 5_000);
     return () => clearInterval(timer);
   }, [
+    graceUntil,
     isMonitoring,
     location.pathname,
     incrementContinuousSession,
@@ -249,7 +226,7 @@ function GlobalMonitor() {
   const showOverlay = !Capacitor.isNativePlatform()
     && isMonitoring
     && level !== 'NONE'
-    && now >= snoozeUntil
+    && now >= Math.max(snoozeUntil, graceUntil)
     && location.pathname !== '/rest';
 
   if (!showOverlay) return null;
@@ -281,20 +258,67 @@ export function AppRouter() {
   const done = useStore(s => s.profile.onboardingDone);
   const updateProfile = useStore(s => s.updateProfile);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const currentRoute = useRef({ pathname, navigate });
+  useLayoutEffect(() => { currentRoute.current = { pathname, navigate }; }, [pathname, navigate]);
+
+  useLayoutEffect(() => {
+    if (window.scrollY > 0) window.scrollTo(0, 0);
+  }, [pathname]);
+
+  // Use the visible screen's own back action, including its draft and return route.
+  // A modal takes precedence. System Back on the home tab is left to Android.
+  useEffect(() => {
+    const host = window as Window & { __flowbreakNavigateBack?: () => boolean };
+    const back = () => {
+      const button = document.querySelector<HTMLButtonElement>('[data-modal-back]')
+        ?? document.querySelector<HTMLButtonElement>('[data-page-back]');
+      if (button) {
+        button.click();
+        return true;
+      }
+      const route = currentRoute.current;
+      if (route.pathname === '/stats' || route.pathname === '/profile') {
+        route.navigate('/dashboard', { replace: true });
+        return true;
+      }
+      return false;
+    };
+    host.__flowbreakNavigateBack = back;
+    return () => { if (host.__flowbreakNavigateBack === back) delete host.__flowbreakNavigateBack; };
+  }, []);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
-    NativeFlow.migrateLegacyData({ payload: exportLegacyPayload() }).catch(() => {});
-    Promise.all([NativeFlow.loadSettings(), NativeFlow.getDashboardSummary()]).then(([settings, summary]) => {
-      updateProfile({
-        sessionLimit: settings.limitMinutes,
-        restDuration: settings.restDuration,
-        targetApps: settings.targetApps,
-        allowEmergencyUnlock: settings.allowEmergencyUnlock,
-        strongBlockingEnabled: settings.strongBlockingEnabled,
-      });
-      useStore.setState({ points: summary.points, streak: summary.streak });
-    }).catch(() => {});
+    let active = true;
+    const before = useStore.getState();
+    // Migration touches statistics only. A delayed or failed migration must never
+    // leave the dashboard using cached monitoring settings from a previous run.
+    const hydrate = async () => {
+      void nativeRead(NativeFlow.loadSettings()).then(settings => {
+        const current = useStore.getState();
+        if (!active || current.profile !== before.profile || current.isMonitoring !== before.isMonitoring) return;
+        updateProfile({
+          sessionLimit: settings.limitMinutes,
+          restDuration: settings.restDuration,
+          targetApps: settings.targetApps,
+          allowEmergencyUnlock: settings.allowEmergencyUnlock,
+          strongBlockingEnabled: settings.strongBlockingEnabled,
+        });
+        current.setMonitoring(current.profile.onboardingDone && settings.monitoringEnabled
+          && settings.targetApps.length > 0);
+      }).catch(() => {});
+      await NativeFlow.migrateLegacyData({ payload: exportLegacyPayload() }).catch(() => {});
+      if (!active) return;
+      void nativeRead(NativeFlow.getDashboardSummary()).then(summary => {
+        const current = useStore.getState();
+        if (active && current.points === before.points && current.streak === before.streak) {
+          useStore.setState({ points: summary.points, streak: summary.streak });
+        }
+      }).catch(() => {});
+    };
+    void hydrate();
+    return () => { active = false; };
   }, [updateProfile]);
 
   useEffect(() => {
@@ -303,7 +327,12 @@ export function AppRouter() {
     const consumePendingNavigation = async () => {
       try {
         const { path } = await NativeFlow.consumePendingNavigation();
-        if (active && (path === '/rest' || path === '/dashboard')) navigate(path, { replace: true });
+        const route = currentRoute.current;
+        // A notification should never unmount and implicitly cancel an active rest.
+        if (active && route.pathname !== '/rest' && path !== route.pathname
+            && (path === '/rest' || path === '/dashboard')) {
+          route.navigate(path, { replace: true });
+        }
       } catch {
         // Navigation is a convenience path; the native blocker remains active
         // if a bridge call cannot be made during startup.
@@ -311,12 +340,13 @@ export function AppRouter() {
     };
     const handler = () => { void consumePendingNavigation(); };
     window.addEventListener('flow-navigate', handler);
-    void consumePendingNavigation();
+    // StrictMode may immediately discard the first effect before the bridge replies.
+    queueMicrotask(() => { if (active) void consumePendingNavigation(); });
     return () => {
       active = false;
       window.removeEventListener('flow-navigate', handler);
     };
-  }, [navigate]);
+  }, []);
 
   return (
     <Suspense fallback={<LoadingPage />}>

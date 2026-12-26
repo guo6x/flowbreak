@@ -80,6 +80,7 @@ function withRouter(node: ReactNode) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  mockStore.profile.restDuration = 2;
   mockCompleteRest.mockReset();
   mockSetBlockState.mockReset();
   mockNavigate.mockReset();
@@ -91,6 +92,33 @@ afterEach(() => {
 });
 
 describe('RestMode completion flow (web)', () => {
+  it('handles Android Back as a reversible exit request, including when time runs out', () => {
+    const { unmount } = render(withRouter(<RestMode />));
+    const host = window as Window & { __flowbreakHandleBack?: () => boolean };
+    act(() => { expect(host.__flowbreakHandleBack?.()).toBe(true); });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '继续休息' })).toHaveFocus();
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(screen.getByRole('button', { name: '返回休息页' })).toBeVisible();
+    act(() => { host.__flowbreakHandleBack?.(); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '完成休息' }));
+    expect(mockCompleteRest).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(host.__flowbreakHandleBack).toBeUndefined();
+  });
+
+  it('does not grant a rest or points for an early exit after thirty seconds', () => {
+    mockStore.profile.restDuration = 60;
+    render(withRouter(<RestMode />));
+    act(() => vi.advanceTimersByTime(31_000));
+    fireEvent.click(screen.getByRole('button', { name: /提前结束/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认提前结束' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
+    expect(mockCompleteRest).not.toHaveBeenCalled();
+    expect(mockSetBlockState).not.toHaveBeenCalled();
+  });
+
   it('completes exactly once and shows the reward view', () => {
     render(withRouter(<RestMode />));
 
@@ -152,6 +180,6 @@ describe('RestMode completion flow (web)', () => {
     // The reward screen's "继续使用" button navigates to /dashboard.
     const finishButton = screen.getByRole('button', { name: '继续使用' });
     fireEvent.click(finishButton);
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
 });

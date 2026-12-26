@@ -16,8 +16,8 @@ export default function BottomNav() {
   if (!tabs.some(tab => tab.path === location.pathname)) return null;
 
   return (
-    <nav aria-label="主导航" className="app-fixed-bottom fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-xl border-t border-gray-200 z-50" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 8px)' }}>
-      <div className="flex items-center justify-around h-16 px-4 mx-auto">
+    <nav aria-label="主导航" className="app-fixed-bottom fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-50" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 8px)' }}>
+      <div className="flex items-center justify-around h-[68px] px-4 mx-auto">
         {tabs.map(tab => {
           const isActive = location.pathname === tab.path;
           const Icon = tab.icon;
@@ -32,16 +32,17 @@ export default function BottomNav() {
               {isActive && (
                 <motion.div
                   layoutId="tab-indicator"
-                  className="absolute top-0 left-1/2 -translate-x-1/2 w-12 h-[3px] rounded-full bg-primary"
+                  aria-hidden="true"
+                  className="absolute top-2 w-14 h-8 rounded-full bg-[#ddf1e5]"
                   transition={{ type: 'spring', stiffness: 400, damping: 30 }}
                 />
               )}
               <Icon aria-hidden="true"
                 size={22}
-                className={`transition-colors ${isActive ? 'text-primary' : 'text-gray-500'}`}
+                className={`relative transition-colors ${isActive ? 'text-primary' : 'text-gray-500'}`}
                 strokeWidth={isActive ? 2.5 : 1.8}
               />
-              <span className={`text-[12px] mt-1 ${isActive ? 'text-primary font-semibold' : 'text-gray-500'}`}>
+              <span className={`text-[12px] mt-2 ${isActive ? 'text-primary font-semibold' : 'text-gray-500'}`}>
                 {tab.label}
               </span>
             </button>

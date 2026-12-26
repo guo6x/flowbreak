@@ -4,7 +4,7 @@ import { BrowserRouter } from "react-router";
 import ProfilePreferences from "../ProfilePreferences";
 import { useStore } from "../../hooks/useStore";
 import { NativeFlow } from "../../backend/nativeFlow";
-import { themeGlows } from "../rest-mode/themeData";
+import Landscape from "../../components/Landscape";
 
 const mockNavigate = vi.fn();
 
@@ -94,6 +94,18 @@ describe("ProfilePreferences", () => {
     expect(useStore.getState().profile.type).toBe("worker");
   });
 
+  it("有修改时返回先确认，继续编辑保留昵称草稿", () => {
+    renderProfilePreferences();
+    const input = screen.getByPlaceholderText("FlowBreak 用户");
+    fireEvent.change(input, { target: { value: "草稿" } });
+    fireEvent.click(screen.getByLabelText("返回个人中心"));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect(input).toHaveValue("草稿");
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(useStore.getState().profile.name).toBe("测试用户");
+  });
+
   it("保存后返回Profile", () => {
     renderProfilePreferences();
     fireEvent.click(screen.getByText("保存"));
@@ -152,9 +164,16 @@ describe("ProfilePreferences", () => {
 
   it("背景选择预览使用实际休息主题而不是独立旧色板", () => {
     renderProfilePreferences();
+    const previews = new Set<string>();
     ["森林", "海洋", "山脉", "花园", "日落"].forEach((name, index) => {
-      const preview = screen.getByRole("button", { name }).querySelector<HTMLElement>("div[aria-hidden='true']");
-      expect(preview?.style.background).toBe(themeGlows[index].baseBg);
+      const preview = screen.getByRole("button", { name }).querySelector("svg.landscape");
+      const scene = render(<Landscape theme={index} />);
+      const palette = (svg: Element | null) => Array.from(svg!.querySelectorAll("stop"))
+        .map(stop => stop.getAttribute("stop-color")).join(",");
+      expect(palette(preview)).toEqual(palette(scene.container.querySelector("svg")));
+      previews.add(palette(preview));
+      scene.unmount();
     });
+    expect(previews.size).toBe(5);
   });
 });

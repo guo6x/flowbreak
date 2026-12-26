@@ -175,6 +175,7 @@ describe('RestMode native state reconciliation', () => {
   });
 
   it('keeps legacy Android vibration when the UserActivation API is unavailable', async () => {
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue(resting);
     const vibrate = vi.fn().mockReturnValue(true);
     setVibrationEnvironment({ vibrate });
 
@@ -230,7 +231,7 @@ describe('RestMode native state reconciliation', () => {
       await Promise.resolve();
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     expect(NativeFlow.cancelRest).toHaveBeenCalledTimes(1);
   });
 
@@ -256,7 +257,9 @@ describe('RestMode native state reconciliation', () => {
     // The 30-second startup deadline is not a deadline for an already
     // confirmed REST session. The same session must continue to be polled.
     vi.mocked(NativeFlow.getBlockState).mockResolvedValue(recoveredRest);
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    // The first successful sample arrives at +500 ms. React may batch the
+    // render, but that must not add the intervening time back to the clock.
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
 
     expect(vi.mocked(NativeFlow.getBlockState).mock.calls.length)
       .toBeGreaterThan(checksAtStartupTimeout);
@@ -277,7 +280,7 @@ describe('RestMode native state reconciliation', () => {
     });
 
     expect(NativeFlow.cancelRest).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
 
   it('shows the native rejection reason instead of waiting forever', async () => {
@@ -303,7 +306,7 @@ describe('RestMode native state reconciliation', () => {
       await Promise.resolve();
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
   });
 
@@ -336,7 +339,7 @@ describe('RestMode native state reconciliation', () => {
       await Promise.resolve();
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
   });
 
@@ -456,14 +459,26 @@ describe('RestMode native state reconciliation', () => {
   });
 
   it('reconciles native anti-cheat cancellation and avoids a competing unmount cancel', async () => {
-    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce(resting).mockResolvedValue(cancelled);
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce(resting)
+      .mockResolvedValue({ ...cancelled, interruptedRestSessionId: resting.restSessionId });
     await mountRest();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     expect(useStore.getState().blockState).toBe('IDLE');
+    expect(useStore.getState().restNotice).toMatch(/累计使用受限应用满 5 秒/);
     cleanup();
     expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
+  });
+
+  it('reports a matching completion after losing the completion acknowledgement', async () => {
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce(resting)
+      .mockResolvedValue({ ...grace, completedRestSessionId: resting.restSessionId });
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    expect(useStore.getState().blockState).toBe('GRACE');
+    expect(useStore.getState().restNotice).toContain('记录已保存');
+    expect(NativeFlow.completeRestAndUnlock).not.toHaveBeenCalled();
   });
 
   it.each(['IDLE', 'BLOCKED'] as const)(
@@ -479,11 +494,12 @@ describe('RestMode native state reconciliation', () => {
       fireEvent.click(screen.getByRole('button', { name: 'complete rest' }));
       expect(NativeFlow.completeRestAndUnlock).not.toHaveBeenCalled();
 
-      vi.mocked(NativeFlow.getBlockState).mockResolvedValue({ ...cancelled, state });
+      vi.mocked(NativeFlow.getBlockState).mockResolvedValue({ ...cancelled, state, interruptedRestSessionId: 777 });
       await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
 
       expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
       expect(useStore.getState().blockState).toBe(state);
+      expect(useStore.getState().restNotice).not.toContain('5 秒');
       expect(NativeFlow.beginRest).toHaveBeenCalledTimes(1);
       cleanup();
       expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
@@ -546,7 +562,7 @@ describe('RestMode native state reconciliation', () => {
         fireEvent.click(screen.getByRole('button', { name: 'confirm early exit' }));
         await Promise.resolve();
       });
-      expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+      expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
       cleanup();
       expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
     },
@@ -626,7 +642,7 @@ describe('RestMode native state reconciliation', () => {
 
     expect(NativeFlow.cancelRest).toHaveBeenCalledTimes(2);
     expect(useStore.getState().blockState).toBe('BLOCKED');
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
 
   it.each([
@@ -696,6 +712,69 @@ describe('RestMode native state reconciliation', () => {
     expect(screen.getByText('休息状态或请求已变化，未退出休息模式，请返回后重试。'))
       .toBeInTheDocument();
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('never submits an interpolated zero before native confirms it', async () => {
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue({ ...resting, restRemainingMs: 500 });
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByLabelText('remaining seconds')).toHaveTextContent('0');
+    fireEvent.click(screen.getByRole('button', { name: 'complete rest' }));
+    expect(NativeFlow.completeRestAndUnlock).not.toHaveBeenCalled();
+  });
+
+  it('coalesces resume events and discards a stale pre-resume zero', async () => {
+    let resolve!: (state: typeof resting) => void;
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce(resting)
+      .mockReturnValueOnce(new Promise(done => { resolve = done; }))
+      .mockResolvedValue(cancelled);
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(NativeFlow.getBlockState).toHaveBeenCalledTimes(2);
+    await act(async () => { resolve({ ...resting, restRemainingMs: 0 }); });
+    expect(NativeFlow.getBlockState).toHaveBeenCalledTimes(3);
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
+    cleanup();
+    expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
+  });
+
+  it('retries a stalled native read and ignores its late zero after recovery', async () => {
+    let delayed!: (value: typeof resting) => void;
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce(resting)
+      .mockReturnValueOnce(new Promise(resolve => { delayed = resolve; }))
+      .mockResolvedValue({ ...resting, restRemainingMs: 58_000 });
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByLabelText('native clock valid')).toHaveTextContent('true');
+    await act(async () => { delayed({ ...resting, restRemainingMs: 0 }); });
+    expect(Number(screen.getByLabelText('remaining seconds').textContent)).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'complete rest' }));
+    expect(NativeFlow.completeRestAndUnlock).not.toHaveBeenCalled();
+  });
+
+  it('stops settlement when cancellation is pending or a read fails', async () => {
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce({ ...resting, restRemainingMs: 0 })
+      .mockRejectedValueOnce(new Error('bridge disconnected'))
+      .mockResolvedValue({ ...resting, restCancellationPending: true, restRemainingMs: 0 });
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.getByLabelText('native clock valid')).toHaveTextContent('false');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.getByText(/正在同步取消结果/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'complete rest' }));
+    expect(NativeFlow.completeRestAndUnlock).not.toHaveBeenCalled();
+  });
+
+  it('never cancels a newer page on unmount', async () => {
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValueOnce(resting)
+      .mockResolvedValue({ ...resting, restBeginRequestToken: 'new-page' });
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.getByText(/其他页面接管/)).toBeInTheDocument();
+    cleanup();
+    expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
   });
 
   it('checks native state again when the WebView regains focus', async () => {

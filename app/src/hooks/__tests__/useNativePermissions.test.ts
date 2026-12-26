@@ -71,4 +71,45 @@ describe('useNativePermissions', () => {
     expect(result.current.checking).toBe(false);
     unmount();
   });
+
+  it('a late check cannot overwrite the newer permission event from Android', async () => {
+    let answer!: (value: PermissionState) => void;
+    vi.mocked(NativeFlow.checkPermissions).mockImplementationOnce(() =>
+      new Promise(resolve => { answer = resolve; }));
+    const { result, unmount } = renderHook(() => useNativePermissions());
+    const receive = vi.mocked(NativeFlow.addListener).mock.calls[0][1];
+    await act(async () => { receive({ ...permissionState, hasOverlay: true }); });
+    await act(async () => { answer(permissionState); });
+    expect(result.current.permissions.hasOverlay).toBe(true);
+    expect(result.current.checking).toBe(false);
+    unmount();
+  });
+
+  it('rechecks on resume even while the old call is still pending', async () => {
+    let answer!: (value: PermissionState) => void;
+    vi.mocked(NativeFlow.checkPermissions)
+      .mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }))
+      .mockResolvedValueOnce({ ...permissionState, hasUsageStats: true });
+    const { result, unmount } = renderHook(() => useNativePermissions());
+    await act(async () => { window.dispatchEvent(new Event('flow-permissions-changed')); });
+    await act(async () => { answer(permissionState); });
+    expect(result.current.permissions.hasUsageStats).toBe(true);
+    unmount();
+  });
+
+  it('offers retry after a timeout and removes a listener that arrives after unmount', async () => {
+    const remove = vi.fn().mockResolvedValue(undefined);
+    let attach!: (value: { remove: typeof remove }) => void;
+    vi.mocked(NativeFlow.addListener).mockImplementationOnce(() =>
+      new Promise(resolve => { attach = resolve; }));
+    vi.mocked(NativeFlow.checkPermissions).mockImplementationOnce(() => new Promise(() => {}));
+    const { result, unmount } = renderHook(() => useNativePermissions());
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(result.current.error).toContain('请重试');
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.error).toBe('');
+    unmount();
+    await act(async () => { attach({ remove }); });
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
 });

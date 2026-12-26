@@ -260,7 +260,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消启动并返回' }));
     await act(async () => { await flushMicrotasks(); });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     expect(mockCancelRest).toHaveBeenCalledTimes(1);
   });
 
@@ -354,7 +354,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消启动并返回' }));
     expect(screen.getByRole('group', { name: '设备尚未确认休息' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '取消启动并返回' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
 
     unmount();
     await act(async () => {
@@ -459,7 +459,8 @@ describe('RestMode completion flow (native concurrency)', () => {
       await flushMicrotasks();
     });
 
-    // After failure the operationError is set and the button reads "重试解锁".
+    // A successful status read cannot erase a settlement error.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     const retryButton = screen.getByRole('button', { name: '重试解锁' });
     expect(retryButton).toBeInTheDocument();
 

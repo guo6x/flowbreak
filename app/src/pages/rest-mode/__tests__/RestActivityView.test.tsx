@@ -30,7 +30,7 @@ describe('RestActivityView accessible controls', () => {
   it('never offers a pause control for the native timestamp-based timer', () => {
     renderActivity({ isNative: true, restTimerReady: true });
     expect(screen.queryByRole('button', { name: /休息计时/ })).not.toBeInTheDocument();
-    expect(screen.getByText('计时由设备校验')).toBeInTheDocument();
+    expect(screen.getByText('完成前累计使用受限应用满 5 秒会中断')).toBeInTheDocument();
   });
 
   it('blocks exit while completion is being settled', () => {

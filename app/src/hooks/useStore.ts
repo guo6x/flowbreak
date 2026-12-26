@@ -30,6 +30,7 @@ interface AppState {
   graceUntil: number;
   blockedPackage: string;
   serviceError: string;
+  restNotice: string;
 
   updateProfile: (patch: Partial<storage.UserProfile>) => void;
   addScreenTime: (seconds: number, app?: string) => void;
@@ -73,6 +74,7 @@ export const useStore = create<AppState>((_set, _get) => ({
   graceUntil: 0,
   blockedPackage: '',
   serviceError: '',
+  restNotice: '',
 
   updateProfile: (patch) => {
     storage.saveProfile(patch);
@@ -108,6 +110,7 @@ export const useStore = create<AppState>((_set, _get) => ({
   completeRestActivity: (type, durationSec) => {
     storage.completeRestActivity(type, durationSec);
     _set({
+      continuousSessionSeconds: 0,
       todayStats: storage.getTodayStats(),
       points: storage.getPoints(),
       streak: storage.getStreak(),
@@ -152,11 +155,8 @@ export const useStore = create<AppState>((_set, _get) => ({
 
   setScreenTime: (seconds) => {
     storage.setTodayScreenTime(seconds);
-    _set({
-      todayStats: storage.getTodayStats(),
-      achievements: storage.getAchievements(),
-      points: storage.getPoints(),
-    });
+    // Android owns rewards. Refreshing screen time must not restore stale Web points.
+    _set({ todayStats: storage.getTodayStats() });
   },
   setBlockState: (blockState, graceUntil, blockedPackage) => _set({
     blockState,

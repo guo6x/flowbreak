@@ -110,6 +110,7 @@ function renderDashboard(overrides: Record<string, any> = {}) {
     continuousSessionSeconds: 0,
     graceUntil: 0,
     serviceError: "",
+    restNotice: '',
     todayStats: {
       ...useStore.getState().todayStats,
       totalScreenTime: 0,
@@ -147,8 +148,16 @@ describe("Dashboard", () => {
     expect(screen.getByText("暂停保护")).toBeInTheDocument();
   });
 
+  it("原生首页整张使用趋势卡都能打开统计", () => {
+    mockIsNative = true;
+    renderDashboard();
+    fireEvent.click(screen.getByRole("button", { name: /使用趋势/ }));
+    expect(mockNavigate).toHaveBeenCalledWith("/stats");
+  });
+
   it("IDLE状态显示正常", () => {
     renderDashboard({ blockState: "IDLE", continuousSessionSeconds: 300 });
+    expect(screen.getByText("05:00")).toBeInTheDocument();
     expect(screen.getByText("正常使用")).toBeInTheDocument();
   });
 
@@ -217,9 +226,7 @@ describe("Dashboard", () => {
     const badges = screen.getAllByText("未配置"); expect(badges.length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("已开启")).toBeNull();
     expect(screen.getByText("选择受限应用")).toBeInTheDocument();
-    expect(screen.getByText("请先选择受限应用")).toBeInTheDocument();
-    const btn = screen.getByText("请先选择受限应用") as HTMLButtonElement;
-    expect(btn.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /开启保护|暂停保护/ })).toBeNull();
   });
 
   it("无应用时点击主按钮不触发切换", () => {
@@ -228,7 +235,8 @@ describe("Dashboard", () => {
       profile: { targetApps: [] },
     });
     const initialMonitoring = useStore.getState().isMonitoring;
-    fireEvent.click(screen.getByText("请先选择受限应用"));
+    fireEvent.click(screen.getByRole('button', { name: '选择受限应用' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/target-apps');
     expect(useStore.getState().isMonitoring).toBe(initialMonitoring);
   });
 
@@ -250,13 +258,8 @@ describe("Dashboard", () => {
     // Grace window stat must show "--"
     const cards = screen.getAllByText("--");
     expect(cards.length).toBeGreaterThanOrEqual(1);
-    // Main button text
-    expect(screen.getByText("请先选择受限应用")).toBeInTheDocument();
-    // aria-label
-    expect(screen.getByLabelText("请先选择受限应用")).toBeInTheDocument();
-    // disabled
-    const btn = screen.getByLabelText("请先选择受限应用") as HTMLButtonElement;
-    expect(btn.disabled).toBe(true);
+    expect(screen.getAllByRole("button", { name: "选择受限应用" })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '暂停保护' })).toBeNull();
     // No 下一阶段
     expect(screen.queryByText("下一阶段")).toBeNull();
   });
@@ -725,6 +728,25 @@ describe("Dashboard", () => {
     expect(screen.queryByText("已开启")).toBeNull();
   });
 
+  it("waits for native acknowledgement and sends one command for a normal pause", async () => {
+    mockIsNative = true;
+    let resolveStop!: () => void;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValueOnce(protectionStatus())
+      .mockResolvedValue(protectionStatus({ status: "PAUSED", monitoringEnabled: false,
+        coreProtectionOperational: false }));
+    vi.mocked(NativeFlow.stopService).mockReturnValueOnce(new Promise(resolve => { resolveStop = resolve; }));
+    renderDashboard({ isMonitoring: true, blockState: "IDLE" });
+    const pause = await screen.findByRole("button", { name: "暂停保护" });
+    fireEvent.click(pause);
+    fireEvent.click(pause);
+    expect(NativeFlow.stopService).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().isMonitoring).toBe(true);
+    await act(async () => { resolveStop(); });
+    expect(useStore.getState().isMonitoring).toBe(false);
+    expect(screen.getByRole("button", { name: "开启保护" })).toBeEnabled();
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
+  });
+
   it("native status diverged from local intent invokes the native stop directly", async () => {
     mockIsNative = true;
     vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
@@ -819,7 +841,20 @@ describe("Dashboard", () => {
   it("paused protection never presents a stale normal-use state as operational", () => {
     renderDashboard({ isMonitoring: false, blockState: "IDLE" });
     expect(screen.queryByText("正常使用")).not.toBeInTheDocument();
-    expect(screen.getByText("当前未开启保护")).toBeInTheDocument();
+    expect(screen.getByText("已选受限应用")).toBeInTheDocument();
+  });
+
+  it('keeps an earned access window visible when monitoring is paused', () => {
+    renderDashboard({ isMonitoring: false, blockState: 'GRACE', graceUntil: Date.now() + 30_000 });
+    expect(screen.getByText('00:30')).toBeInTheDocument();
+    expect(screen.queryByText('已开启')).toBeNull();
+  });
+
+  it('reports an interrupted rest once and lets the user dismiss it', () => {
+    renderDashboard({ restNotice: '本次休息已中断' });
+    expect(screen.getByText('本次休息已中断')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭休息提示' }));
+    expect(screen.queryByText('本次休息已中断')).toBeNull();
   });
 
   it("exposes an accessible goal progress bar and clamps progress at 100%", () => {
