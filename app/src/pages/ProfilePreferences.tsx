@@ -47,6 +47,10 @@ export default function ProfilePreferences() {
   const leave = useUnsavedChanges(dirty, saving);
 
   const handleSave = () => {
+    if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(name)) {
+      setError("昵称里有不可见的控制符，请删除或重新输入。");
+      return;
+    }
     leave.dismiss();
     setSaving(true);
     setError("");

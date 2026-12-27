@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Archive, ArrowLeft, CheckCircle2, FolderOpen, LockKeyhole } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { NativeFlow, type BackupPreview } from '../backend/nativeFlow';
+import { NativeFlow, type BackupPreview, type RestoreResult } from '../backend/nativeFlow';
 import { acceptRestore } from '../backend/restoreProfile';
 import { useStore } from '../hooks/useStore';
 
@@ -14,6 +14,7 @@ export default function Backup() {
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
   const [restored, setRestored] = useState(false);
+  const [pending, setPending] = useState<RestoreResult | null>(null);
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
@@ -53,10 +54,10 @@ export default function Backup() {
     else navigate(profile.onboardingDone ? '/privacy' : '/onboarding', { replace: true });
   }
 
-  async function run(action: 'save' | 'choose' | 'apply') {
+  async function run(action: 'save' | 'choose' | 'apply' | 'retry') {
     if (busy.current || !native) return;
     busy.current = true;
-    setWorking({ save: '正在保存备份…', choose: '正在选择和检查文件…', apply: '正在合并记录，请勿退出…' }[action]);
+    setWorking({ save: '正在保存备份…', choose: '正在选择和检查文件…', apply: '正在合并记录，请勿退出…', retry: '正在同步设置…' }[action]);
     setSuccess('');
     setError('');
     try {
@@ -73,14 +74,20 @@ export default function Backup() {
         }
         token.current = result.token;
         setPreview(result);
-      } else if (preview) {
-        token.current = '';
-        const result = await NativeFlow.restoreBackup({ token: preview.token });
+      } else {
+        let result = pending;
+        if (action === 'apply' && preview) {
+          token.current = '';
+          result = await NativeFlow.restoreBackup({ token: preview.token });
+        }
+        if (!result) return;
         try {
           await acceptRestore(result);
         } catch {
-          throw new Error('记录已合并，个人设置尚待同步。请检查空间，重新打开应用核对。');
+          setPending(result);
+          throw new Error('记录已合并，个人设置尚待同步。请检查剩余空间，重试同步或重新打开应用。');
         }
+        setPending(null);
         setRestored(true);
         setSuccess('恢复完成，保护已暂停。请到首页核对应用和权限，再手动开启。');
       }
@@ -106,9 +113,11 @@ export default function Backup() {
           className={'card p-5 mb-5 text-[15px] leading-6 ' + (error ? 'text-error' : 'text-primary')}>
           {success && <CheckCircle2 className="mb-3" aria-hidden="true" />}
           {error || success}
+          {pending && <button className="btn-primary w-full mt-4" disabled={!!working}
+            onClick={() => void run('retry')}>重试同步设置</button>}
           {restored && <button className="btn-primary w-full mt-4" onClick={back}>前往首页</button>}
         </div>}
-        {!restored && !preview && <>
+        {!restored && !pending && !preview && <>
           <section className="card p-5 mb-4">
             <FolderOpen className="text-primary mb-4" size={27} aria-hidden="true" />
             <h2 className="text-[19px] font-bold">从文件恢复</h2>

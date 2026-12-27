@@ -72,6 +72,15 @@ describe("ProfilePreferences", () => {
     expect(useStore.getState().profile.name).toBe("新昵称");
   });
 
+  it('昵称含不可见方向控制符时提示修改，避免生成不能恢复的备份', () => {
+    renderProfilePreferences();
+    fireEvent.change(screen.getByRole('textbox', { name: '昵称' }), { target: { value: '昵称\u202e' } });
+    fireEvent.click(screen.getByText('保存'));
+    expect(screen.getByRole('alert')).toHaveTextContent('昵称');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(useStore.getState().profile.name).toBe('测试用户');
+  });
+
   it("修改每日目标Store更新", () => {
     renderProfilePreferences();
     fireEvent.click(screen.getByText("2小时"));

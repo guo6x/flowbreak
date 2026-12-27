@@ -623,7 +623,7 @@ export default function Dashboard() {
       <header className="flex items-center justify-between gap-2 mb-5">
         <div>
           <p className="text-[14px] text-gray-500 mb-1">{new Date(now).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })}</p>
-          <h1 className="page-heading">把时间，留给自己</h1>
+          <h1 className="page-heading"><span className="inline-block">把时间，</span><span className="inline-block">留给自己</span></h1>
         </div>
         <BrandMark />
       </header>
@@ -764,7 +764,7 @@ export default function Dashboard() {
           </span>
           <span className="flex-1 min-w-0">
             <span className="block text-[16px] font-semibold">使用趋势</span>
-            <span className="block text-[13px] text-gray-500 mt-1">查看各应用用时和近 7 天的变化</span>
+            <span className="block text-[13px] text-gray-500 mt-1">各应用用时与近 7 天变化</span>
           </span>
           <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-gray-500" />
         </button>

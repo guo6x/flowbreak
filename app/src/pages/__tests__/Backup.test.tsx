@@ -103,6 +103,32 @@ describe('备份与恢复', () => {
     fireEvent.click(await screen.findByText('确认合并并恢复'));
     expect(await screen.findByRole('alert')).toHaveTextContent('记录已合并');
     expect(screen.queryByText(/恢复完成/)).toBeNull();
+    expect(screen.queryByText('选择备份文件')).toBeNull();
+    click('重试同步设置');
+    expect(await screen.findByText(/恢复完成/)).toHaveFocus();
+    expect(mock.restore).toHaveBeenCalledTimes(1);
+    expect(mock.ack).toHaveBeenCalledTimes(2);
+  });
+
+  it('本地偏好首次写入失败时保留待同步回执，重试不重新合并数据库', async () => {
+    render(<Backup />);
+    click('选择备份文件');
+    const confirm = await screen.findByText('确认合并并恢复');
+    const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('storage full');
+    });
+    try {
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent('记录已合并');
+      expect(mock.ack).not.toHaveBeenCalled();
+      click('重试同步设置');
+      expect(await screen.findByText(/恢复完成/)).toHaveFocus();
+      expect(storage.getProfile()).toEqual(incoming);
+      expect(mock.restore).toHaveBeenCalledTimes(1);
+      expect(mock.ack).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
   });
 
   it('保护仍运行时不提供覆盖入口，浏览器不伪造原生功能', () => {
