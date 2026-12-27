@@ -51,7 +51,7 @@ export default function Onboarding() {
     <div className="full-screen flex flex-col px-5 pt-5 pb-6 sm:px-8">
       <div className="flex items-center justify-between gap-2 min-[360px]:gap-4">
         <Brand compact />
-        <button onClick={skip} className="min-h-[44px] px-4 rounded-full text-[14px] font-medium text-gray-600 hover:bg-white">跳过</button>
+        <button onClick={skip} className="min-h-[44px] shrink-0 whitespace-nowrap px-2 min-[360px]:px-4 rounded-full text-[14px] font-medium text-gray-600 hover:bg-white">跳过</button>
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-center pt-6 pb-3">

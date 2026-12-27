@@ -86,7 +86,7 @@ export async function checkAccessibleScreens(browser, url, output, observe, reco
       if (route === 'backup') {
         await page.getByRole('button', { name: '选择备份文件' }).click();
         await page.getByText('确认恢复内容').waitFor();
-        assert.equal(await page.evaluate(() => document.activeElement.textContent), '取消，保留现状');
+        assert.equal(await page.evaluate(() => document.activeElement.textContent), '确认恢复内容');
         await page.evaluate(() => window.scrollTo(0, 0));
       }
       await enlarge(page);
@@ -95,11 +95,16 @@ export async function checkAccessibleScreens(browser, url, output, observe, reco
       if (route === 'rest') {
         const exit = page.getByRole('button', { name: /提前结束/ });
         await exit.scrollIntoViewIfNeeded();
-        assert.ok(await exit.isVisible());
+        await exit.click({ trial: true });
+        await page.screenshot({ path: path.join(output, label + '-actions.png') });
         await exit.click();
         await page.getByRole('button', { name: '继续休息' }).click();
       }
       if (route === 'backup') {
+        const confirm = page.getByRole('button', { name: '确认合并并恢复' });
+        await confirm.scrollIntoViewIfNeeded();
+        await confirm.click({ trial: true });
+        await page.screenshot({ path: path.join(output, label + '-actions.png') });
         await page.getByRole('button', { name: '取消，保留现状' }).click();
         await page.getByRole('button', { name: '选择备份文件' }).waitFor();
       }

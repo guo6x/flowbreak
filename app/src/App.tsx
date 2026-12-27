@@ -264,10 +264,11 @@ export function AppRouter() {
   const done = useStore(s => s.profile.onboardingDone);
   const updateProfile = useStore(s => s.updateProfile);
   const navigate = useNavigate();
-  const { pathname, key } = useLocation();
-  const currentRoute = useRef({ pathname, key, navigate });
+  const { pathname, key, state } = useLocation();
+  const currentRoute = useRef({ pathname, key, navigate, state });
   const settledRest = useRef<string | null>(null);
-  useLayoutEffect(() => { currentRoute.current = { pathname, key, navigate }; }, [pathname, key, navigate]);
+  const restSession = useRef<{ key: string; id: number } | null>(null);
+  useLayoutEffect(() => { currentRoute.current = { pathname, key, navigate, state }; }, [pathname, key, navigate, state]);
   useLayoutEffect(() => { settledRest.current = null; }, [key]);
 
   useLayoutEffect(() => {
@@ -358,9 +359,23 @@ export function AppRouter() {
       try {
         const from = currentRoute.current;
         const canLeave = from.pathname !== '/rest' || settledRest.current === from.key;
-        const { path } = await NativeFlow.consumePendingNavigation();
+        const session = restSession.current;
+        const { path, interruptedSession } = await NativeFlow.consumePendingNavigation();
         const route = currentRoute.current;
-        if (!active || !canLeave || (path !== '/rest' && path !== '/dashboard')) return;
+        if (!active || (path !== '/rest' && path !== '/dashboard')) return;
+        if (!canLeave) {
+          // On resume the blocker tap can race the old page's redirect. Only
+          // replace a page whose own session has already been interrupted.
+          if (path !== '/rest' || !interruptedSession || session?.key !== from.key
+              || session.id !== interruptedSession || settledRest.current === from.key) return;
+          const redirected = route.pathname === '/dashboard'
+            && route.state?.interruptedFrom === from.key;
+          if (route.key !== from.key && !redirected) return;
+          if (restSession.current !== session) return;
+          restSession.current = null;
+          route.navigate('/rest', { replace: true });
+          return;
+        }
         if (route.pathname === '/rest' || from.pathname === '/rest') {
           // Never interrupt a live rest. A validated tap may replace a completed
           // screen, but it must belong to this visit and can only be used once.
@@ -406,7 +421,9 @@ export function AppRouter() {
           <Route path="/help" element={<Help />} />
         </Route>
 
-        <Route path="/rest" element={<RestMode key={key} onSettled={() => { settledRest.current = key; }} />} />
+        <Route path="/rest" element={<RestMode key={key}
+          onSession={id => { restSession.current = { key, id }; }}
+          onSettled={() => { settledRest.current = key; }} />} />
         <Route path="*" element={(
           <>
             <LoadingPage />

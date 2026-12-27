@@ -131,7 +131,6 @@
 .brand-wordmark {
   color: var(--color-primary-dark);
   white-space: nowrap;
-  -webkit-text-size-adjust: none;
   font-size: 22px;
   font-weight: 750;
   letter-spacing: -0.055em;

@@ -46,6 +46,16 @@ describe('ValidationAndDiagnostics', () => {
     expect(screen.getByRole('button', { name: '重新检查' })).toBeEnabled();
   });
 
+  it('仍有心跳时，不能把计时停滞说成心跳缺失', async () => {
+    mocks.diagnostics.mockResolvedValueOnce({
+      ...diagnostics, serviceAlive: false, heartbeatFresh: true, timingObservation: 'TIMER_STALLED',
+    });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('连续使用时计时没有推进')).toBeInTheDocument();
+    expect(screen.getByText('有心跳，运行异常')).toBeInTheDocument();
+    expect(screen.queryByText('未检测到心跳')).toBeNull();
+  });
+
   it('权限恢复后可以复查，状态更新不自动开启保护', async () => {
     mocks.diagnostics.mockResolvedValueOnce({ ...diagnostics, permissions: { hasUsageStats: false, hasOverlay: true } });
     render(<ValidationAndDiagnostics />);

@@ -697,6 +697,19 @@ describe("Dashboard", () => {
     expect(screen.getByText(message)).toBeInTheDocument();
   });
 
+  it("新设备已恢复应用但尚未授权，不把权限说成失效", async () => {
+    mockIsNative = true;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "UNCONFIGURED", monitoringConfigured: false, monitoringEnabled: false,
+      coreProtectionOperational: false, targetCount: 1,
+      permissions: { ...protectionStatus().permissions, hasUsageStats: false, hasOverlay: false },
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText("开启保护前，请先授权使用情况访问和悬浮窗。")).toBeInTheDocument();
+    expect(screen.queryByText(/已失效/)).toBeNull();
+    expect(screen.getByRole("button", { name: "去授权" })).toBeEnabled();
+  });
+
   it("native missing usage or overlay is degraded rather than green", async () => {
     mockIsNative = true;
     vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({

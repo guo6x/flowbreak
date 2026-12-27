@@ -266,6 +266,7 @@ export interface NativeFlowPlugin {
     databaseVersion: number;
     databaseSchemaCurrent: boolean;
     serviceAlive: boolean;
+    heartbeatFresh?: boolean;
     serviceHeartbeatAt: number;
     persistedServiceHeartbeatAt?: number;
     lastUsageEventAt: number;
@@ -312,7 +313,7 @@ export interface NativeFlowPlugin {
     channel: string;
     packageName: string;
   }>;
-  consumePendingNavigation(): Promise<{ path: string }>;
+  consumePendingNavigation(): Promise<{ path: string; interruptedSession?: number }>;
   getCrashLogs(): Promise<{ logs: Array<{ filename: string; timestamp: number; content: string }> }>;
   clearCrashLogs(): Promise<void>;
   addListener(

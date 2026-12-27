@@ -183,6 +183,8 @@ public final class NativeFlowDataManager {
             settings.put("limitMinutes", prefs.getInt("limitMinutes", 25));
             settings.put("restDuration", prefs.getInt("restDuration", 180));
         } else for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            if (BackupRestore.PREPARED.equals(entry.getKey()) || BackupRestore.PROFILE.equals(entry.getKey())
+                    || "pendingInterruptedRest".equals(entry.getKey()) || "pendingNavigation".equals(entry.getKey())) continue;
             Object value = entry.getValue();
             if (value instanceof Set) {
                 JSArray values = new JSArray();
@@ -378,15 +380,34 @@ public final class NativeFlowDataManager {
 
     static final Object NAVIGATION_LOCK = new Object();
 
+    // A tap while the old rest page is hidden can arrive before that page
+    // observes its cancellation. Bind the tap to the interruption at entry,
+    // never to a later session that happened to end while the bridge was busy.
+    static void saveNavigation(SharedPreferences prefs, String path) {
+        synchronized (NAVIGATION_LOCK) {
+            SharedPreferences.Editor editor = prefs.edit()
+                    .putString("pendingNavigation", path).remove("pendingInterruptedRest");
+            if ("/rest".equals(path) && "BLOCKED".equals(prefs.getString("blockState", ""))) {
+                long id = prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0);
+                if (id > 0) editor.putLong("pendingInterruptedRest", id);
+            }
+            editor.apply();
+        }
+    }
+
     /**
      * 读取并清除 pendingNavigation。
      * 返回 path 字段（空字符串表示无待处理导航）。
      */
     public JSObject consumePendingNavigation(SharedPreferences prefs) {
         String path;
+        long interrupted;
         synchronized (NAVIGATION_LOCK) {
             path = prefs.getString("pendingNavigation", "");
-            if (path != null && !path.isEmpty()) prefs.edit().remove("pendingNavigation").apply();
+            interrupted = prefs.getLong("pendingInterruptedRest", 0);
+            if (path != null && !path.isEmpty()) {
+                prefs.edit().remove("pendingNavigation").remove("pendingInterruptedRest").apply();
+            }
         }
         // Old alerts may outlive a block. Opening one must never create a new manual REST.
         if ("/rest".equals(path)) {
@@ -397,6 +418,11 @@ public final class NativeFlowDataManager {
         }
         JSObject result = new JSObject();
         result.put("path", path);
+        if ("/rest".equals(path) && interrupted > 0
+                && "BLOCKED".equals(prefs.getString("blockState", ""))
+                && interrupted == prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0)) {
+            result.put("interruptedSession", interrupted);
+        }
         return result;
     }
 

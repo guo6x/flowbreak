@@ -100,7 +100,10 @@ function cancelNativeRestOnce(
   return cancellation;
 }
 
-export default function RestMode({ onSettled }: { onSettled?: () => void } = {}) {
+export default function RestMode({ onSettled, onSession }: {
+  onSettled?: () => void;
+  onSession?: (id: number) => void;
+} = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const profile = useStore(s => s.profile);
@@ -340,7 +343,10 @@ export default function RestMode({ onSettled }: { onSettled?: () => void } = {})
           }
           if (state.state === 'RESTING' && !hasRestClock(state)) {
             observedInvalidRestClock = true;
-            if (state.restSessionId) restSessionIdRef.current = state.restSessionId;
+            if (state.restSessionId) {
+              restSessionIdRef.current = state.restSessionId;
+              onSession?.(state.restSessionId);
+            }
             setNativeStartPending(false);
             setRestClockValid(false);
             setNativeRemainingMs(null);
@@ -355,7 +361,7 @@ export default function RestMode({ onSettled }: { onSettled?: () => void } = {})
             cancelledRestRef.current = true;
             setBlockState(state.state, state.graceUntil, state.blockedPackage);
             useStore.setState({ restNotice: restEndNotice(state, restSessionIdRef.current) });
-            navigate('/dashboard', { replace: true });
+            navigate('/dashboard', { replace: true, state: { interruptedFrom: location.key } });
             return;
           }
           if (state.state === 'RESTING'
@@ -365,6 +371,7 @@ export default function RestMode({ onSettled }: { onSettled?: () => void } = {})
               && state.restSessionId > 0) {
             finishStartup();
             restSessionIdRef.current = state.restSessionId;
+            onSession?.(state.restSessionId);
             setNativeStartPending(false);
             acceptSample(state);
             setOperationError('');
@@ -452,7 +459,7 @@ export default function RestMode({ onSettled }: { onSettled?: () => void } = {})
           latestZero.current = false;
           setBlockState(state.state, state.graceUntil, state.blockedPackage);
           useStore.setState({ restNotice: restEndNotice(state, restSessionIdRef.current) });
-          navigate('/dashboard', { replace: true });
+          navigate('/dashboard', { replace: true, state: { interruptedFrom: location.key } });
         } else if (state.restSessionId !== restSessionIdRef.current
             || (state.restBeginRequestToken && state.restBeginRequestToken !== beginRequestTokenRef.current)) {
           // This page no longer owns the session. In particular its unmount

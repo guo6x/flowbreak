@@ -19,10 +19,11 @@ vi.mock('../../backend/nativeFlow', () => ({
 }));
 vi.mock('../Dashboard', () => ({ default: () => <h1>Dashboard</h1> }));
 vi.mock('../RestMode', async () => {
-  const { useState } = await import('react');
+  const { useState, useLayoutEffect } = await import('react');
   return {
-    default: ({ onSettled }: { onSettled?: () => void }) => {
+    default: ({ onSettled, onSession }: { onSettled?: () => void; onSession?: (id: number) => void }) => {
       const [complete, setComplete] = useState(false);
+      useLayoutEffect(() => { onSession?.(31); }, [onSession]);
       if (complete) return <h1>Completed</h1>;
       return <button onClick={() => { setComplete(true); onSettled?.(); }}>Active rest</button>;
     },
@@ -73,4 +74,17 @@ it('never replays an in-flight notification from the old rest after settlement',
   fireEvent.click(screen.getByRole('button'));
   await act(async () => { resolve({ path: '/rest' }); });
   expect(screen.getByText('Completed')).toBeInTheDocument();
+});
+
+it('only remounts a stale rest when a new tap carries its interruption receipt', async () => {
+  await openRest();
+  const original = screen.getByRole('button');
+  const retry = async (id: number) => {
+    consume.mockResolvedValueOnce({ path: '/rest', interruptedSession: id });
+    await act(async () => { window.dispatchEvent(new Event('flow-navigate')); });
+  };
+  await retry(30);
+  expect(screen.getByRole('button')).toBe(original);
+  await retry(31);
+  await waitFor(() => expect(screen.getByRole('button')).not.toBe(original));
 });

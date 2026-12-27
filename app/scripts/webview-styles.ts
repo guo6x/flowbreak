@@ -27,13 +27,16 @@ export function compatibleCss(css: string) {
   });
   root.walkDecls(decl => {
     const { prop, value } = decl;
-    if (value.includes('dvh')) decl.cloneBefore({ value: value.replace(/dvh/g, 'vh') });
+    // With env() Chrome defers validation of the entire expression. An
+    // unsupported dvh then invalidates even a preceding vh fallback.
+    if (value.includes('dvh')) decl.value = value.replace(/dvh/g, 'vh');
     if (prop === '--tw-gradient-position') decl.value = value.replace(' in oklab', '');
     if (prop === 'inset' || prop === 'inset-inline') {
       for (const side of prop === 'inset' ? ['top', 'bottom', 'left', 'right'] : ['left', 'right']) {
         decl.cloneBefore({ prop: side });
       }
     }
+    if (prop === 'rotate') decl.replaceWith({ prop: 'transform', value: 'rotate(' + value + ')' });
     if (prop === 'translate') {
       decl.replaceWith({ prop: 'transform', value: 'translate(var(--tw-translate-x,0),var(--tw-translate-y,0))' });
     }
@@ -47,12 +50,14 @@ export function compatibleCss(css: string) {
   // WebView 83 accepts gap in Grid only. Never add spacing to Grid or to
   // devices with native flex gap. Detection is done on the actual layout.
   const gaps: string[] = [];
-  root.walkRules(/^\.gap-[0-9]/, rule => {
-    const gap = rule.nodes.find(d => d.type === 'decl' && d.prop === 'gap');
+  root.walkRules(/^\.gap-(?:[xy]-)?[0-9]/, rule => {
+    const gap = rule.nodes.find(d => d.type === 'decl' && ['gap', 'column-gap', 'row-gap'].includes(d.prop));
     if (gap?.type !== 'decl') return;
     const sel = '.no-flex-gap ' + rule.selector;
-    gaps.push(sel + '.flex:not(.flex-col)>*+*,' + sel + '.inline-flex>*+*{margin-left:' + gap.value + '}',
-      sel + '.flex-col>*+*{margin-top:' + gap.value + '}');
+    if (gap.prop !== 'row-gap') {
+      gaps.push(sel + '.flex:not(.flex-col)>*+*,' + sel + '.inline-flex>*+*{margin-left:' + gap.value + '}');
+    }
+    if (gap.prop !== 'column-gap') gaps.push(sel + '.flex-col>*+*{margin-top:' + gap.value + '}');
   });
   return transform({
     code: Buffer.from(root.toString() + gaps.join('')),

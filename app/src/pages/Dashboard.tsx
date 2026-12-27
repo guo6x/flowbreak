@@ -167,6 +167,7 @@ function ProtectionStatusCard({
   const nativeUnsupported = nativeStatus?.status === 'UNSUPPORTED';
   const displayedUnsupported = unsupportedDevice || nativeUnsupported;
   const nativeStatusKey = nativeStatusDisplayKey(nativeStatus);
+  const settingUp = nativeStatusKey === 'UNCONFIGURED' && missingPermissions;
 
   const vm = getProtectionViewModel({
     isMonitoring: protectionActive,
@@ -218,11 +219,13 @@ function ProtectionStatusCard({
         </div>
       )}
       {!displayedUnsupported && (missingPermissions || runtimeStatusNeedsAttention) && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-3" role="alert">
-          <p className="text-[14px] leading-relaxed text-red-700">{missingPermissionLabel}</p>
+        <div className={`border rounded-xl p-4 mb-3 ${settingUp
+          ? 'bg-primary/5 border-primary/20 text-primary-dark' : 'bg-red-50 border-red-200 text-red-700'}`}
+          role={settingUp ? 'status' : 'alert'}>
+          <p className="text-[14px] leading-relaxed">{missingPermissionLabel}</p>
           {missingPermissions && (
             <div className="flex gap-2 mt-2">
-              <button onClick={() => navigate('/permissions')} className="text-[14px] min-h-11 text-red-700 font-semibold underline underline-offset-4">
+              <button onClick={() => navigate('/permissions')} className="text-[14px] min-h-11 font-semibold underline underline-offset-4">
                 去授权
               </button>
             </div>
@@ -384,7 +387,12 @@ export default function Dashboard() {
     && nativeProtectionStatus.status !== 'PAUSED'
     && nativeProtectionStatus.status !== 'UNCONFIGURED'
     && nativeProtectionStatus.status !== 'UNSUPPORTED';
-  const statusIssueLabel = nativeProtectionStatus
+  const setupPermissionLabel = !nativeProtectionStatus?.permissions.hasUsageStats
+    ? !nativeProtectionStatus?.permissions.hasOverlay
+      ? '开启保护前，请先授权使用情况访问和悬浮窗。' : '开启保护前，请先授权使用情况访问。'
+    : '开启保护前，请先授权悬浮窗。';
+  const statusIssueLabel = nativeProtectionStatus?.status === 'UNCONFIGURED' && missingPermission
+    ? setupPermissionLabel : nativeProtectionStatus
     ? nativeStatusReason(missingPermission
       ? !nativeProtectionStatus.permissions.hasUsageStats || nativeProtectionStatus.reason === 'USAGE_ACCESS_MISSING'
         ? 'USAGE_ACCESS_MISSING' : 'OVERLAY_MISSING'

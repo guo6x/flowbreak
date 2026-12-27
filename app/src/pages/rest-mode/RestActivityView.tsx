@@ -68,7 +68,8 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
       style={{ background: selectedTheme.baseBg }} data-testid="rest-activity-view">
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <div className="absolute w-full top-[29%] aspect-[1.55] max-h-[58%] opacity-85"
-          style={{ maskImage: 'linear-gradient(transparent, black 28%, black 72%, transparent)' }}>
+          style={{ WebkitMaskImage: 'linear-gradient(transparent, black 28%, black 72%, transparent)',
+            maskImage: 'linear-gradient(transparent, black 28%, black 72%, transparent)' }}>
           <Landscape theme={selectedBackground} />
         </div>
         <div className="absolute inset-0 bg-gradient-to-b from-transparent via-black/10 to-black/75" />
@@ -95,13 +96,13 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
             </div>
           ) : (
             <>
-              <div className="relative grid place-items-center aspect-square w-[clamp(144px,26dvh,222px)]">
+              <div className="relative grid place-items-center h-[clamp(144px,26dvh,222px)] w-[clamp(144px,26dvh,222px)]">
                 {!reduceMotion && !isPaused && timeLeft > 0 && (
                   <motion.div aria-hidden="true" className="absolute inset-0 rounded-full"
                     animate={{ scale: [1, 1.12, 1], opacity: [0.08, 0.18, 0.08] }}
                     transition={{ duration: 7, repeat: Infinity, ease: 'easeInOut' }} style={{ background: breathColor }} />
                 )}
-                <svg aria-hidden="true" className="absolute inset-0 -rotate-90" viewBox="0 0 100 100" fill="none" strokeWidth="2.25">
+                <svg aria-hidden="true" className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 100 100" fill="none" strokeWidth="2.25">
                   <circle cx="50" cy="50" r="48" stroke="white" strokeOpacity=".18" />
                   <circle cx="50" cy="50" r="48" pathLength="100" stroke="#e7ffe5" strokeLinecap="round"
                     strokeDasharray="100" strokeDashoffset={100 - progress * 100} />

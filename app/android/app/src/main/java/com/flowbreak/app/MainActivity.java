@@ -102,10 +102,8 @@ public class MainActivity extends BridgeActivity {
         String path = takeNavigation(intent);
         if (path == null) return;
         // Persist before touching the WebView. A cold start may still be loading React.
-        synchronized (NativeFlowDataManager.NAVIGATION_LOCK) {
-            getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE)
-                    .edit().putString("pendingNavigation", path).apply();
-        }
+        NativeFlowDataManager.saveNavigation(
+                getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE), path);
         dispatchPendingNavigation();
     }
 

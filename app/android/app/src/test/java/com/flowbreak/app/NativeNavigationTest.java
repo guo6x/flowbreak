@@ -51,4 +51,21 @@ public class NativeNavigationTest {
         prefs.edit().putString("pendingNavigation", "/other").apply();
         assertEquals("", manager.consumePendingNavigation(prefs).optString("path"));
     }
+
+    @Test public void onlyANewBlockTapAfterThatSameInterruptionMayRestart() {
+        String ended = FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID;
+        prefs.edit().putString("blockState", "RESTING").apply();
+        NativeFlowDataManager.saveNavigation(prefs, "/rest");
+        prefs.edit().putString("blockState", "BLOCKED").putLong(ended, 31L).apply();
+        assertFalse(manager.consumePendingNavigation(prefs).has("interruptedSession"));
+        NativeFlowDataManager.saveNavigation(prefs, "/rest");
+        assertEquals(31L, manager.consumePendingNavigation(prefs).optLong("interruptedSession"));
+        assertFalse(manager.consumePendingNavigation(prefs).has("interruptedSession"));
+        NativeFlowDataManager.saveNavigation(prefs, "/rest");
+        prefs.edit().putLong(ended, 32L).apply();
+        assertFalse(manager.consumePendingNavigation(prefs).has("interruptedSession"));
+        NativeFlowDataManager.saveNavigation(prefs, "/rest");
+        prefs.edit().putString("blockState", "RESTING").apply();
+        assertFalse(manager.consumePendingNavigation(prefs).has("interruptedSession"));
+    }
 }

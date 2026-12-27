@@ -50,13 +50,14 @@ describe('备份与恢复', () => {
     } });
   });
 
-  it('预览和取消不触碰本机数据，默认聚焦安全选项', async () => {
+  it('预览和取消不触碰本机数据，从标题开始阅读，避免直接跳到确认操作', async () => {
     mock.choose.mockResolvedValueOnce({ ...staged, checked: false });
     render(<Backup />);
     click('选择备份文件');
     expect(await screen.findByText(/没有完整性校验/)).toBeInTheDocument();
     expect(screen.getByText(/将跳过 2 个/)).toBeInTheDocument();
-    expect(screen.getByText(/取消，保留/)).toHaveFocus();
+    expect(screen.getByRole('heading', { name: '确认恢复内容' })).toHaveFocus();
+    expect(screen.getByText(/取消，保留/)).toBeEnabled();
     click('返回');
     expect(mock.discard).toHaveBeenCalledWith({ token: staged.token });
     expect(mock.restore).not.toHaveBeenCalled();

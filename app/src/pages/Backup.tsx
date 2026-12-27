@@ -14,7 +14,7 @@ export default function Backup() {
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
   const [restored, setRestored] = useState(false);
-  const cancel = useRef<HTMLButtonElement>(null);
+  const previewTitle = useRef<HTMLHeadingElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const token = useRef('');
@@ -34,7 +34,7 @@ export default function Backup() {
   useEffect(() => {
     if (working) return;
     if (error || success) feedback.current?.focus();
-    else if (preview) cancel.current?.focus();
+    else if (preview) previewTitle.current?.focus();
   }, [working, error, success, preview]);
 
   function discard() {
@@ -125,7 +125,7 @@ export default function Backup() {
           </section>}
         </>}
         {preview && <section className="card p-5 mb-4" aria-labelledby="backup-preview">
-          <h2 className="text-[19px] font-bold" id="backup-preview">确认恢复内容</h2>
+          <h2 className="text-[19px] font-bold" tabIndex={-1} ref={previewTitle} id="backup-preview">确认恢复内容</h2>
           <p className={'text-[14px] my-3 ' + (preview.checked ? 'text-primary' : 'text-accent')}>
             {preview.channel === 'domestic' ? '国内版' : 'Google Play 版'} · {preview.checked ? '文件校验通过' : '旧版导出，没有完整性校验'}
           </p>
@@ -140,7 +140,7 @@ export default function Backup() {
           </dl>
           {preview.skipped > 0 && <p className="text-accent text-[14px] mt-3">将跳过 {preview.skipped} 个本机未安装、受保护或当前版本不支持的应用，保留历史用时。</p>}
           <p className="mt-4 text-[14px] leading-6">将替换个人偏好、应用选择与时长设置。同日同应用用时和各项计数取较大值，不累加。每日感受保留较新的记录。保护保持暂停，强阻断关闭。</p>
-          <button type="button" ref={cancel} disabled={!!working} className="min-h-12 w-full text-primary mt-3 font-semibold" onClick={discard}>取消，保留现状</button>
+          <button type="button" disabled={!!working} className="min-h-12 w-full text-primary mt-3 font-semibold" onClick={discard}>取消，保留现状</button>
           <button disabled={!!working} className="btn-primary w-full mt-1" onClick={() => void run('apply')}>确认合并并恢复</button>
         </section>}
         {!restored && <p className="flex gap-2 items-start px-2 text-gray-600 text-[13px] leading-6">

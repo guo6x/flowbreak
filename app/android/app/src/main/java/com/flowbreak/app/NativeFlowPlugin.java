@@ -924,7 +924,9 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     private boolean restoring(PluginCall call) {
-        if (!BackupRestore.BUSY.get() && !prefs().contains(BackupRestore.PREPARED)) return false;
+        SharedPreferences current = prefs();
+        if (!BackupRestore.BUSY.get() && !current.contains(BackupRestore.PREPARED)
+                && !current.contains(BackupRestore.PROFILE)) return false;
         call.reject("正在恢复数据，请稍后重试。如持续出现，请重新打开应用。");
         return true;
     }
