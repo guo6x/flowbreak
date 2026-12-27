@@ -26,6 +26,7 @@ vi.mock("../../backend/appNames", () => ({
 
 vi.mock("../../backend/nativeFlow", () => ({
   NativeFlow: {
+    getAppIcons: vi.fn().mockResolvedValue({ 'com.test.a': 'data:image/png;base64,AA==' }),
     getLaunchableApps: vi.fn().mockResolvedValue({
       apps: [
         { packageName: "com.test.a", label: "应用A", iconDataUri: "" },
@@ -71,6 +72,32 @@ describe("TargetApps", () => {
       limitMinutes: 15, restDuration: 120, targetApps: ["com.test.a"],
       allowEmergencyUnlock: false, strongBlockingEnabled: false, channel: "play",
     });
+  });
+
+  it("应用列表不预先解码所有图标，按可见区域批量加载", async () => {
+    isNative = true;
+    const visible: HTMLElement[] = [];
+    const disconnect = vi.fn();
+    let notify!: (entries: { target: HTMLElement; isIntersecting: boolean }[]) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(cb: typeof notify) { notify = cb; }
+      observe(el: HTMLElement) { visible.push(el); }
+      unobserve() {}
+      disconnect = disconnect;
+    });
+    try {
+      const page = renderTargetApps();
+      await waitFor(() => expect(visible.length).toBe(3));
+      expect(NativeFlow.getLaunchableApps).toHaveBeenCalledWith({ includeIcons: false });
+      expect(NativeFlow.getAppIcons).not.toHaveBeenCalled();
+      notify(visible.map((target, index) => ({ target, isIntersecting: index === 0 })));
+      await waitFor(() => expect(page.container.querySelector('img')).toBeTruthy());
+      expect(NativeFlow.getAppIcons).toHaveBeenCalledWith({ packageNames: ['com.test.a'] });
+      page.unmount();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("加载完成后不显示未保存弹窗", async () => {

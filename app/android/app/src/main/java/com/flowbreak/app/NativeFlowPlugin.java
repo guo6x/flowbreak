@@ -7,6 +7,8 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -187,6 +189,16 @@ public class NativeFlowPlugin extends Plugin {
         });
     }
 
+    @PluginMethod public void reportReady(PluginCall call) {
+        dispatchRestResult(() -> {
+            android.app.Activity activity = getActivity();
+            if (activity != null && !activity.isDestroyed() && !activity.isFinishing()) {
+                activity.reportFullyDrawn();
+            }
+            call.resolve();
+        });
+    }
+
     @Override
     protected void handleOnPause() {
         visit++;
@@ -202,9 +214,12 @@ public class NativeFlowPlugin extends Plugin {
 
     private void restoreConfiguredRuntimeOnLaunch(int resumed) {
         if (launchChecked) return;
-        launchChecked = true;
         try {
             SharedPreferences current = prefs();
+            if (current.contains(BackupRestore.PREPARED) || BackupRestore.BUSY.get()) {
+                // A subsequent foreground visit may complete the recovery.
+                return;
+            }
             if (FlowForegroundService.isProtectionServiceRuntimeActive()
                     || !permissions.isProtectionRuntimeAvailable()
                     || !permissions.isBackgroundStabilitySatisfied()) return;
@@ -219,13 +234,12 @@ public class NativeFlowPlugin extends Plugin {
             } else if (!hasRest || !permissions.hasUsageStats()) {
                 return;
             }
-            if (visit != resumed) {
-                launchChecked = false;
-                return;
-            }
+            if (visit != resumed || enabled != current.getBoolean("monitoringEnabled", true)
+                    || BackupRestore.BUSY.get() || current.contains(BackupRestore.PREPARED)) return;
             dispatchServiceAction(FlowForegroundService.ACTION_RELOAD);
+            launchChecked = true;
         } catch (RuntimeException error) {
-            // No retry loop. The dashboard can offer an explicit recovery.
+            // No immediate retry loop. Recheck after a later user visit or permission change.
             Log.w("NativeFlowPlugin", "Could not restore monitor at launch", error);
         }
     }
@@ -233,7 +247,9 @@ public class NativeFlowPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         visit++;
-        executor.shutdownNow();
+        preview = null;
+        // Let a committed import finish even when the picker rotates or the Activity exits.
+        executor.shutdown();
     }
 
     // ==================== Permissions ====================
@@ -278,6 +294,7 @@ public class NativeFlowPlugin extends Plugin {
     // ==================== Service Control ====================
 
     @PluginMethod public void startService(PluginCall call) {
+        if (restoring(call)) return;
         try {
             boolean monitoringEnabled = call.getBoolean("monitoringEnabled", true);
             Set<String> requestedTargets = null;
@@ -323,6 +340,7 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     @PluginMethod public void beginRest(PluginCall call) {
+        if (restoring(call)) return;
         String beginRequestToken = null;
         try {
             String persistedState = prefs().getString(
@@ -442,15 +460,16 @@ public class NativeFlowPlugin extends Plugin {
             long currentHeartbeatWall = FlowForegroundService.getLastCompletedMonitorTickWallMs();
             long currentHeartbeatElapsed = runtimeHealth.lastCompletedMonitorTickElapsedMs;
             long nowElapsed = runtimeHealth.nowElapsedMs;
-            boolean supportedRuntime = permissions.isProtectionRuntimeAvailable();
-            boolean hasUsageStats = permissions.hasUsageStats();
-            boolean hasOverlay = permissions.hasOverlay();
+            JSObject permissionState = permissions.permissionState();
+            boolean supportedRuntime = permissionState.optBoolean("protectionRuntimeAvailable", false);
+            boolean hasUsageStats = permissionState.optBoolean("hasUsageStats");
+            boolean hasOverlay = permissionState.optBoolean("hasOverlay");
             boolean serviceRuntimeActive = runtimeHealth.serviceRuntimeActive;
             boolean monitorThreadAlive = runtimeHealth.monitorThreadAlive;
             boolean strongRequested = PreferenceUtils.isStrongBlockingEnabled(
                     preferences, "domestic".equals(BuildConfig.CHANNEL)
             );
-            boolean accessibilityEnabledInSettings = permissions.hasAccessibility();
+            boolean accessibilityEnabledInSettings = permissionState.optBoolean("hasAccessibility");
             boolean accessibilityRuntimeConnected = AccessibilityRuntimeState.isConnected();
             ProtectionStatusEvaluator.Result status = ProtectionStatusEvaluator.evaluate(
                     new ProtectionStatusEvaluator.Input(
@@ -500,7 +519,7 @@ public class NativeFlowPlugin extends Plugin {
             result.put("accessibilityEnabledInSettings", accessibilityEnabledInSettings);
             result.put("accessibilityRuntimeConnected", accessibilityRuntimeConnected);
             result.put("protectionRuntimeAvailable", supportedRuntime);
-            result.put("permissions", permissions.permissionState());
+            result.put("permissions", permissionState);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("读取保护状态失败", error);
@@ -526,6 +545,7 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     @PluginMethod public void requestEmergencyUnlock(PluginCall call) {
+        if (restoring(call)) return;
         JSObject result = restCoordinator.requestEmergencyUnlock(prefs());
 
         if (result.optBoolean("allowed")) {
@@ -546,10 +566,17 @@ public class NativeFlowPlugin extends Plugin {
     // ==================== App Catalog ====================
 
     @PluginMethod public void getLaunchableApps(PluginCall call) {
-        execute(call, "读取应用列表失败", () -> appCatalog.launchableApps());
+        boolean includeIcons = call.getBoolean("includeIcons", true);
+        execute(call, "读取应用列表失败", () -> appCatalog.launchableApps(includeIcons));
+    }
+
+    @PluginMethod public void getAppIcons(PluginCall call) {
+        Set<String> names = NativeFlowAppCatalog.toStringSet(call.getArray("packageNames"));
+        execute(call, "读取应用图标失败", () -> appCatalog.icons(names));
     }
 
     @PluginMethod public void saveTargetApps(PluginCall call) {
+        if (restoring(call)) return;
         Set<String> filtered = appCatalog.filterTargetApps(
                 NativeFlowAppCatalog.toStringSet(call.getArray("packageNames"))
         );
@@ -588,6 +615,7 @@ public class NativeFlowPlugin extends Plugin {
     // ==================== Settings ====================
 
     @PluginMethod public void saveSettings(PluginCall call) {
+        if (restoring(call)) return;
         JSObject data = call.getData();
         SharedPreferences current = prefs();
         boolean monitoringEnabled = data.has("monitoringEnabled")
@@ -663,7 +691,22 @@ public class NativeFlowPlugin extends Plugin {
 
     @PluginMethod public void loadSettings(PluginCall call) {
         SharedPreferences preferences = prefs();
-        call.resolve(persistedSettingsSnapshot(preferences));
+        if (!preferences.contains(BackupRestore.PREPARED) && !preferences.contains(BackupRestore.PROFILE)) {
+            call.resolve(settingsForLaunch(preferences));
+            return;
+        }
+        execute(call, "上次恢复的设置未同步，请检查存储空间后重新打开。", () -> {
+            BackupRestore.recover(FlowDatabase.get(getContext()), preferences);
+            JSObject result = settingsForLaunch(preferences);
+            String receipt = preferences.getString(BackupRestore.PROFILE, "");
+            if (!receipt.isEmpty()) result.put("restored", new JSObject(receipt));
+            return result;
+        });
+    }
+
+    private JSObject settingsForLaunch(SharedPreferences preferences) {
+        return persistedSettingsSnapshot(preferences)
+                .put("migrated", preferences.getInt("migrationVersion", 0) >= 1);
     }
 
     // ==================== Statistics ====================
@@ -691,6 +734,7 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     @PluginMethod public void saveDailyReflection(PluginCall call) {
+        if (restoring(call)) return;
         String value = call.getString("value", "");
         if (NativeFlowStatisticsService.reflectionValue(value) == 0) {
             call.reject("无效的反馈值");
@@ -733,6 +777,7 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     @PluginMethod public void migrateLegacyData(PluginCall call) {
+        if (restoring(call)) return;
         JSObject payload = call.getObject("payload", new JSObject());
         execute(call, "迁移失败，可稍后重试", () -> dataManager.migrateLegacyData(payload, prefs()));
     }
@@ -758,14 +803,145 @@ public class NativeFlowPlugin extends Plugin {
                 });
     }
 
+    // A selection grants temporary access to this document only. Never keep a
+    // URI, a picker grant or an imported file in localStorage.
+    private final java.util.concurrent.atomic.AtomicBoolean picking = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile BackupRestore preview;
+
+    @PluginMethod public void createBackup(PluginCall call) {
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .putExtra(Intent.EXTRA_TITLE, "FlowBreak-" + FlowRepository.today() + ".json");
+        pickDocument(call, save, "onBackupDestination");
+    }
+
+    @PluginMethod public void chooseBackup(PluginCall call) {
+        preview = null;
+        pickDocument(call, new Intent(Intent.ACTION_OPEN_DOCUMENT), "onBackupSource");
+    }
+
+    private void pickDocument(PluginCall call, Intent intent, String callback) {
+        if (!picking.compareAndSet(false, true)) {
+            call.reject("请先完成上一次文件选择。");
+            return;
+        }
+        intent.addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
+        dispatchRestResult(() -> {
+            try {
+                startActivityForResult(call, intent, callback);
+            } catch (RuntimeException error) {
+                picking.set(false);
+                call.reject("无法打开系统文件选择器，请确认文件管理器可用。");
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void onBackupDestination(PluginCall call, ActivityResult result) {
+        documentResult(call, result, true);
+    }
+
+    @ActivityCallback
+    private void onBackupSource(PluginCall call, ActivityResult result) {
+        documentResult(call, result, false);
+    }
+
+    private void documentResult(PluginCall call, ActivityResult result, boolean save) {
+        picking.set(false);
+        if (call == null) return;
+        if (result.getResultCode() == android.app.Activity.RESULT_CANCELED) {
+            call.resolve(new JSObject().put("cancelled", true));
+            return;
+        }
+        Uri uri = result.getData() == null ? null : result.getData().getData();
+        if (result.getResultCode() != android.app.Activity.RESULT_OK
+                || uri == null || !"content".equals(uri.getScheme())) {
+            call.reject("未取得所选文件，请在系统文件选择器中重试。");
+            return;
+        }
+        execute(call, save ? "备份未完成，请检查空间并重新保存，勿使用本次文件。" : "未能读取备份，请选择本机可用的 JSON 文件。", () -> {
+            android.content.ContentResolver resolver = getContext().getContentResolver();
+            if (save) {
+                FlowRepository.get(getContext()).awaitWrites();
+                JSObject profile = call.getObject("profile", new JSObject());
+                byte[] bytes = BackupFile.encode(dataManager.portableRows(profile, prefs()));
+                try (java.io.OutputStream out = resolver.openOutputStream(uri, "wt")) {
+                    if (out == null) throw new java.io.IOException("Document unavailable");
+                    out.write(bytes);
+                    out.flush();
+                }
+                return new JSObject().put("bytes", bytes.length);
+            }
+            try (java.io.InputStream in = resolver.openInputStream(uri)) {
+                if (in == null) throw new java.io.IOException("Document unavailable");
+                BackupFile file = BackupFile.read(in);
+                BackupRestore snapshot = new BackupRestore(file, appCatalog.installedTargets(file.targets));
+                preview = snapshot;
+                return snapshot.preview();
+            }
+        });
+    }
+
+    @PluginMethod public void discardBackup(PluginCall call) {
+        BackupRestore current = preview;
+        if (current != null && current.preview().optString("token").equals(call.getString("token", ""))) {
+            preview = null;
+        }
+        call.resolve();
+    }
+
+    @PluginMethod public void restoreBackup(PluginCall call) {
+        BackupRestore snapshot = preview;
+        preview = null;
+        if (snapshot == null) {
+            call.reject(BackupRestore.expired().getMessage());
+            return;
+        }
+        if (!BackupRestore.BUSY.compareAndSet(false, true)) {
+            call.reject("正在恢复，请等待完成。");
+            return;
+        }
+        try {
+            execute(call, "恢复未完成，请重新打开应用核对记录后重试。", () -> {
+                try {
+                    snapshot.confirm(call.getString("token", ""), appCatalog);
+                    FlowRepository.get(getContext()).awaitWrites();
+                    return snapshot.apply(FlowDatabase.get(getContext()), prefs());
+                } finally {
+                    BackupRestore.BUSY.set(false);
+                }
+            });
+        } catch (RuntimeException error) {
+            BackupRestore.BUSY.set(false);
+            call.reject("本次恢复未开始，请重新打开应用。");
+        }
+    }
+
+    @PluginMethod public void acknowledgeBackup(PluginCall call) {
+        execute(call, "请重新打开应用，核对已恢复的设置。", () -> {
+            BackupRestore.acknowledge(prefs(), call.getString("id", ""));
+            return new JSObject();
+        });
+    }
+
+    private boolean restoring(PluginCall call) {
+        if (!BackupRestore.BUSY.get() && !prefs().contains(BackupRestore.PREPARED)) return false;
+        call.reject("正在恢复数据，请稍后重试。如持续出现，请重新打开应用。");
+        return true;
+    }
+
     @PluginMethod public void clearLocalData(PluginCall call) {
+        if (BackupRestore.BUSY.get()) {
+            call.reject("正在恢复，请等待完成后再清除。");
+            return;
+        }
+        preview = null;
         executor.execute(() -> {
             SharedPreferences preferences = prefs();
             try {
                 dataManager.clearLocalData(preferences, serviceController);
-                getActivity().runOnUiThread(call::resolve);
+                dispatchRestResult(call::resolve);
             } catch (Exception error) {
-                getActivity().runOnUiThread(() -> call.reject("清除本地数据失败", error));
+                dispatchRestResult(() -> call.reject("清除本地数据失败", error));
             }
         });
     }
@@ -823,9 +999,11 @@ public class NativeFlowPlugin extends Plugin {
         executor.execute(() -> {
             try {
                 JSObject result = task.run();
-                getActivity().runOnUiThread(() -> call.resolve(result));
+                dispatchRestResult(() -> call.resolve(result));
+            } catch (BackupFile.Problem issue) {
+                dispatchRestResult(() -> call.reject(issue.getMessage()));
             } catch (Exception error) {
-                getActivity().runOnUiThread(() -> call.reject(errorMessage, error));
+                dispatchRestResult(() -> call.reject(errorMessage, error));
             }
         });
     }
@@ -839,7 +1017,7 @@ public class NativeFlowPlugin extends Plugin {
         executor.execute(() -> {
             try {
                 Intent chooser = task.run();
-                getActivity().runOnUiThread(() -> {
+                dispatchRestResult(() -> {
                     try {
                         getActivity().startActivity(chooser);
                         call.resolve();
@@ -848,7 +1026,7 @@ public class NativeFlowPlugin extends Plugin {
                     }
                 });
             } catch (Exception error) {
-                getActivity().runOnUiThread(() -> call.reject(prepareErrorMessage, error));
+                dispatchRestResult(() -> call.reject(prepareErrorMessage, error));
             }
         });
     }

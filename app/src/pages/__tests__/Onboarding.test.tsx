@@ -13,6 +13,7 @@ vi.mock("@capacitor/core", () => ({
 
 vi.mock("../../backend/nativeFlow", () => ({
   NativeFlow: {
+    acknowledgeBackup: vi.fn().mockResolvedValue(undefined),
     migrateLegacyData: vi.fn().mockResolvedValue(undefined),
     loadSettings: vi.fn().mockResolvedValue({ limitMinutes: 15, restDuration: 120, targetApps: [], allowEmergencyUnlock: false, strongBlockingEnabled: false }),
     getDashboardSummary: vi.fn().mockResolvedValue({ blockCount: 0, restCount: 0, unlockSeconds: 0, pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0, postRestTargetSeconds: 0, reflectionValue: 0, points: 0, streak: 0 }),
@@ -103,6 +104,29 @@ describe("Login路由重定向-使用生产AppRouter", () => {
     // and should not render old Login content
     expect(screen.queryByText("先认识一下你")).toBeNull();
   });
+});
+
+it("启动补交恢复后的个人资料并保持暂停，已迁移数据不再全量读取", async () => {
+  const before = useStore.getState();
+  vi.clearAllMocks();
+  vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+  vi.mocked(NativeFlow.loadSettings).mockResolvedValueOnce({
+    limitMinutes: 15, restDuration: 120, allowEmergencyUnlock: true,
+    strongBlockingEnabled: false, monitoringEnabled: false, targetApps: ["example.app"], channel: "play",
+    migrated: true, restored: { id: 'r1', profile: { ...before.profile, name: '小林', onboardingDone: true } },
+  });
+  const page = render(<MemoryRouter initialEntries={["/onboarding"]}><AppRouter /></MemoryRouter>);
+  try {
+    await waitFor(() => expect(NativeFlow.acknowledgeBackup).toHaveBeenCalledWith({ id: 'r1' }));
+    expect(useStore.getState().profile.name).toBe('小林');
+    expect(useStore.getState().isMonitoring).toBe(false);
+    expect(NativeFlow.migrateLegacyData).not.toHaveBeenCalled();
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
+  } finally {
+    page.unmount();
+    useStore.setState(before);
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+  }
 });
 
 it("统计迁移无回应也恢复 Android 设置，网页旧开关不会覆盖已有保护", async () => {

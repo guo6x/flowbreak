@@ -31,6 +31,8 @@ public final class FlowNotificationController {
     public static final int ALERT_NOTIFICATION_ID = 1002;
 
     private final Context context;
+    private volatile String lastPosted;
+    private long lastPostElapsed;
 
     public FlowNotificationController(Context context) {
         this.context = context.getApplicationContext();
@@ -72,20 +74,42 @@ public final class FlowNotificationController {
                 .setContentIntent(pending)
                 .setPriority(NotificationCompat.PRIORITY_LOW);
         if (snapshot.showProgress()) {
-            int progress = (int) Math.min(100d,
-                    100d * Math.max(0L, snapshot.sessionMs) / (snapshot.limitMinutes * 60_000L));
-            builder.setProgress(100, progress, false);
+            builder.setProgress(100, progress(snapshot), false);
         }
         return builder.build();
     }
 
-    /** 刷新常驻通知。 */
+    private static int progress(State snapshot) {
+        return snapshot.showProgress() ? (int) Math.min(100d,
+                100d * Math.max(0L, snapshot.sessionMs) / (snapshot.limitMinutes * 60_000L)) : -1;
+    }
+
+    static String visibleState(State snapshot, long now) {
+        return formatTitle(snapshot) + "|" + formatServiceContent(snapshot, now) + "|" + progress(snapshot);
+    }
+
+    void invalidateNotification() {
+        lastPosted = null;
+    }
+
+    /** Avoid building and posting the same notification on every two-second tick. */
     public void updateServiceNotification(State snapshot) {
-        if (!canPostNotifications()) return;
+        if (!canPostNotifications()) {
+            lastPosted = null;
+            return;
+        }
+        long elapsed = android.os.SystemClock.elapsedRealtime();
+        String visible = visibleState(snapshot, System.currentTimeMillis());
+        if (visible.equals(lastPosted) && elapsed >= lastPostElapsed && elapsed - lastPostElapsed < 60_000L) return;
         try {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(SERVICE_NOTIFICATION_ID, buildServiceNotification(snapshot));
-        } catch (Exception ignored) { }
+            if (nm == null) return;
+            nm.notify(SERVICE_NOTIFICATION_ID, buildServiceNotification(snapshot));
+            lastPostElapsed = elapsed;
+            lastPosted = visible;
+        } catch (Exception ignored) {
+            lastPosted = null;
+        }
     }
 
     /** 发送高优先级提醒通知。 */

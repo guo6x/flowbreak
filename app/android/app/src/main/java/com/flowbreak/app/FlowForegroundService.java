@@ -128,6 +128,7 @@ public class FlowForegroundService extends Service {
     private static volatile long staticHistoricalTargetMsRecovered;
     private static final RuntimeTrackingCounters runtimeTracking = new RuntimeTrackingCounters();
     private static final RestCheatEvidence restCheatEvidence = new RestCheatEvidence();
+    private final TimingCheck timingCheck = new TimingCheck();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private HandlerThread monitorThread;
@@ -144,7 +145,7 @@ public class FlowForegroundService extends Service {
     private boolean monitoringEnabled;
     private volatile int latestStartId;
     private int appliedStartId;
-    private boolean screenOn;
+    private volatile boolean screenOn;
     private boolean interactionAvailable;
     private KeyguardManager keyguardManager;
     private BlockStateMachine.State lastAnnouncedState = BlockStateMachine.State.IDLE;
@@ -218,6 +219,7 @@ public class FlowForegroundService extends Service {
                 return;
             }
             boolean tickVerified = tick(startWall, startElapsed);
+            if (!tickVerified) timingCheck.breakContinuity();
             long endElapsed = SystemClock.elapsedRealtime();
             long endWall = System.currentTimeMillis();
             runtimeTracking.recordMonitorEnd(serviceGeneration, endElapsed, endWall);
@@ -825,6 +827,7 @@ public class FlowForegroundService extends Service {
      * intact, while a later start must begin from a fresh non-target anchor.
      */
     private void resetMonitoringLifecycle(long nowWallMs, long nowElapsedMs) {
+        timingCheck.reset();
         if (foregroundDetector != null) foregroundDetector.reset();
         if (usageAccumulator != null) usageAccumulator.resetObservation(nowWallMs);
         if (restCheatTracker != null) restCheatTracker.reset();
@@ -1006,6 +1009,7 @@ public class FlowForegroundService extends Service {
     // are verified in CI to contain foregroundServiceType="specialUse".
     @SuppressLint("ForegroundServiceType")
     private void promoteToForeground() {
+        notificationController.invalidateNotification();
         Notification notification = notificationController.buildServiceNotification(
                 new FlowNotificationController.State(null, 0L, 0L, 0, true, false, false));
 
@@ -1030,6 +1034,8 @@ public class FlowForegroundService extends Service {
                 staticTargetAppsEmpty,
                 staticRuntimeProtectionConfig.monitoringEnabled,
                 !staticProtectionIntegrityFailureReason.isEmpty()
+                        || !timingCheck.failure(SystemClock.elapsedRealtime(),
+                                staticRuntimeProtectionConfig.monitoringEnabled, staticState).isEmpty()
         );
     }
 
@@ -1042,6 +1048,7 @@ public class FlowForegroundService extends Service {
         synchronized (runtimeTracking) {
             if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return;
             staticMonitorHeartbeat = MonitorHeartbeat.EMPTY;
+            timingCheck.reset();
             restoreUsageIfNeeded();
         }
         long nowWall = System.currentTimeMillis();
@@ -1448,6 +1455,9 @@ public class FlowForegroundService extends Service {
                 interactionAvailableNow
         );
         staticLastTickAt = now;
+        if (!interactionAvailableNow || pausedResting || isCurrentRestCancellationPending()) {
+            timingCheck.breakContinuity();
+        }
         synchronized (runtimeTracking) {
             if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return false;
             stateStore.writeHeartbeatIfDue(now);
@@ -1671,6 +1681,7 @@ public class FlowForegroundService extends Service {
             // Preserve the sticky block and the foreground identity for the next
             // check, without creating another target observation for accounting.
             trackPullbackOutcome(false, 0L, now);
+            timingCheck.breakContinuity();
             runtimeTracking.recordAccumulator(0L, false);
             runtimeTracking.recordMachineSession(machine.getSessionMs(), machine.getSessionMs());
             if (isTarget) {
@@ -1735,6 +1746,10 @@ public class FlowForegroundService extends Service {
                 observedTargetMs, !usageAccumulator.getLastObservedTargetPackage().isEmpty());
         long machineSessionAfterMs = machine.getSessionMs();
         runtimeTracking.recordMachineSession(machineSessionBeforeMs, machineSessionAfterMs);
+        timingCheck.sample(nowElapsed, isTarget && checkpointTargetActive && interactionAvailableNow
+                        && checkpointInteractionAvailable && clockContinuous && elapsed > 0 && wall > 0
+                        && elapsed <= TargetSessionGapReconciler.LIVE_TAIL_MS && verifiedGapSafeEndWallMs <= 0,
+                state, machineSessionBeforeMs, machineSessionAfterMs);
         boolean exitedTarget = !isTarget && (checkpointTargetActive || observedTargetMs > 0L);
 
         boolean stateChanged = state != lastAnnouncedState;
@@ -2460,6 +2475,7 @@ public class FlowForegroundService extends Service {
         boolean target = result.finalTargetActive && result.finalInteractionAvailable;
         restCheatEvidence.recordWindow(paused, present, inTargets, target,
                 verifiedTargetMs, afterQueryWallMs);
+        timingCheck.verifiedRest(activeRestSessionId, verifiedEndElapsedMs);
         if (paused) {
             boolean self = getPackageName().equals(foreground);
             runtimeTracking.recordDetector(present, !foreground.equals(staticForegroundPackage));
@@ -2509,6 +2525,7 @@ public class FlowForegroundService extends Service {
     }
 
     private void handleScreenOff(long now) {
+        timingCheck.breakContinuity();
         trackPullbackOutcome(false, 0L, now);
         screenOn = false;
         interactionAvailable = false;
@@ -3447,7 +3464,7 @@ public class FlowForegroundService extends Service {
                 return false;
             }
         }
-        if (!stateStore.persistCheckpoint(
+        boolean durable = stateStore.persistCheckpoint(
                 machine,
                 pullbackCoordinator.snapshot(),
                 new FlowServiceStateStore.Checkpoint(
@@ -3458,7 +3475,9 @@ public class FlowForegroundService extends Service {
                         checkpointForegroundPackage
                 ),
                 usage == null ? null : usage.encode()
-        )) return false;
+        );
+        timingCheck.checkpoint(durable);
+        if (!durable) return false;
         if (usage != null) {
             usageAccumulator.clearPending();
             applyUsage(usage);
@@ -3547,6 +3566,16 @@ public class FlowForegroundService extends Service {
             return staticServiceRuntimeActive && thread != null && thread.isAlive();
         }
     }
+    static String timingObservation(SharedPreferences prefs) {
+        FlowForegroundService service = activeService;
+        if (service == null || !staticServiceRuntimeActive) return "NO_RECENT_SAMPLE";
+        long session = prefs.getLong(PREF_REST_SESSION_ID, 0L);
+        boolean targets = session > 0L
+                && !prefs.getStringSet(PREF_REST_TARGET_APPS, Collections.emptySet()).isEmpty();
+        return service.timingCheck.observation(SystemClock.elapsedRealtime(), session,
+                prefs.getLong(PREF_REST_STARTED_ELAPSED_AT, 0L), targets && service.isInteractionAvailable());
+    }
+
     public static ProtectionRuntimeHealthEvaluator.Result getCurrentProtectionRuntimeHealth() {
         synchronized (runtimeTracking) {
             long capturedServiceGeneration = runtimeTracking.currentServiceGeneration();
@@ -3558,6 +3587,12 @@ public class FlowForegroundService extends Service {
                     && monitorThread.isAlive();
             long nowElapsedMs = SystemClock.elapsedRealtime();
             String integrityFailureReason = staticProtectionIntegrityFailureReason;
+            FlowForegroundService service = activeService;
+            if (integrityFailureReason.isEmpty() && serviceRuntimeActive && service != null
+                    && service.livenessServiceGeneration == capturedServiceGeneration) {
+                integrityFailureReason = service.timingCheck.failure(nowElapsedMs,
+                        staticRuntimeProtectionConfig.monitoringEnabled, staticState);
+            }
             return evaluateRuntimeHealthSnapshot(
                     capturedServiceGeneration,
                     runtimeTracking.currentServiceGeneration(),

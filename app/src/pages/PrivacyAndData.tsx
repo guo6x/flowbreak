@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Download, FileWarning, HardDrive, LockKeyhole, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, Archive, ArrowUpRight, Check, ChevronDown, Download, FileWarning, HardDrive, LockKeyhole, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { NativeFlow } from '../backend/nativeFlow';
 import { nativeRead } from '../backend/nativeRead';
@@ -152,14 +152,21 @@ export default function PrivacyAndData() {
 
       <section aria-labelledby="local-data" className="card p-4 min-[360px]:p-5 mb-4">
         <h2 id="local-data" className="text-[17px] font-bold">导出与清除</h2>
-        <p className="text-[14px] text-gray-600 mt-2 leading-6">完整导出可能包含昵称、应用选择与使用明细。目前不支持导入，请妥善保管导出的文件。</p>
+        <p className="text-[14px] text-gray-600 mt-2 leading-6">完整导出可能包含昵称、应用选择与使用明细。请妥善保管，只分享给可信任的人。</p>
+        {isNative && (
+          <button onClick={() => navigate('/backup')} disabled={confirming || busyAction !== ''} className="w-full flex items-center gap-3 py-4 text-left border-b border-gray-200 disabled:opacity-50">
+            <span className="w-10 h-10 rounded-xl bg-primary/10 text-primary grid place-items-center shrink-0"><Archive size={19} aria-hidden="true" /></span>
+            <span className="flex-1"><span className="block text-[15px] font-semibold">备份与恢复</span><span className="block text-[13px] text-gray-600 mt-0.5">保存一份备份，或在换机后恢复</span></span>
+            <ArrowUpRight size={17} className="text-gray-500" aria-hidden="true" />
+          </button>
+        )}
         <details className="mb-2">
           <summary className="min-h-11 py-3 text-[14px] text-primary font-semibold cursor-pointer">和脱敏诊断有什么区别？</summary>
           <p className="text-[14px] text-gray-600 leading-6">脱敏诊断只包含版本、渠道、FlowBreak 自身包名、设备厂商/支持状态、权限与保护状态、记录数量和导出时间，不含目标应用包名或逐条使用时间线。它仍会暴露设备环境信息。分享前请确认接收方。</p>
         </details>
         <button onClick={() => void exportData()} disabled={confirming || busyAction !== ''} className="w-full flex items-center gap-3 py-4 text-left border-b border-gray-200 disabled:opacity-50">
           <span className="w-10 h-10 rounded-xl bg-secondary/8 text-secondary flex items-center justify-center shrink-0"><Download size={19} /></span>
-          <span className="flex-1"><span className="block text-[15px] font-semibold">{busyAction === 'export' ? '正在准备导出...' : '导出 JSON 数据'}</span><span className="block text-[13px] text-gray-600 mt-0.5">将本机记录保存为可读文件</span></span>
+          <span className="flex-1"><span className="block text-[15px] font-semibold">{busyAction === 'export' ? '正在准备导出...' : '导出 JSON 数据'}</span><span className="block text-[13px] text-gray-600 mt-0.5">分享完整记录，包含运行明细</span></span>
           <ArrowUpRight size={17} className="text-gray-500" aria-hidden="true" />
         </button>
         {!confirming ? (

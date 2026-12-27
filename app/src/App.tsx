@@ -9,12 +9,14 @@ import { NativeFlow } from './backend/nativeFlow';
 import { nativeRead } from './backend/nativeRead';
 import { startNativeStatePolling } from './backend/nativeStateSync';
 import { exportLegacyPayload } from './backend/storage';
+import { acceptRestore } from './backend/restoreProfile';
 import InterventionOverlay from './components/InterventionOverlay';
 import BottomNav from './components/BottomNav';
 import Brand from './components/Brand';
 import './App.css';
 
 const Onboarding = lazy(() => import('./pages/Onboarding'));
+const Backup = lazy(() => import('./pages/Backup'));
 const Permissions = lazy(() => import('./pages/Permissions'));
 const Personalize = lazy(() => import('./pages/Personalize'));
 const ProfilePreferences = lazy(() => import('./pages/ProfilePreferences'));
@@ -39,7 +41,7 @@ function LoadingPage() {
 }
 
 // 设置/引导页面路径——在这些页面上不累加连续使用时长
-const SETTINGS_PATHS = ['/profile', '/target-apps', '/blocking-settings', '/privacy', '/validation', '/help', '/permissions', '/personalize', '/login', '/onboarding', '/settings', '/profile-preferences'];
+const SETTINGS_PATHS = ['/profile', '/target-apps', '/blocking-settings', '/privacy', '/backup', '/validation', '/help', '/permissions', '/personalize', '/login', '/onboarding', '/settings', '/profile-preferences'];
 
 // ============================================================
 // GlobalMonitor — runs screen time tracking, fatigue detection,
@@ -131,6 +133,7 @@ function GlobalMonitor() {
 
   // Tick now every 10s to reactivate overlay after snooze
   useEffect(() => {
+    if (Capacitor.isNativePlatform()) return;
     const timer = setInterval(() => setNow(Date.now()), 10000);
     return () => clearInterval(timer);
   }, []);
@@ -300,20 +303,34 @@ export function AppRouter() {
     // Migration touches statistics only. A delayed or failed migration must never
     // leave the dashboard using cached monitoring settings from a previous run.
     const hydrate = async () => {
-      void nativeRead(NativeFlow.loadSettings()).then(settings => {
-        const current = useStore.getState();
-        if (!active || current.profile !== before.profile || current.isMonitoring !== before.isMonitoring) return;
-        updateProfile({
-          sessionLimit: settings.limitMinutes,
-          restDuration: settings.restDuration,
-          targetApps: settings.targetApps,
-          allowEmergencyUnlock: settings.allowEmergencyUnlock,
-          strongBlockingEnabled: settings.strongBlockingEnabled,
-        });
-        current.setMonitoring(current.profile.onboardingDone && settings.monitoringEnabled
-          && settings.targetApps.length > 0);
-      }).catch(() => {});
-      await NativeFlow.migrateLegacyData({ payload: exportLegacyPayload() }).catch(() => {});
+      const settings = await nativeRead(NativeFlow.loadSettings()).catch(() => null);
+      if (!active) return;
+      const current = useStore.getState();
+      if (settings && current.profile === before.profile && current.isMonitoring === before.isMonitoring) {
+        if (settings.restored) {
+          try {
+            await acceptRestore(settings.restored);
+            if (active && currentRoute.current.pathname === '/onboarding') {
+              currentRoute.current.navigate('/dashboard', { replace: true });
+            }
+          } catch {
+            if (active) useStore.setState({ serviceError: '记录已恢复，请检查本机空间并重新打开，同步个人设置。' });
+          }
+        } else {
+          updateProfile({
+            sessionLimit: settings.limitMinutes,
+            restDuration: settings.restDuration,
+            targetApps: settings.targetApps,
+            allowEmergencyUnlock: settings.allowEmergencyUnlock,
+            strongBlockingEnabled: settings.strongBlockingEnabled,
+          });
+          current.setMonitoring(current.profile.onboardingDone && settings.monitoringEnabled
+            && settings.targetApps.length > 0);
+        }
+      }
+      if (settings && !settings.migrated) {
+        await NativeFlow.migrateLegacyData({ payload: exportLegacyPayload() }).catch(() => {});
+      }
       if (!active) return;
       void nativeRead(NativeFlow.getDashboardSummary()).then(summary => {
         const current = useStore.getState();
@@ -369,11 +386,13 @@ export function AppRouter() {
   return (
     <Suspense fallback={<LoadingPage />}>
       <GlobalMonitor />
+      <ReadySignal />
       <Routes>
         <Route path="/onboarding" element={<Onboarding />} />
         <Route path="/login" element={<Navigate to="/permissions" replace />} />
         <Route path="/permissions" element={<Permissions />} />
         <Route path="/personalize" element={<Personalize />} />
+        <Route path="/backup" element={<Backup />} />
 
         <Route element={<MainLayout />}>
           <Route path="/dashboard" element={<Dashboard />} />
@@ -397,6 +416,23 @@ export function AppRouter() {
       </Routes>
     </Suspense>
   );
+}
+
+// This component commits inside Suspense. Report the first usable route, not
+// the redirect, the splash, or the time when the WebView was constructed.
+function ReadySignal() {
+  const { pathname } = useLocation();
+  const sent = useRef(false);
+  useEffect(() => {
+    if (sent.current || !Capacitor.isNativePlatform() || pathname === '/' || pathname === '/login') return;
+    if (typeof NativeFlow.reportReady !== 'function' || typeof requestAnimationFrame !== 'function') return;
+    const frame = requestAnimationFrame(() => {
+      sent.current = true;
+      void NativeFlow.reportReady().catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pathname]);
+  return null;
 }
 
 export default function App() {

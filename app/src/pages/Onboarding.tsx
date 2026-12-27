@@ -1,5 +1,6 @@
 ﻿// src/pages/Onboarding.tsx
 import { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useNavigate } from 'react-router';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ChevronRight, LockKeyhole } from 'lucide-react';
@@ -48,7 +49,7 @@ export default function Onboarding() {
 
   return (
     <div className="full-screen flex flex-col px-5 pt-5 pb-6 sm:px-8">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex items-center justify-between gap-2 min-[360px]:gap-4">
         <Brand compact />
         <button onClick={skip} className="min-h-[44px] px-4 rounded-full text-[14px] font-medium text-gray-600 hover:bg-white">跳过</button>
       </div>
@@ -92,10 +93,16 @@ export default function Onboarding() {
           <span>{current === slides.length - 1 ? '开始使用' : '下一步'}</span>
           <ChevronRight size={18} aria-hidden="true" />
         </button>
-        <p className="text-[13px] text-gray-500 flex items-center gap-1.5">
-          <LockKeyhole size={14} aria-hidden="true" />
-          {current === slides.length - 1 ? '仅支持 Android · 无需账号' : '无需登录，使用记录保存在本机'}
-        </p>
+        {Capacitor.isNativePlatform() && current === 0 ? (
+          <button className="min-h-11 px-4 text-[14px] font-medium text-primary" onClick={() => navigate('/backup')}>
+            换了手机？从备份恢复
+          </button>
+        ) : (
+          <p className="text-[13px] text-gray-500 flex items-center gap-1.5">
+            <LockKeyhole size={14} aria-hidden="true" />
+            {current === slides.length - 1 ? '仅支持 Android · 无需账号' : '无需登录，使用记录保存在本机'}
+          </p>
+        )}
       </div>
     </div>
   );

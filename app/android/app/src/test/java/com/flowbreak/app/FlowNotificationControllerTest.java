@@ -18,6 +18,17 @@ public class FlowNotificationControllerTest {
         );
     }
 
+    @Test public void idleTicksReuseOnlyVisuallyIdenticalNotifications() {
+        String first = FlowNotificationController.visibleState(state(BlockStateMachine.State.IDLE, 0, 0, 25, false), NOW);
+        assertEquals(first, FlowNotificationController.visibleState(
+                state(BlockStateMachine.State.IDLE, 2000, 0, 25, false), NOW + 2000));
+        org.junit.Assert.assertNotEquals(first, FlowNotificationController.visibleState(
+                state(BlockStateMachine.State.IDLE, 16000, 0, 25, false), NOW + 16000));
+        FlowNotificationController.State grace = state(BlockStateMachine.State.GRACE, 0, NOW + 5000, 25, false);
+        org.junit.Assert.assertNotEquals(FlowNotificationController.visibleState(grace, NOW),
+                FlowNotificationController.visibleState(grace, NOW + 2000));
+    }
+
     @Test public void nullMachineStateShowsMonitoringHint() {
         // 初次提升为前台服务时，还没有加载本次运行的配置。
         FlowNotificationController.State s = state(null, 0L, 0L, 25, false);

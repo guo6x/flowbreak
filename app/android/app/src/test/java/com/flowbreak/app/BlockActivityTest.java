@@ -79,6 +79,52 @@ public class BlockActivityTest {
         assertEquals(1, submitted.get());
     }
 
+    @Test public void accessibilityRequiresSeparateConfirmationAndExpires() {
+        BlockPromptView prompt = new BlockPromptView(
+                ApplicationProvider.getApplicationContext(), "test.app", 30_000L, true);
+        java.util.concurrent.atomic.AtomicInteger submitted = new java.util.concurrent.atomic.AtomicInteger();
+        prompt.onEmergencyHold(submitted::incrementAndGet);
+        int click = android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK;
+        assertTrue(prompt.emergency.performAccessibilityAction(click, null));
+        advance(9);
+        prompt.emergency.performAccessibilityAction(click, null);
+        advance(2);
+        assertEquals(0, submitted.get());
+        prompt.emergency.performAccessibilityAction(click, null);
+        advance(10);
+        assertTrue(prompt.emergency.getText().toString().contains("确认紧急使用"));
+        advance(31);
+        assertTrue(prompt.emergency.getText().toString().contains("每日一次"));
+        prompt.emergency.performAccessibilityAction(click, null);
+        advance(10);
+        assertEquals(0, submitted.get());
+        prompt.emergency.performAccessibilityAction(click, null);
+        prompt.emergency.performAccessibilityAction(click, null);
+        assertEquals(1, submitted.get());
+    }
+
+    @Test public void keyboardHoldStopsOnKeyUpOrWindowLoss() {
+        BlockPromptView prompt = new BlockPromptView(
+                ApplicationProvider.getApplicationContext(), "test.app", 30_000L, true);
+        java.util.concurrent.atomic.AtomicInteger submitted = new java.util.concurrent.atomic.AtomicInteger();
+        prompt.onEmergencyHold(submitted::incrementAndGet);
+        android.view.KeyEvent down = new android.view.KeyEvent(0, android.view.KeyEvent.KEYCODE_SPACE);
+        android.view.KeyEvent up = new android.view.KeyEvent(1, android.view.KeyEvent.KEYCODE_SPACE);
+        prompt.emergency.dispatchKeyEvent(down);
+        advance(8);
+        prompt.emergency.dispatchKeyEvent(up);
+        advance(3);
+        prompt.emergency.dispatchKeyEvent(down);
+        advance(8);
+        prompt.onWindowFocusChanged(false);
+        advance(4);
+        assertEquals(0, submitted.get());
+        prompt.emergency.dispatchKeyEvent(down);
+        advance(10);
+        prompt.emergency.dispatchKeyEvent(up);
+        assertEquals(1, submitted.get());
+    }
+
     private static void advance(long seconds) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
                 .idleFor(seconds, java.util.concurrent.TimeUnit.SECONDS);

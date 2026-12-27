@@ -144,6 +144,7 @@ public final class FlowOverlayController {
                 }
             });
             root.rest.setOnClickListener(v -> {
+                root.cancelHold();
                 if (isCurrentBlocker(root, generation)) callbacks.onStartRest();
             });
             root.onEmergencyHold(() -> submitEmergency(root, generation));

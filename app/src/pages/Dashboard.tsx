@@ -77,6 +77,8 @@ function nativeStatusReason(reason: string) {
     MONITOR_THREAD_NOT_ALIVE: '保护监控线程当前不可用，保护尚未生效',
     HEARTBEAT_STALE: '保护服务心跳已过期，保护尚未生效',
     HEARTBEAT_MISSING: '正在等待设备确认计时服务已启动',
+    TIMER_STALLED: '已识别连续使用，但计时没有推进。请恢复保护后再试。',
+    CHECKPOINT_WRITE_FAILED: '计时记录连续保存失败。请检查手机剩余空间，再恢复保护。',
     HEARTBEAT_FROM_FUTURE: '设备时间已变化，正在重新确认计时状态',
     REST_CLOCK_INVALIDATION_CANCEL_FAILED: '休息时间无法核实，请检查设备时间后重试',
     REST_TARGET_SNAPSHOT_MISSING: '未能读取本次休息的应用列表，请重新开始休息',
@@ -403,7 +405,17 @@ export default function Dashboard() {
   }, [restNotice]);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const refreshClock = () => { if (!document.hidden) setNow(Date.now()); };
+    refreshClock();
+    document.addEventListener('visibilitychange', refreshClock);
+    const timer = setInterval(refreshClock, inGrace ? 1000 : 60_000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshClock);
+    };
+  }, [inGrace]);
+
+  useEffect(() => {
     let active = true;
     let summaryVersion = 0;
     const refreshSummary = () => {
@@ -452,7 +464,6 @@ export default function Dashboard() {
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', refreshSummary);
-      clearInterval(timer);
       if (summaryTimer) clearInterval(summaryTimer);
     };
   }, [stats.interventionCount, stats.restCount, profile.restDuration]);

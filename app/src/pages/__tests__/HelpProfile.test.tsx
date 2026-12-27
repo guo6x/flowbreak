@@ -29,7 +29,7 @@ describe('帮助与我的', () => {
   it('网页指南明确预览不能识别或阻断其他应用', () => {
     render(<MemoryRouter><Help /></MemoryRouter>);
     expect(screen.getByRole('note')).toHaveTextContent('不能识别或阻断手机上其他应用');
-    expect(screen.getByText(/当前没有导入或云同步/)).toBeInTheDocument();
+    expect(screen.getByText(/从引导页选择恢复/)).toBeInTheDocument();
     expect(screen.getByText(/不做医疗诊断/)).toBeInTheDocument();
   });
 

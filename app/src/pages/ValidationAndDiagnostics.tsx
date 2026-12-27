@@ -6,6 +6,7 @@ import { NativeFlow } from '../backend/nativeFlow';
 import { nativeRead } from '../backend/nativeRead';
 import { getReflectionCounts, getWeekStats } from '../backend/storage';
 import { UNSUPPORTED_DEVICE_DETAIL, UNSUPPORTED_DEVICE_MESSAGE } from '../utils/backgroundStability';
+import { timingCheck } from '../utils/timingCheck';
 
 type ValidationSummary = Awaited<ReturnType<typeof NativeFlow.getValidationSummary>>;
 type Diagnostics = Awaited<ReturnType<typeof NativeFlow.getDiagnostics>>;
@@ -124,6 +125,7 @@ export default function ValidationAndDiagnostics() {
     else if (setupPending) serviceNote = '尚未设置保护';
     else if (diagnostics.monitoringEnabled === false) serviceNote = '日常保护已暂停';
   }
+  const check = diagnostics ? timingCheck(diagnostics) : null;
   const diagnosticRows = diagnostics ? [
     ...(showRuntime ? [
       { label: '保护服务', good: diagnostics.serviceAlive, detail: diagnostics.serviceAlive ? '检测到服务心跳' : '未检测到心跳' },
@@ -181,6 +183,18 @@ export default function ValidationAndDiagnostics() {
       </section>
 
       <div className="mb-3 px-1"><h2 className="text-[17px] font-bold">运行诊断</h2><p className="text-[13px] text-gray-600 mt-1">本次读取的状态，不显示所选应用名称。</p></div>
+      {check && <section className={`card p-4 mb-3 border ${check.warning ? 'border-accent/30' : 'border-primary/10'}`} aria-labelledby="timing-check">
+        <div className="flex gap-2 items-center">
+          {check.warning ? <TriangleAlert className="shrink-0 text-accent" size={19} aria-hidden="true" />
+            : <Heart className="shrink-0 text-primary" size={19} aria-hidden="true" />}
+          <h3 id="timing-check" className="text-[16px] font-bold">{check.title}</h3>
+        </div>
+        <p className="mt-2 text-[14px] leading-6 text-gray-600">{check.detail}</p>
+        <div className="flex flex-wrap justify-between gap-x-4 mt-1 -mb-2 text-primary font-semibold text-[14px]">
+          <button type="button" onClick={() => void load()} className="min-h-11" disabled={loading || exporting}>重新检查</button>
+          {check.action && <button type="button" className="min-h-11" onClick={() => navigate(check.action!.path)}>{check.action.label}</button>}
+        </div>
+      </section>}
       {diagnostics ? (
         <div className="card overflow-hidden mb-4">
           {serviceNote && <div role="status" className="flex items-center gap-3 bg-secondary/8 px-4 py-3.5 text-[14px] text-secondary font-medium">
@@ -188,9 +202,9 @@ export default function ValidationAndDiagnostics() {
             {serviceNote}
           </div>}
           {diagnosticRows.map(({ label, good, detail }) => (
-            <div key={label} className="flex items-center gap-3 px-4 py-3.5 border-b border-gray-200/60 last:border-0">
+            <div key={label} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3.5 border-b border-gray-200/60 last:border-0">
               {good ? <CheckCircle2 size={18} className="text-primary shrink-0" aria-hidden="true" /> : <TriangleAlert size={18} className="text-accent shrink-0" aria-hidden="true" />}
-              <span className="text-[14px] font-medium flex-1">{label}</span><span className="text-[13px] text-gray-600 text-right">{detail}</span>
+              <span className="text-[14px] font-medium flex-1 whitespace-nowrap">{label}</span><span className="text-[13px] text-gray-600 text-right ml-auto">{detail}</span>
             </div>
           ))}
           {showRuntime && <p className="px-4 py-3 text-[13px] text-gray-600">最近心跳：{formatTime(diagnostics.serviceHeartbeatAt)}</p>}

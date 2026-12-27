@@ -31,6 +31,8 @@ public class NativeFlowDataManagerDiagnosticsTest {
         source.put("wechatInVideoChannel", true);
         source.put("wechatInVideoChannelAt", 1_792_329_600_000L);
         source.put("restStartForegroundPackage", "com.example.target");
+        source.put("timingObservation", "TIMER_STALLED");
+        source.put("recentRestInterrupted", true);
 
         assertTrue(source.has("versionName"));
         assertEquals("1.0.0", source.optString("versionName"));
@@ -45,6 +47,8 @@ public class NativeFlowDataManagerDiagnosticsTest {
         assertEquals(2, shared.optInt("targetCount"));
         assertFalse(shared.has("runtimeTracking"));
         assertFalse(shared.has("lastUsageEventAt"));
+        assertFalse(shared.has("timingObservation"));
+        assertFalse(shared.has("recentRestInterrupted"));
         assertFalse(shared.has("latestEventAt"));
         assertFalse(shared.has("graceUntil"));
         assertFalse(shared.has("wechatInVideoChannel"));

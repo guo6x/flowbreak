@@ -91,8 +91,17 @@ public final class NativeFlowDataManager {
         // needed to distinguish a native cancellation from stale WebView UI.
         result.put("persistedBlockState", prefs.getString("blockState", "IDLE"));
         result.put("persistedRestSessionPresent",
-                prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L) > 0L
+                prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L) > 0L
+                && prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L) > 0L
                 && prefs.getLong(FlowForegroundService.PREF_REST_REQUIRED_MS, 0L) > 0L);
+        result.put("timingObservation", FlowForegroundService.timingObservation(prefs));
+        result.put("restCancellationPending", FlowServiceStateStore.isAutomaticRestCancellationPending(
+                prefs, prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L)));
+        long interruptedAt = prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_AT, 0L);
+        long sinceInterrupted = System.currentTimeMillis() - interruptedAt;
+        result.put("recentRestInterrupted", interruptedAt > 0L && sinceInterrupted >= 0L
+                && sinceInterrupted <= 600_000L && prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L)
+                > prefs.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
         result.put("sessionSeconds", FlowForegroundService.getSessionSeconds());
         result.put("graceUntil", FlowForegroundService.getGraceUntil());
         result.put("monitoringConfigured", prefs.getBoolean("serviceConfigured", false));
@@ -103,8 +112,7 @@ public final class NativeFlowDataManager {
         result.put("eventCount", dao.eventCount());
         result.put("usageRowCount", dao.usageRowCount());
         result.put("latestEventAt", dao.latestEventAt());
-        result.put("protectionIntegrityFailureReason",
-                FlowForegroundService.getProtectionIntegrityFailureReason());
+        result.put("protectionIntegrityFailureReason", runtimeHealth.integrityFailureReason);
         result.put("liveUsageQueryFailureCount",
                 FlowForegroundService.getLiveUsageQueryFailureCount());
         result.put("lastLiveUsageQueryFailureClass",
@@ -145,13 +153,36 @@ public final class NativeFlowDataManager {
      * 包含 settings、usage、dailySummaries、events、progress、webCache。
      */
     public String exportJson(JSObject uiData, SharedPreferences prefs) {
+        return exportRows(uiData, prefs, false).toString();
+    }
+
+    JSObject portableRows(JSObject profile, SharedPreferences prefs) {
+        JSObject cache = new JSObject();
+        JSObject person = new JSObject();
+        for (String key : Arrays.asList("name", "type", "dailyGoal", "selectedBackground")) {
+            person.put(key, profile.opt(key));
+        }
+        cache.put("profile", person);
+        FlowDatabase database = FlowDatabase.get(context);
+        return database.runInTransaction(() -> exportRows(cache, prefs, true));
+    }
+
+    private JSObject exportRows(JSObject uiData, SharedPreferences prefs, boolean portable) {
         FlowDao dao = FlowDatabase.get(context).flowDao();
+        if (portable) {
+            BackupFile.checkCounts(dao.usageRowCount(), dao.summaryCount(), dao.portableEventCount());
+            UsageCheckpoint.read(prefs).apply(dao);
+        }
         JSObject root = new JSObject();
         root.put("formatVersion", 2);
         root.put("exportedAt", new Date().toString());
         root.put("channel", BuildConfig.CHANNEL);
         JSObject settings = new JSObject();
-        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+        if (portable) {
+            settings.put("targetApps", new JSONArray(PreferenceUtils.getMigratedTargetApps(prefs)));
+            settings.put("limitMinutes", prefs.getInt("limitMinutes", 25));
+            settings.put("restDuration", prefs.getInt("restDuration", 180));
+        } else for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             Object value = entry.getValue();
             if (value instanceof Set) {
                 JSArray values = new JSArray();
@@ -190,7 +221,8 @@ public final class NativeFlowDataManager {
         }
         root.put("dailySummaries", summaries);
         JSArray events = new JSArray();
-        for (FlowEventEntity item : dao.allEvents()) {
+        for (FlowEventEntity item : portable ? dao.portableEvents() : dao.allEvents()) {
+            if (BackupRestore.RECEIPT.equals(item.type)) continue;
             JSObject row = new JSObject();
             row.put("id", item.id);
             row.put("timestamp", item.timestamp);
@@ -198,7 +230,7 @@ public final class NativeFlowDataManager {
             row.put("packageName", item.packageName);
             row.put("activity", item.activity);
             row.put("durationSeconds", item.durationSeconds);
-            row.put("metadata", item.metadata);
+            if (!portable) row.put("metadata", item.metadata);
             events.put(row);
         }
         root.put("events", events);
@@ -207,10 +239,10 @@ public final class NativeFlowDataManager {
         progressJson.put("points", progress == null ? 0 : progress.points);
         progressJson.put("streak", progress == null ? 0 : progress.streak);
         progressJson.put("lastRestDay", progress == null ? "" : progress.lastRestDay);
-        progressJson.put("achievements", progress == null ? "[]" : progress.achievementsJson);
+        if (!portable) progressJson.put("achievements", progress == null ? "[]" : progress.achievementsJson);
         root.put("progress", progressJson);
         root.put("webCache", uiData == null ? new JSObject() : uiData);
-        return root.toString();
+        return root;
     }
 
     /**

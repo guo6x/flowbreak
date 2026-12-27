@@ -51,7 +51,29 @@ export interface NativeProtectionStatus {
   permissions: PermissionState;
 }
 
+export interface RestoreResult {
+  id: string;
+  profile: import('./storage').UserProfile;
+  points?: number;
+  streak?: number;
+}
+
+export interface BackupPreview {
+  token: string;
+  channel: 'play' | 'domestic';
+  checked: boolean;
+  apps: number;
+  skipped: number;
+  usage: number;
+  days: number;
+  events: number;
+  limitMinutes: number;
+  restDuration: number;
+}
+
 export interface NativeSettings {
+  migrated?: boolean;
+  restored?: RestoreResult;
   limitMinutes: number;
   restDuration: number;
   allowEmergencyUnlock: boolean;
@@ -181,7 +203,8 @@ export interface NativeFlowPlugin {
     graceUntil: number;
     remainingToday: number;
   }>;
-  getLaunchableApps(): Promise<{ apps: LaunchableApp[] }>;
+  getLaunchableApps(options?: { includeIcons: boolean }): Promise<{ apps: LaunchableApp[] }>;
+  getAppIcons(options: { packageNames: string[] }): Promise<Record<string, string>>;
   saveTargetApps(options: { packageNames: string[] }): Promise<void>;
   saveSettings(options: Partial<{
     limitMinutes: number;
@@ -249,6 +272,10 @@ export interface NativeFlowPlugin {
     state: BlockState;
     persistedBlockState?: BlockState;
     persistedRestSessionPresent?: boolean;
+    timingObservation?: 'NO_RECENT_SAMPLE' | 'TIMER_STALLED' | 'TIMER_MOVED' | 'REST_DELAYED' | 'REST_IDLE' | 'REST_PENDING' | 'REST_VERIFIED';
+    restCancellationPending?: boolean;
+    recentRestInterrupted?: boolean;
+    coreRuntimeHealthReason?: string;
     sessionSeconds: number;
     graceUntil: number;
     monitoringConfigured: boolean;
@@ -272,6 +299,12 @@ export interface NativeFlowPlugin {
   }): Promise<{ migrated: boolean; version: number }>;
   exportLocalData(options?: { uiData?: Record<string, unknown> }): Promise<{ json: string }>;
   shareLocalData(options?: { uiData?: Record<string, unknown> }): Promise<void>;
+  createBackup(options: { profile: Pick<import('./storage').UserProfile, 'name' | 'type' | 'dailyGoal' | 'selectedBackground'> }): Promise<{ cancelled?: boolean; bytes?: number }>;
+  chooseBackup(): Promise<{ cancelled: true } | BackupPreview>;
+  discardBackup(options: { token: string }): Promise<void>;
+  restoreBackup(options: { token: string }): Promise<RestoreResult>;
+  acknowledgeBackup(options: { id: string }): Promise<void>;
+  reportReady(): Promise<void>;
   clearLocalData(): Promise<void>;
   getBuildInfo(): Promise<{
     versionName: string;

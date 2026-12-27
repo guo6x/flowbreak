@@ -154,26 +154,26 @@ export default function BlockingSettings() {
 
       <fieldset disabled={loading || loadFailed || saving} aria-busy={loading} className={`space-y-4 border-0 p-0 min-w-0 ${loading || loadFailed ? 'opacity-60' : ''}`}>
         <section className="card p-4 min-[360px]:p-5" aria-labelledby="blocking-limit-label">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <label id="blocking-limit-label" htmlFor="blocking-limit" className="text-[16px] font-semibold">共享连续限额</label>
-            <span className="text-primary text-[20px] font-bold tabular-nums">{limit} 分钟</span>
+            <span className="text-primary text-[20px] font-bold tabular-nums whitespace-nowrap">{limit} 分钟</span>
           </div>
           <p className="text-[14px] text-gray-600 mt-2">所有受限应用共享计时，切换应用不重置。</p>
           <input id="blocking-limit" aria-describedby="blocking-limit-help" aria-valuetext={`${limit} 分钟`} type="range" min="5" max="90" step="5" value={limit} onChange={e => setLimit(Number(e.target.value))} className="w-full h-[44px] mt-2 accent-primary cursor-pointer" />
           <div className="flex justify-between text-[13px] text-gray-500 mb-4"><span>5 分钟</span><span>90 分钟</span></div>
           <p id="blocking-limit-help" className="text-[13px] text-gray-600 mb-3">到达限额的 80% 和 100% 时提醒，120% 时阻断。</p>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1 min-[360px]:gap-2">
             <div role="group" aria-label="轻提醒时间" className="rounded-xl bg-primary/5 px-1 py-3 text-primary text-center">
-              <p className="text-[18px] font-semibold whitespace-nowrap">{times.perceptionMinutes}<span className="text-[12px] font-normal ml-0.5">分钟</span></p>
-              <p className="text-[13px] mt-1 whitespace-nowrap">轻提醒</p>
+              <p className="text-[18px] font-semibold">{times.perceptionMinutes}<span className="text-[12px] font-normal ml-0.5 inline-block">分钟</span></p>
+              <p className="text-[13px] mt-1">轻提醒</p>
             </div>
             <div role="group" aria-label="强提醒时间" className="rounded-xl bg-secondary/5 px-1 py-3 text-[#24647d] text-center">
-              <p className="text-[18px] font-semibold whitespace-nowrap">{times.cognitionMinutes}<span className="text-[12px] font-normal ml-0.5">分钟</span></p>
-              <p className="text-[13px] mt-1 whitespace-nowrap">强提醒</p>
+              <p className="text-[18px] font-semibold">{times.cognitionMinutes}<span className="text-[12px] font-normal ml-0.5 inline-block">分钟</span></p>
+              <p className="text-[13px] mt-1">强提醒</p>
             </div>
             <div role="group" aria-label="暂停访问时间" className="rounded-xl bg-accent/10 px-1 py-3 text-gray-700 text-center">
-              <p className="text-[18px] font-semibold whitespace-nowrap">{times.blockedMinutes}<span className="text-[12px] font-normal ml-0.5">分钟</span></p>
-              <p className="text-[13px] mt-1 whitespace-nowrap">暂停访问</p>
+              <p className="text-[18px] font-semibold">{times.blockedMinutes}<span className="text-[12px] font-normal ml-0.5 inline-block">分钟</span></p>
+              <p className="text-[13px] mt-1">暂停访问</p>
             </div>
           </div>
         </section>

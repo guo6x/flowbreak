@@ -96,7 +96,7 @@ export default function Profile() {
       items: [
         { icon: BookOpen, label: '使用指南', color: '#247353', action: () => navigate('/help') },
         { icon: Activity, label: '效果验证与运行诊断', desc: '近 7 天', color: '#7C7893', action: () => navigate('/validation') },
-        { icon: Shield, label: '隐私与数据', desc: '导出 · 清除 · 许可', color: '#367C98', action: () => navigate('/privacy') },
+        { icon: Shield, label: '隐私与数据', desc: '备份 · 清除 · 许可', color: '#367C98', action: () => navigate('/privacy') },
       ],
     },
   ];

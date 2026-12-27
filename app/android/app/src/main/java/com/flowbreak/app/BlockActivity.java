@@ -26,6 +26,7 @@ public class BlockActivity extends Activity {
         prompt = new BlockPromptView(this, getIntent().getStringExtra("blockedPackage"),
                 prefs.getLong("sessionMs", 0L), prefs.getBoolean("allowEmergencyUnlock", true));
         prompt.rest.setOnClickListener(v -> {
+            prompt.cancelHold();
             // The activity may outlive the monitor tick that caused it to be
             // shown. Revalidate immediately before entering RestMode so a
             // stale persisted BLOCKED state cannot become RESTING.

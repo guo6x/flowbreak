@@ -12,6 +12,8 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageView;
@@ -26,6 +28,9 @@ final class BlockPromptView extends ScrollView {
     private final Handler main = new Handler(Looper.getMainLooper());
     private long holdUntil;
     private boolean submitting;
+    private boolean assisted;
+    private boolean readyToConfirm;
+    private boolean keyHeld;
     private Runnable onHeld;
     final Button rest;
     final TextView emergency;
@@ -79,6 +84,26 @@ final class BlockPromptView extends ScrollView {
         emergency.setMinHeight(dp(64));
         emergency.setPadding(dp(8), dp(18), dp(8), dp(14));
         emergency.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        emergency.setFocusable(true);
+        emergency.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+        emergency.setOnClickListener(v -> assistedAction());
+        emergency.setOnKeyListener(this::handleKey);
+        emergency.setOnFocusChangeListener((view, focus) -> { if (!focus) cancelHold(); });
+        emergency.setAccessibilityDelegate(new AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName(Button.class.getName());
+                String action = readyToConfirm ? "确认紧急使用" : assisted ? "取消等待"
+                        : "开始等待 10 秒，结束后再次确认紧急使用";
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                        AccessibilityNodeInfo.ACTION_CLICK, action));
+            }
+
+            @Override public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+                if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS) cancelHold();
+                return super.performAccessibilityAction(host, action, args);
+            }
+        });
         emergency.setOnTouchListener(this::handleHold);
         content.addView(emergency, width, LayoutParams.WRAP_CONTENT);
         setEmergencyAllowed(allowEmergency);
@@ -91,17 +116,53 @@ final class BlockPromptView extends ScrollView {
         emergency.setVisibility(allowed ? VISIBLE : GONE);
     }
 
-    // Count against uptime, like Handler itself. Releasing cancels the one
-    // pending callback, even when a scroll or a second pointer interrupts it.
+    // Screen readers and switch access send an accessibility click instead of
+    // holding a pointer. Waiting never grants access without a separate confirmation.
+    private void assistedAction() {
+        if (submitting || emergency.getVisibility() != VISIBLE) return;
+        if (readyToConfirm) {
+            main.removeCallbacks(expireConfirmation);
+            readyToConfirm = assisted = false;
+            submit();
+        } else if (holdUntil != 0L) {
+            cancelHold();
+        } else {
+            assisted = true;
+            startHold();
+        }
+    }
+
+    private final Runnable expireConfirmation = this::cancelHold;
+
+    private void startHold() {
+        if (holdUntil != 0L || readyToConfirm) return;
+        holdUntil = SystemClock.uptimeMillis() + HOLD_MS;
+        refreshHold.run();
+    }
+
+    private boolean handleKey(View view, int code, KeyEvent event) {
+        if (code != KeyEvent.KEYCODE_ENTER && code != KeyEvent.KEYCODE_DPAD_CENTER
+                && code != KeyEvent.KEYCODE_SPACE && code != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+        if (submitting || view.getVisibility() != VISIBLE) return true;
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            if (assisted) {
+                view.performClick();
+            } else if (holdUntil == 0L) {
+                keyHeld = true;
+                startHold();
+            }
+        } else if (event.getAction() == KeyEvent.ACTION_UP && keyHeld) cancelHold();
+        return true;
+    }
+
+    // Pointer-up, scrolling and multi-touch must cancel rather than click.
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     private boolean handleHold(View view, MotionEvent event) {
         if (submitting || emergency.getVisibility() != VISIBLE) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (holdUntil == 0L) {
-                    holdUntil = SystemClock.uptimeMillis() + HOLD_MS;
-                    refreshHold.run();
-                }
+                if (assisted || keyHeld) cancelHold();
+                startHold();
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (event.getX() < 0 || event.getX() > view.getWidth()
@@ -118,17 +179,30 @@ final class BlockPromptView extends ScrollView {
             if (holdUntil == 0L) return;
             long remaining = holdUntil - SystemClock.uptimeMillis();
             if (remaining > 0L) {
-                emergency.setText("继续按住 " + (remaining + 999L) / 1000L + " 秒 · 松开取消");
+                long seconds = (remaining + 999L) / 1000L;
+                emergency.setText(assisted ? "还需等待 " + seconds + " 秒 · 再次激活可取消"
+                        : "继续按住 " + seconds + " 秒 · 松开取消");
                 main.postDelayed(this, Math.min(remaining, 1_000L));
                 return;
             }
             holdUntil = 0L;
-            if (onHeld == null) return;
-            submitting = true;
-            emergency.setText("正在确认紧急使用…");
-            onHeld.run();
+            if (assisted) {
+                readyToConfirm = true;
+                emergency.setText("确认紧急使用 5 分钟 · 30 秒后取消");
+                main.postDelayed(expireConfirmation, 30_000L);
+            } else {
+                keyHeld = false;
+                submit();
+            }
         }
     };
+
+    private void submit() {
+        if (onHeld == null || submitting || emergency.getVisibility() != VISIBLE) return;
+        submitting = true;
+        emergency.setText("正在确认紧急使用…");
+        onHeld.run();
+    }
 
     void unlockFailed() {
         submitting = false;
@@ -136,10 +210,17 @@ final class BlockPromptView extends ScrollView {
     }
 
     void cancelHold() {
-        if (holdUntil == 0L) return;
+        if (holdUntil == 0L && !readyToConfirm && !assisted && !keyHeld) return;
         holdUntil = 0L;
+        assisted = readyToConfirm = keyHeld = false;
+        main.removeCallbacks(expireConfirmation);
         main.removeCallbacks(refreshHold);
         emergency.setText(HOLD_HINT);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) cancelHold();
     }
 
     @Override protected void onDetachedFromWindow() {

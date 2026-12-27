@@ -129,7 +129,7 @@ export default function ProfilePreferences() {
         <Target size={18} className="text-primary" aria-hidden="true" />
         每日目标
       </h2>
-      <div className="grid grid-cols-3 gap-2 mb-3" role="group" aria-label="每日目标">
+      <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-2 mb-3" role="group" aria-label="每日目标">
         {goalOptions.map((goal) => (
           <button
             key={goal}

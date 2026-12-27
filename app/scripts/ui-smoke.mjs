@@ -8,18 +8,19 @@ import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { chromium } from 'playwright';
 import { checkOemGuidance } from './oem-guidance-fixture.mjs';
+import { checkAccessibleScreens } from './accessibility-fixture.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const arg = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : null; };
 const url = arg('--url') ?? 'http://127.0.0.1:4175';
 const output = path.resolve(root, arg('--out') ?? '../.tmp/ui-smoke');
-const routes = ['/onboarding', '/permissions', '/personalize', '/dashboard', '/stats', '/profile', '/profile-preferences', '/target-apps', '/blocking-settings', '/privacy', '/validation', '/help', '/rest'];
+const routes = ['/onboarding', '/permissions', '/personalize', '/dashboard', '/stats', '/profile', '/profile-preferences', '/target-apps', '/blocking-settings', '/privacy', '/backup', '/validation', '/help', '/rest'];
 const expectedHeadings = {
   '/onboarding': '刷了多久，心里有数', '/permissions': '开始保护前需要两项权限',
   '/personalize': '设置你的保护规则', '/dashboard': '把时间，留给自己',
   '/stats': '使用统计', '/profile': '我的', '/profile-preferences': '偏好设置',
   '/target-apps': '受限应用', '/blocking-settings': '阻断设置',
-  '/privacy': '隐私与本地数据', '/validation': '效果与运行诊断',
+  '/privacy': '隐私与本地数据', '/backup': '备份与恢复', '/validation': '效果与运行诊断',
   '/help': '使用指南', '/rest': /眼部放松|身体拉伸|深呼吸/,
 };
 const sizes = [{ width: 320, height: 740 }, { width: 393, height: 852 }, { width: 1280, height: 900 }];
@@ -52,6 +53,7 @@ async function assertFreshWebBuild() {
   const distPath = path.join(root, 'dist/index.html');
   const distStat = await stat(distPath);
   const sourceFiles = [
+    path.join(root, 'scripts/webview-styles.ts'),
     ...await collectBuildInputs(path.join(root, 'src')),
     ...await collectBuildInputs(path.join(root, 'public')),
   ];
@@ -314,7 +316,7 @@ try {
     }
     await context.close();
   }
-  await checkOemGuidance(browser, url, output, page => {
+  for (const check of [checkOemGuidance, checkAccessibleScreens]) await check(browser, url, output, page => {
     page.on('pageerror', error => pageErrors.push(String(error)));
     page.on('console', message => {
       if (message.type() === 'error') consoleErrors.push(`${page.url()}: ${message.text()}`);

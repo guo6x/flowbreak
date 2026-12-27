@@ -115,6 +115,12 @@ public final class FlowRepository {
         );
     }
 
+    // A paused service can still have an earlier event queued. Drain that queue
+    // on the backup worker before taking a consistent Room snapshot.
+    void awaitWrites() throws Exception {
+        executor.submit(() -> {}).get();
+    }
+
     public void clearAllBlocking() throws Exception {
         Future<?> clear = executor.submit(dao::clearAll);
         clear.get();

@@ -93,7 +93,7 @@
     opacity: 0.65;
   }
 
-  :where(p, h1, h2, h3, button, label) {
+  :where(p, h1, h2, h3, button, label, dd, dt, a) {
     overflow-wrap: anywhere;
   }
 
@@ -130,6 +130,8 @@
 
 .brand-wordmark {
   color: var(--color-primary-dark);
+  white-space: nowrap;
+  -webkit-text-size-adjust: none;
   font-size: 22px;
   font-weight: 750;
   letter-spacing: -0.055em;
@@ -177,6 +179,7 @@
   border-radius: 18px;
   padding: 14px 32px;
   font-size: 16px;
+  line-height: 1.5;
   font-weight: 600;
   min-height: 48px;
   cursor: pointer;

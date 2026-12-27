@@ -72,7 +72,7 @@ export default function TargetApps() {
         return;
       }
       const [launchable, settings] = await Promise.all([
-        nativeRead(NativeFlow.getLaunchableApps(), 20_000),
+        nativeRead(NativeFlow.getLaunchableApps({ includeIcons: false }), 20_000),
         nativeRead(NativeFlow.loadSettings()),
       ]);
       setApps(launchable.apps);
@@ -108,7 +108,7 @@ export default function TargetApps() {
     }
     try {
       const [launchable, settings] = await Promise.all([
-        nativeRead(NativeFlow.getLaunchableApps(), 20_000),
+        nativeRead(NativeFlow.getLaunchableApps({ includeIcons: false }), 20_000),
         nativeRead(NativeFlow.loadSettings()),
       ]);
       // A failed reload may still have persisted an empty or changed list.
@@ -140,6 +140,43 @@ export default function TargetApps() {
       (!keyword || app.label.toLowerCase().includes(keyword) || app.packageName.toLowerCase().includes(keyword))
     );
   }, [apps, query, onlySelected, selectedSet]);
+
+  const list = useRef<HTMLDivElement>(null);
+  const [icons, setIcons] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (loading || !list.current || !Capacitor.isNativePlatform()
+        || typeof IntersectionObserver === 'undefined' || typeof NativeFlow.getAppIcons !== 'function') return;
+    let active = true;
+    const pending = new Set<string>();
+    let fetching = false;
+    const flush = async () => {
+      if (fetching || !active) return;
+      fetching = true;
+      while (active && pending.size) {
+        const batch = Array.from(pending).slice(0, 12);
+        batch.forEach(name => pending.delete(name));
+        try {
+          const result = await nativeRead(NativeFlow.getAppIcons({ packageNames: batch }));
+          if (active) setIcons(current => ({ ...current, ...result }));
+        } catch {
+          // A placeholder already identifies each row, even after an uninstall.
+        }
+      }
+      fetching = false;
+    };
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const name = (entry.target as HTMLElement).dataset.icon;
+        if (!name) continue;
+        if (!entry.isIntersecting) { pending.delete(name); continue; }
+        pending.add(name);
+        observer.unobserve(entry.target);
+      }
+      void flush();
+    }, { rootMargin: '160px' });
+    list.current.querySelectorAll('[data-icon]').forEach(el => observer.observe(el));
+    return () => { active = false; observer.disconnect(); };
+  }, [filtered, loading]);
 
   const unavailable = useMemo(() => {
     if (loading || loadFailed) return [];
@@ -192,7 +229,7 @@ export default function TargetApps() {
     <div
       className="full-screen px-4 min-[360px]:px-5 pt-5 sm:px-8"
       style={{
-        paddingBottom: error ? "calc(8rem + 22dvh + env(safe-area-inset-bottom))" : "calc(6rem + env(safe-area-inset-bottom))",
+        paddingBottom: error ? "calc(8rem + 22vh + env(safe-area-inset-bottom))" : "calc(6rem + env(safe-area-inset-bottom))",
       }}
     >
       <div className="flex items-center gap-3 mb-5">
@@ -283,22 +320,24 @@ export default function TargetApps() {
         </button>
       )}
       {!loading && apps.length > 0 && (
-        <div className="card overflow-hidden">
+        <div ref={list} className="card overflow-hidden">
           {filtered.map((app) => {
             const active = selectedSet.has(app.packageName);
+            const icon = app.iconDataUri || icons[app.packageName];
             return (
               <button
                 key={app.packageName}
+                data-icon={icon ? undefined : app.packageName}
                 onClick={() => toggle(app.packageName)}
                 disabled={saving}
                 aria-pressed={active}
                 aria-label={app.label}
                 className={`w-full min-h-[68px] flex items-center gap-3 px-4 py-3 border-b border-gray-300/30 last:border-b-0 text-left transition-colors ${active ? "bg-primary/[0.04]" : "hover:bg-gray-50"}`}
               >
-                {app.iconDataUri ? (
+                {icon ? (
                   <img
-                    src={app.iconDataUri}
-                    alt=""
+                    src={icon}
+                    alt="" decoding="async" loading="lazy"
                     className="w-10 h-10 shrink-0 rounded-[14px]"
                   />
                 ) : (

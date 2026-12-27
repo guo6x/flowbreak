@@ -28,6 +28,35 @@ beforeEach(() => {
 });
 
 describe('ValidationAndDiagnostics', () => {
+  it.each([
+    [{ timingObservation: 'NO_RECENT_SAMPLE' }, '等待一次实际使用'],
+    [{ timingObservation: 'TIMER_STALLED', serviceAlive: false }, '连续使用时计时没有推进'],
+    [{ timingObservation: 'TIMER_MOVED' }, '最近观察到计时推进'],
+    [{ state: 'RESTING', persistedBlockState: 'IDLE' }, '休息状态尚未对上'],
+    [{ state: 'RESTING', timingObservation: 'REST_VERIFIED' }, '休息进度已核对'],
+    [{ state: 'RESTING', timingObservation: 'REST_DELAYED' }, '休息核对有延迟'],
+    [{ state: 'RESTING', restCancellationPending: true }, '休息中断，正在保存结果'],
+    [{ protectionIntegrityFailureReason: 'CHECKPOINT_WRITE_FAILED' }, '计时记录连续保存失败'],
+    [{ state: 'GRACE', timingObservation: 'TIMER_STALLED' }, '正在访问窗口内'],
+    [{ state: 'IDLE', recentRestInterrupted: true }, '最近一次休息已中断'],
+  ])('根据真实证据判断状态 %o', async (overrides, label) => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...diagnostics, ...overrides });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新检查' })).toBeEnabled();
+  });
+
+  it('权限恢复后可以复查，状态更新不自动开启保护', async () => {
+    mocks.diagnostics.mockResolvedValueOnce({ ...diagnostics, permissions: { hasUsageStats: false, hasOverlay: true } });
+    render(<ValidationAndDiagnostics />);
+    fireEvent.click(await screen.findByRole('button', { name: '检查权限' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/permissions');
+    mocks.diagnostics.mockResolvedValueOnce({ ...diagnostics, serviceAlive: false });
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    fireEvent.click(await screen.findByRole('button', { name: '回首页检查保护' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/dashboard');
+  });
+
   it('never presents fake Android service health in the browser preview', async () => {
     mocks.native.mockReturnValue(false);
     render(<ValidationAndDiagnostics />);

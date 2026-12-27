@@ -59,6 +59,26 @@ public abstract class FlowDao {
     @Query("SELECT * FROM flow_events ORDER BY timestamp ASC")
     abstract List<FlowEventEntity> allEvents();
 
+    @Query("SELECT COUNT(*) FROM daily_summary")
+    abstract int summaryCount();
+
+    @Query("SELECT COUNT(*) FROM flow_events WHERE type NOT IN ('migration', 'restore_pending')")
+    abstract int portableEventCount();
+
+    @Query("SELECT id, timestamp, type, packageName, activity, durationSeconds, '' AS metadata, "
+            + "NULL AS idempotencyKey FROM flow_events WHERE type NOT IN ('migration', 'restore_pending') "
+            + "ORDER BY timestamp, id")
+    abstract List<FlowEventEntity> portableEvents();
+
+    @Query("SELECT metadata FROM flow_events WHERE type = 'restore_pending' AND idempotencyKey = :key")
+    abstract String restoreReceipt(String key);
+
+    @Query("DELETE FROM flow_events WHERE type = 'restore_pending'")
+    abstract void clearRestoreReceipts();
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract void replaceSummary(DailySummaryEntity summary);
+
     @Query("SELECT COUNT(*) FROM flow_events WHERE type = :type AND timestamp >= :since")
     abstract int countEventsSince(String type, long since);
 

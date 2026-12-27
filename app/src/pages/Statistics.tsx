@@ -192,11 +192,11 @@ export default function Statistics() {
             <p className="mt-1.5 text-[13px] text-gray-500">{period === 0 ? '今日零点至现在' : `截至今日的最近 ${PERIODS[period].days} 天`}</p>
             <div className="mt-5 grid grid-cols-2 gap-3 border-t border-gray-100 pt-4">
               <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-secondary/8 text-secondary"><Moon size={17} aria-hidden="true" /></span>
+                <span className="hidden min-[360px]:flex h-9 w-9 items-center justify-center rounded-xl bg-secondary/8 text-secondary"><Moon size={17} aria-hidden="true" /></span>
                 <div><p className="text-[13px] text-gray-500">完成休息</p><p className="text-[18px] font-semibold text-gray-900">{totalRest}<span className="ml-1 text-[13px] font-normal text-gray-500">次</span></p></div>
               </div>
               <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/8 text-primary"><Shield size={17} aria-hidden="true" /></span>
+                <span className="hidden min-[360px]:flex h-9 w-9 items-center justify-center rounded-xl bg-primary/8 text-primary"><Shield size={17} aria-hidden="true" /></span>
                 <div><p className="text-[13px] text-gray-500">干预记录</p><p className="text-[18px] font-semibold text-gray-900">{totalIntervention}<span className="ml-1 text-[13px] font-normal text-gray-500">次</span></p></div>
               </div>
             </div>

@@ -175,6 +175,37 @@ public class NativeFlowTargetAppsConfigurationTest {
         assertTrue(preferences.getBoolean("monitoringEnabled", false));
     }
 
+    @Test public void returningFromSettingsCanRetryAMissedLaunchOnlyOnce() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.failServiceAction = true;
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        plugin.failServiceAction = false;
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertEquals(FlowForegroundService.ACTION_RELOAD,
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getAction());
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void aNewPauseWinsWhileUsagePermissionIsBeingRepaired() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
     @Test public void freshTargetSelectionDoesNotGrantBootActivationEligibility() {
         RecordingCall call = saveTargets(TARGET);
 
