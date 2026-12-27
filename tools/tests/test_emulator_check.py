@@ -5,13 +5,35 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import emulator_check as lab
 
 
 class LabTest(unittest.TestCase):
+    @patch("emulator_check.time.sleep")
+    def test_setup_waits_for_onboarding_before_any_permission_change(self, _sleep):
+        skip = ("跳过", 1, 2, 40, 60)
+        for inventories in ([[]] * 5, [[skip, skip]]):
+            device = Mock(api=36)
+            device.shell.return_value = "Physical size: 720x1520"
+            device.controls.side_effect = inventories
+            with self.assertRaises(RuntimeError):
+                lab.Lab.setup(device, "domestic", "test")
+            device.shell.assert_called_once_with("wm", "size")
+            device.tap.assert_not_called()
+
+        device = Mock(api=36)
+        device.shell.return_value = "Physical size: 720x1520"
+        device.controls.side_effect = [[], [], [skip]]
+        device.tap.side_effect = RuntimeError("stop after first tap")
+        with self.assertRaisesRegex(RuntimeError, "stop after first tap"):
+            lab.Lab.setup(device, "domestic", "test")
+        device.foreground.assert_called_once_with(lab.PACKAGES["domestic"])
+        device.tap.assert_called_once_with(lab.PACKAGES["domestic"], "跳过")
+        self.assertEqual(device.controls.call_count, 3)
+
     def test_only_the_exact_activity_or_overlay_owner_counts(self):
         window = "mCurrentFocus=Window{aaa u0 com.flowbreak.app.cn}"
         self.assertTrue(lab.focused(window, "com.flowbreak.app.cn"))
@@ -49,6 +71,16 @@ class LabTest(unittest.TestCase):
             </hierarchy>"""
         self.assertEqual([("Clock", 21, 32, 50, 60)], lab.controls(tree))
 
+    def test_same_label_within_a_clock_button_is_one_choice_but_two_buttons_are_ambiguous(self):
+        tree = """<hierarchy>
+          <node text="Clock" clickable="true" enabled="true" bounds="[34,609][686,741]">
+              <node text="Clock" clickable="false" enabled="true" bounds="[159,631][591,675]"/>
+          </node>
+        </hierarchy>"""
+        self.assertEqual([("Clock", 34, 609, 686, 741)], lab.controls(tree))
+        other = '<node text="Clock" clickable="true" enabled="true" bounds="[34,750][686,881]"/>'
+        self.assertEqual(2, len(lab.controls(tree.replace("</hierarchy>", other + "</hierarchy>"))))
+
     def test_only_sanitized_session_evidence_leaves_the_emulator(self):
         raw = """<map><string name="blockState">RESTING</string>
            <long name="sessionMs" value="14000"/>
@@ -85,20 +117,55 @@ class LabTest(unittest.TestCase):
       uid=10345
         st=1 rb=100 rp=10 tb=50 tp=10
     """
+    def test_only_idle_emulator_lock_is_accepted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            lock = directory / "multiinstance.lock"
+            lock.touch()
+            lab.check_avd_locks(directory)
+            (directory / "hardware-qemu.ini.lock").touch()
+            with self.assertRaisesRegex(RuntimeError, "AVD still locked"):
+                lab.check_avd_locks(directory)
+
+    def test_exact_package_uid_only(self):
+        rows = "package:com.flowbreak.app.cn uid:10456\npackage:com.flowbreak.app uid:10345"
+        self.assertEqual(10345, lab.package_uid(rows, lab.PACKAGES["play"]))
+        self.assertEqual(10456, lab.package_uid(rows, lab.PACKAGES["domestic"]))
+        for broken in ("", rows.replace("10345", "999"), rows + "\n" + rows):
+            with self.assertRaises(RuntimeError):
+                lab.package_uid(broken, lab.PACKAGES["play"])
 
     def evidence(self):
-        sample = dict(counters=lab.network_snapshot(self.STATS, self.UID), uids=self.UID,
-                      packages={"play": "trial", "domestic": "trial"})
+        sample = dict(source="1" * 40, api=36, counters=lab.network_snapshot(self.STATS, self.UID), uids=self.UID,
+                      packages={"play": "trial", "domestic": "trial"},
+                      apks={"play": "a" * 64, "domestic": "b" * 64}, running=[], foreground=None)
         final = copy.deepcopy(sample)
         final["counters"]["other"][2] += 200
         return sample, final
+
+    def test_reject_mixed_network_windows_or_invalid_running_lists(self):
+        first, last = self.evidence()
+        play = dict(first, running=["play"], foreground="play")
+        domestic = dict(first, running=["domestic"], foreground="domestic")
+        for invalid in (dict(first, source=""), dict(first, source="2" * 40), dict(first, api=33),
+                        dict(first, running="play"), dict(first, foreground="unknown")):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                lab.check_network([first, play, invalid, domestic, last])
 
     def test_distinguishes_tagged_and_untagged_data(self):
         sample, final = self.evidence()
         self.assertEqual([0, 0, 0, 0, 1], sample["counters"]["playTagged"])
         self.assertEqual([0, 0, 0, 0, 1], sample["counters"]["domestic"])
         self.assertEqual([120, 4, 64, 2, 1], sample["counters"]["other"])
-        self.assertEqual(2, lab.check_network([sample, final]))
+        play = dict(sample, running=["play"], foreground="play")
+        domestic = dict(sample, running=["domestic"], foreground="domestic")
+        self.assertEqual(4, lab.check_network([sample, play, domestic, final]))
+        for invalid in ([sample, final], [sample, play, final], [play, domestic, final],
+                        [sample, play, dict(domestic, running=[]), final],
+                        [sample, play, domestic, dict(final, apks=dict(final["apks"], play="c"*64))],
+                        [sample, play, domestic, sample]):
+            with self.assertRaises(RuntimeError):
+                lab.check_network(invalid)
 
     def test_missing_control_or_bad_format_cannot_be_reported_as_zero(self):
         for raw in ("", "Permission denied", self.STATS.replace("UID tag stats:", "unknown"),
@@ -110,13 +177,92 @@ class LabTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 lab.check_network(samples)
 
+    def test_incomplete_or_malformed_netstats_cannot_be_mistaken_for_zero(self):
+        for row in ("st=1 rxBytes=10 txBytes=20", "st=1 rb=0 rp=0 tb=0 tp=1x"):
+            with self.assertRaises(RuntimeError):
+                lab.network_snapshot(self.STATS.replace("st=1 rb=0 rp=0 tb=0 tp=0", row), self.UID)
+        for remove in ("uids", "packages"):
+            start, end = self.evidence()
+            start[remove] = end[remove] = {}
+            with self.assertRaises(RuntimeError):
+                lab.check_network([start, end])
+        for malformed in ([], [0, 0, 0, 0], [0, 0, 0, 0, -1], [False, 0, 0, 0, 0]):
+            start, end = self.evidence()
+            end["counters"]["play"] = malformed
+            with self.assertRaises(RuntimeError):
+                lab.check_network([start, end])
+
+    def test_apk_readback_never_accepts_partial_or_different_output(self):
+        device = lab.Lab.__new__(lab.Lab)
+        device.api = 36
+        pkg = lab.PACKAGES["domestic"]
+        with tempfile.TemporaryDirectory() as tmp:
+            device.receipts = Path(tmp)
+            expected = device.receipts / "trial.apk"
+            expected.write_bytes(b"local-binary")
+            device.shell = Mock(return_value="package:/data/app/example/base.apk")
+            for payload, error in ((b"local-", "size"), (b"other-binary", "contents"),
+                                   (b"local-binary", None)):
+                def pull(command, source, dest):
+                    self.assertEqual(command, "pull")
+                    self.assertEqual(source, "/data/app/example/base.apk")
+                    Path(dest).write_bytes(payload)
+
+                device.adb = Mock(side_effect=pull)
+                if error:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        device.installed_apk(pkg, expected)
+                else:
+                    self.assertEqual(device.installed_apk(pkg, expected), expected.read_bytes())
+                device.adb.assert_called_once()
+                self.assertEqual(list(device.receipts.iterdir()), [expected])
+
+            device.api = 24
+            device.bridge, device.serial = "adb", "emulator-5564"
+            with patch.object(lab, "run", return_value=b"local-binary") as execute:
+                self.assertEqual(device.installed_apk(pkg, expected), expected.read_bytes())
+                execute.assert_called_once_with("adb", "-s", device.serial, "exec-out", "cat",
+                                                "/data/app/example/base.apk")
+            device.shell.return_value = "package:/unknown/base.apk"
+            with self.assertRaisesRegex(RuntimeError, "Unexpected installed APK path"):
+                device.installed_apk(pkg, expected)
+
+    def test_performance_limits_the_event_read_and_rejects_app_crashes(self):
+        device = Mock()
+        device.shell.side_effect = ["TOTAL PSS: 90000", "Total frames rendered: 42"] * 4
+        device.adb.side_effect = [
+            "I am_crash: [0,314,com.flowbreak.app.cn,1,other]",
+            "I am_crash: [0,314,com.flowbreak.app,1,error]",
+            "I am_anr: [0,271,com.flowbreak.app:service,1,timeout]",
+            RuntimeError("event buffer unavailable"),
+        ]
+        lab.Lab.performance(device, "play", "unrelated")
+        device.adb.assert_called_once_with("logcat", "-b", "events", "-d", "-v", "epoch",
+                                           "am_anr:V", "am_crash:V", "*:S", timeout=45)
+        self.assertEqual(device.append.call_args.args[1]["anrCrashEvents"], 0)
+        for label in ("crash", "anr"):
+            with self.assertRaisesRegex(RuntimeError, "ANR/crash"):
+                lab.Lab.performance(device, "play", label)
+            self.assertEqual(device.append.call_args.args[1]["anrCrashEvents"], 1)
+        with self.assertRaisesRegex(RuntimeError, "buffer unavailable"):
+            lab.Lab.performance(device, "play", "truncated")
+        self.assertEqual(device.append.call_count, 3)
+
+    def test_clock_must_be_in_foreground_before_observation(self):
+        device = lab.Lab.__new__(lab.Lab)
+        with patch.object(device, "identity"), patch.object(device, "shell", side_effect=[
+                "package:/system/Clock.apk", "Status: ok"]), patch.object(lab.time, "sleep"), \
+                patch.object(device, "foreground", side_effect=RuntimeError("permission dialog")):
+            with self.assertRaisesRegex(RuntimeError, "permission dialog"):
+                device.clock(check_focus=True)
+
     def test_any_app_bytes_or_packets_in_any_sample_prevent_success(self):
         for channel in ("play", "domestic", "playTagged", "domesticTagged"):
             for counter in range(4):
                 start, end = self.evidence()
                 middle = copy.deepcopy(start)
                 middle["counters"][channel][counter] = 1
-                with self.assertRaises(RuntimeError):
+                with self.assertRaisesRegex(RuntimeError, "traffic present"):
                     lab.check_network([start, middle, end])
 
 

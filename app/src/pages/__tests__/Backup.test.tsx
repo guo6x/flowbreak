@@ -18,6 +18,7 @@ const initial = useStore.getState().profile;
 const incoming = { ...initial, name: '小林', targetApps: ['com.example.app'], onboardingDone: true };
 const staged = { token: 'local-only', channel: 'play', checked: true, apps: 1, skipped: 2, usage: 7, events: 4, days: 5, limitMinutes: 25, restDuration: 120 };
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+// React moves focus in an effect after rendering the message. Wait for both.
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -44,7 +45,7 @@ describe('备份与恢复', () => {
   it('只向系统保存白名单资料，不传 Web 缓存或权限', async () => {
     render(<Backup />);
     click('保存到文件');
-    expect(await screen.findByText(/备份已保存/)).toHaveFocus();
+    await waitFor(() => expect(screen.getByText(/备份已保存/)).toHaveFocus());
     expect(mock.save).toHaveBeenCalledWith({ profile: {
       name: initial.name, type: initial.type, selectedBackground: initial.selectedBackground, dailyGoal: initial.dailyGoal,
     } });
@@ -56,7 +57,7 @@ describe('备份与恢复', () => {
     click('选择备份文件');
     expect(await screen.findByText(/没有完整性校验/)).toBeInTheDocument();
     expect(screen.getByText(/将跳过 2 个/)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '确认恢复内容' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('heading', { name: '确认恢复内容' })).toHaveFocus());
     expect(screen.getByText(/取消，保留/)).toBeEnabled();
     click('返回');
     expect(mock.discard).toHaveBeenCalledWith({ token: staged.token });
@@ -76,7 +77,7 @@ describe('备份与恢复', () => {
     const submit = await screen.findByText('确认合并并恢复');
     fireEvent.click(submit);
     fireEvent.click(submit);
-    expect(await screen.findByText(/恢复完成，保护尚未开启/)).toHaveFocus();
+    await waitFor(() => expect(screen.getByText(/恢复完成，保护尚未开启/)).toHaveFocus());
     expect(mock.restore).toHaveBeenCalledTimes(1);
     expect(mock.ack).toHaveBeenCalledWith({ id: 'r1' });
     expect(useStore.getState().isMonitoring).toBe(false);
@@ -89,7 +90,7 @@ describe('备份与恢复', () => {
     render(<Backup />);
     click('选择备份文件');
     fireEvent.click(await screen.findByText('确认合并并恢复'));
-    expect(await screen.findByText(/请先选择受限应用/)).toHaveFocus();
+    await waitFor(() => expect(screen.getByText(/请先选择受限应用/)).toHaveFocus());
     expect(useStore.getState().isMonitoring).toBe(false);
   });
 
@@ -114,7 +115,7 @@ describe('备份与恢复', () => {
     expect(screen.queryByText(/恢复完成/)).toBeNull();
     expect(screen.queryByText('选择备份文件')).toBeNull();
     click('重试同步设置');
-    expect(await screen.findByText(/恢复完成/)).toHaveFocus();
+    await waitFor(() => expect(screen.getByText(/恢复完成/)).toHaveFocus());
     expect(mock.restore).toHaveBeenCalledTimes(1);
     expect(mock.ack).toHaveBeenCalledTimes(2);
   });
@@ -131,7 +132,7 @@ describe('备份与恢复', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('记录已合并');
       expect(mock.ack).not.toHaveBeenCalled();
       click('重试同步设置');
-      expect(await screen.findByText(/恢复完成/)).toHaveFocus();
+      await waitFor(() => expect(screen.getByText(/恢复完成/)).toHaveFocus());
       expect(storage.getProfile()).toEqual(incoming);
       expect(mock.restore).toHaveBeenCalledTimes(1);
       expect(mock.ack).toHaveBeenCalledTimes(1);

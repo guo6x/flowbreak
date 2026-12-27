@@ -53,6 +53,8 @@ async function nativeFixture(context) {
         timingObservation: 'TIMER_STALLED', permissions },
       chooseBackup: { token: 'fixture', apps: 3, skipped: 2, usage: 15, days: 5, events: 22, checked: true,
         channel: 'domestic', limitMinutes: 25, restDuration: 120 }, discardBackup: {},
+      restoreBackup: { id: 'fixture', profile: { name: '测试', onboardingDone: true, targetApps: ['com.example.clock'] } },
+      acknowledgeBackup: {},
     };
     window.androidBridge = {};
     window.Capacitor = {
@@ -86,7 +88,7 @@ export async function checkAccessibleScreens(browser, url, output, observe, reco
       if (route === 'backup') {
         await page.getByRole('button', { name: '选择备份文件' }).click();
         await page.getByText('确认恢复内容').waitFor();
-        assert.equal(await page.evaluate(() => document.activeElement.textContent), '确认恢复内容');
+        await page.locator('h2:focus').filter({ hasText: '确认恢复内容' }).waitFor();
         await page.evaluate(() => window.scrollTo(0, 0));
       }
       await enlarge(page);
@@ -106,7 +108,14 @@ export async function checkAccessibleScreens(browser, url, output, observe, reco
         await confirm.click({ trial: true });
         await page.screenshot({ path: path.join(output, label + '-actions.png') });
         await page.getByRole('button', { name: '取消，保留现状' }).click();
-        await page.getByRole('button', { name: '选择备份文件' }).waitFor();
+        await page.locator('button:focus').filter({ hasText: '选择备份文件' }).waitFor();
+        await page.keyboard.press('Enter');
+        await page.locator('h2:focus').filter({ hasText: '确认恢复内容' }).waitFor();
+        await confirm.click();
+        const feedback = page.locator('[role="status"]:focus').filter({ hasText: '恢复完成，保护尚未开启' });
+        await feedback.waitFor();
+        await feedback.getByRole('button', { name: '前往首页' }).waitFor();
+        await page.screenshot({ path: path.join(output, label + '-restored.png') });
       }
       record({ viewport: 320, route: label, status: 'PASS' });
     } catch (error) {

@@ -8,6 +8,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 import xml.etree.ElementTree as ET
@@ -35,6 +36,21 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def check_avd_locks(directory):
+    # A normally stopped SDK emulator leaves an empty multiinstance.lock on disk.
+    # All other locks block removal. Test the actual file lock without deleting it.
+    for path in directory.glob("*.lock"):
+        require(path.name == "multiinstance.lock" and path.is_file() and not path.is_symlink()
+                and path.stat().st_size == 0, "AVD still locked")
+        with path.open("r+b") as stream:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def usage_snapshot(raw):
     """Only retain state transitions. Never store target packages, tokens or preference dumps."""
     keys = {"blockState", "sessionMs", "leftTargetsAt", "limitMinutes", "restDuration",
@@ -43,7 +59,9 @@ def usage_snapshot(raw):
             "completedRestSessionId", "interruptedRestSessionId", "interruptedRestAt", "graceUntil",
             "checkpointElapsedMs", "checkpointWallMs", "checkpointTargetActive",
             "checkpointInteractionAvailable", "restCheatCancellationPending", "restBeginRequestStatus",
-            "strongBlockingEnabled", "migrationVersion"}
+            "strongBlockingEnabled", "migrationVersion", "graceElapsedEnd", "graceBootCount",
+            "graceDurationMs", "graceRestSessionId", "emergencyUnlockWallAt",
+            "emergencyUnlockMonotonicAt", "emergencyUnlockBoot"}
     data = {}
     for element in ET.fromstring(raw):
         key = element.get("name")
@@ -85,8 +103,8 @@ def network_snapshot(raw, uids):
             channel = uids.get(int(uid[1]))
             bucket = channel + group if channel else ("other" if group == "" else None)
             continue
-        if bucket and re.search(r"\b(?:rb|tb|rp|tp)=", line):
-            row = re.search(r"\brb=(\d+)\s+rp=(\d+)\s+tb=(\d+)\s+tp=(\d+)", line)
+        if bucket and re.search(r"\b(?:st|rb|tb|rp|tp|rxBytes|txBytes)=", line):
+            row = re.search(r"\brb=(\d+)\s+rp=(\d+)\s+tb=(\d+)\s+tp=(\d+)(?:\s|$)", line)
             require(row, "Unknown UID row format")
             for index, count in enumerate([*row.groups(), 1]):
                 counters[bucket][index] += int(count)
@@ -94,10 +112,41 @@ def network_snapshot(raw, uids):
     return counters
 
 
+def package_uid(rows, pkg):
+    matches = re.findall(r"^package:" + re.escape(pkg) + r"\s+uid:(\d+)\s*$", rows, re.M)
+    require(len(matches) == 1 and int(matches[0]) >= 10000, "Cannot establish unique app UID")
+    return int(matches[0])
+
+
 def check_network(samples):
     require(len(samples) >= 2, "Need a baseline and at least one later sample")
     changed = False
+    exercised = set()
+    require(not samples[0].get("running") and not samples[0].get("foreground"),
+            "Establish the baseline before starting either app")
     for sample in samples:
+        require(isinstance(sample.get("source"), str) and re.fullmatch("[0-9a-f]{40}", sample["source"])
+                and sample["source"] == samples[0]["source"], "Missing or changed source")
+        require(type(sample.get("api")) is int and sample["api"] == samples[0]["api"]
+                and 24 <= sample["api"] <= 36, "Missing or changed Android version")
+        require(isinstance(sample.get("running"), list) and set(sample["running"]) <= set(PACKAGES)
+                and "foreground" in sample and (sample["foreground"] is None or sample["foreground"] in PACKAGES),
+                "Invalid process inventory")
+        require(len(sample["uids"]) == 2 and set(sample["uids"].values()) == set(PACKAGES)
+                and all(str(uid).isdigit() and int(uid) >= 10000 for uid in sample["uids"]),
+                "Missing or invalid UID binding")
+        require(set(sample["packages"]) == set(PACKAGES) and all(sample["packages"].values()),
+                "Missing version binding")
+        require(set(sample["apks"]) == set(PACKAGES)
+                and all(re.fullmatch("[0-9a-f]{64}", value) for value in sample["apks"].values())
+                and sample["apks"] == samples[0]["apks"], "Missing or changed APK fingerprint")
+        if sample["foreground"] in sample["running"]:
+            exercised.add(sample["foreground"])
+        for key in ("domestic", "domesticTagged", "play", "playTagged", "other"):
+            row = sample["counters"].get(key)
+            require(isinstance(row, list) and len(row) == 5 and all(type(n) is int and n >= 0 for n in row),
+                    "Missing or invalid counter")
+        require(sample["counters"]["other"][4] > 0, "No control rows")
         for key in ("domestic", "domesticTagged", "play", "playTagged"):
             require(not any(sample["counters"][key][:4]), f"{key} traffic present; investigate attribution")
         require(sample["uids"] == samples[0]["uids"] and sample["packages"] == samples[0]["packages"],
@@ -105,6 +154,7 @@ def check_network(samples):
         if any(current > initial for current, initial in zip(
                 sample["counters"]["other"][:4], samples[0]["counters"]["other"][:4])):
             changed = True
+    require(exercised == set(PACKAGES), "Need a foreground sample of both apps")
     require(changed, "No positive control movement; network observation inconclusive")
     return len(samples)
 
@@ -147,8 +197,16 @@ def controls(raw):
         bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", element.get("bounds", ""))
         if bounds:
             left, top, right, bottom = map(int, bounds.groups())
-            if right > left and bottom > top:
-                rows.append((label, left, top, right, bottom))
+            if right <= left or bottom <= top:
+                continue
+            # A WebView may expose a ToggleButton and a TextView child with
+            # the same label. Only collapse a wholly enclosed, passive copy.
+            if element.get("clickable") != "true" and any(
+                text == label and x <= left and y <= top and x2 >= right and y2 >= bottom
+                for text, x, y, x2, y2 in rows
+            ):
+                continue
+            rows.append((label, left, top, right, bottom))
     return rows
 
 
@@ -279,7 +337,7 @@ class Lab:
     def remove(self):
         self.assert_local()
         require(self.ports_free(), "Shut down only this AVD first")
-        require(not list(self.avd.glob("*.lock")), "AVD still locked")
+        check_avd_locks(self.avd)
         require(not any(p.is_symlink() or getattr(p, "is_junction", lambda: False)()
                         for p in self.avd.rglob("*")), "Linked AVD content")
         run(self.manager, "delete", "avd", "-n", self.name, env=self.env)
@@ -295,17 +353,30 @@ class Lab:
                 "APK not built from expected commit")
         require("Success" in self.adb("install", "--no-streaming", "-r", apk, timeout=160),
                 "Install failed")
-        name = self.shell("pm", "path", pkg).removeprefix("package:")
-        require(re.fullmatch("/data/app/[^\\s]+/base.apk", name), "Unexpected installed APK path")
         pulled = self.receipts / f"{source[:10]}-{channel}.apk"
-        # Android 7 may reject the sync service's stat even on a readable APK.
-        data = run(self.bridge, "-s", self.serial, "exec-out", "cat", name)
-        require(digest(apk) == sha256(data).hexdigest(), "Installed file differs from input")
+        require(pulled.resolve() == pulled and not pulled.is_symlink(), "Unexpected APK receipt path")
+        data = self.installed_apk(pkg, apk)
         pulled.write_bytes(data)
         data = self.shell("dumpsys", "package", pkg)
         require("android.permission.INTERNET" not in data, "Unexpected network permission")
         require("versionCode=" + str(meta["versionCode"]) + " " in data, "Unexpected version")
         print("Installed", pkg, meta["versionName"], digest(apk))
+
+    def installed_apk(self, pkg, expected):
+        name = self.shell("pm", "path", pkg).removeprefix("package:")
+        require(re.fullmatch("/data/app/[^\\s]+/base.apk", name), "Unexpected installed APK path")
+        if self.api <= 25:
+            # Android 7 may reject the sync service's stat even on a readable APK.
+            data = run(self.bridge, "-s", self.serial, "exec-out", "cat", name)
+        else:
+            with tempfile.TemporaryDirectory(dir=self.receipts) as tmp:
+                output = Path(tmp) / "base.apk"
+                self.adb("pull", name, output)
+                data = output.read_bytes()
+        size = expected.stat().st_size
+        require(len(data) == size, f"{pkg} APK readback size {len(data)} differs from expected {size}")
+        require(sha256(data).hexdigest() == digest(expected), f"{pkg} APK contents differ from expected")
+        return data
 
     def instrument(self, channel, source):
         self.identity()
@@ -314,11 +385,8 @@ class Lab:
         folder = ROOT / "app/android/app/build/outputs/apk"
         test = folder / f"androidTest/{channel}/debug/app-{channel}-debug-androidTest.apk"
         expected = self.receipts / f"{source[:10]}-{channel}.apk"
-        require(expected.is_file(), "Install and verify the APK before running tests")
-        installed = self.shell("pm", "path", pkg).removeprefix("package:")
-        require(re.fullmatch("/data/app/[^\\s]+/base.apk", installed), "Unexpected installed APK path")
-        require(sha256(run(self.bridge, "-s", self.serial, "exec-out", "cat", installed)).hexdigest()
-                == digest(expected), "Installed APK changed")
+        require(expected.is_file() and expected.resolve() == expected, "Install and verify the APK first")
+        self.installed_apk(pkg, expected)
         with zipfile.ZipFile(expected) as archive:
             require(json.loads(archive.read("assets/public/build-provenance.json"))["sourceGitSha"]
                     == source, "Wrong APK source")
@@ -328,7 +396,7 @@ class Lab:
         result = self.shell("am", "instrument", "-w", "-e", "class",
                             "com.flowbreak.app.ApplicationIdentityInstrumentedTest", runner, timeout=160)
         match = re.search(r"OK \((\d+) tests?\)", result)
-        require(match and int(match[1]) >= 6 and "FAILURES" not in result, result[-450:])
+        require(match and int(match[1]) >= 7 and "FAILURES" not in result, result[-450:])
         print("IDENTITY_TESTS", pkg, match[0])
         self.append("identity", {"channel": channel, "source": source, "artifact": digest(expected),
                                  "tests": int(match[1]), "testApk": digest(test)})
@@ -349,24 +417,39 @@ class Lab:
         print(json.dumps(state), flush=True)
         return state
 
-    def network(self, label):
+    def network(self, label, source):
         self.identity()
-        uids = {}
-        packages = {}
+        require(source and re.fullmatch("[0-9a-f]{40}", source), "Supply --source for installed APKs")
+        uids, packages, apks = {}, {}, {}
+        running = []
+        windows = self.shell("dumpsys", "window", "windows")
+        if "mCurrentFocus=" not in windows:
+            windows = self.shell("dumpsys", "window")
+        foreground = next((key for key, pkg in PACKAGES.items() if focused(windows, pkg)), None)
+        rows = self.shell("pm", "list", "packages", "-U", "com.flowbreak.app")
+        processes = self.shell("ps", "-A", "-o", "NAME").splitlines()
         for channel, pkg in PACKAGES.items():
             dump = self.shell("dumpsys", "package", pkg)
-            uid = re.search(r"\b(?:userId|appId)=(\d+)", dump)
-            require(uid and int(uid[1]) >= 10000, "Cannot establish package UID")
+            uids[package_uid(rows, pkg)] = channel
             require("android.permission.INTERNET" not in dump, "Unexpected INTERNET permission")
-            uids[int(uid[1])] = channel
             version = re.search(r"versionName=(\S+)", dump)
             require(version, "No installed version")
             packages[channel] = version[1]
+            if pkg in (name.strip() for name in processes):
+                running.append(channel)
+            receipt = self.receipts / f"{source[:10]}-{channel}.apk"
+            require(receipt.is_file() and receipt.resolve() == receipt, "Missing or linked install receipt")
+            apks[channel] = sha256(self.installed_apk(pkg, receipt)).hexdigest()
+            with zipfile.ZipFile(receipt) as archive:
+                meta = json.loads(archive.read("assets/public/build-provenance.json"))
+                require(meta["sourceGitSha"] == source and meta["versionName"] == version[1],
+                        "Unexpected app provenance")
         output = self.shell("dumpsys", "netstats", "--poll", timeout=80)
         require(not re.search("denied|exception|not found|unknown option", output, re.I), "Poll failed")
         raw = self.shell("dumpsys", "netstats", "detail", timeout=80)
         counters = network_snapshot(raw, uids)
-        self.append("network", dict(label=label, uids=uids, packages=packages, counters=counters))
+        self.append("network", dict(label=label, uids=uids, packages=packages, apks=apks, source=source,
+                                    running=running, foreground=foreground, counters=counters))
         print("UID [rxBytes, rxPackets, txBytes, txPackets, rows]", label, counters, flush=True)
 
     def performance(self, channel, label):
@@ -379,7 +462,9 @@ class Lab:
         gfx = self.shell("dumpsys", "gfxinfo", pkg)
         frames = re.search(r"Total frames rendered:\s*(\d+)", gfx)
         jank = re.search(r"Janky frames:\s*(\d+)", gfx)
-        events = self.adb("logcat", "-b", "events", "-d", "-v", "epoch", timeout=45)
+        # Restrict at the device. Dumping unrelated system events can overrun a busy buffer.
+        events = self.adb("logcat", "-b", "events", "-d", "-v", "epoch",
+                          "am_anr:V", "am_crash:V", "*:S", timeout=45)
         failures = [row for row in events.splitlines()
                     if re.search(r"\b(?:am_anr|am_crash)\b", row) and re.search(r"(?<![\w.])" + re.escape(pkg) + r"(?![\w.])", row)]
         summary = dict(label=label, channel=channel, pssKiB=int(pss[1]),
@@ -413,6 +498,7 @@ class Lab:
                     self.shell("input", "tap", x, y)
                 time.sleep(1.3)
                 return
+            require(len(targets) < 2, f"Multiple controls named {label}")
             if scroll and attempt in (1, 3):
                 self.foreground(pkg)
                 self.shell("input", "swipe", "511", "1175", "511", "510", "410")
@@ -424,7 +510,17 @@ class Lab:
         self.identity()
         pkg = PACKAGES[channel]
         require(self.shell("wm", "size").splitlines()[-1].endswith("720x1520"), "Use lab display size")
-        require(any(n[0] == "跳过" for n in self.controls(pkg)), "Start on the onboarding page")
+        for attempt in range(5):
+            # Wait for the WebView control tree before changing any AppOps.
+            matches = [n for n in self.controls(pkg) if n[0] == "跳过"]
+            require(len(matches) <= 1, "Ambiguous onboarding controls")
+            if matches:
+                break
+            if attempt < 4:
+                time.sleep(1)
+        else:
+            raise RuntimeError("Start on the onboarding page")
+        self.foreground(pkg)
         self.shell("appops", "set", pkg, "GET_USAGE_STATS", "allow")
         self.shell("appops", "set", pkg, "SYSTEM_ALERT_WINDOW", "allow")
         if self.api >= 33:
@@ -438,11 +534,13 @@ class Lab:
         self.tap(pkg, "开启保护", scroll=True)
         self.tap(pkg, "我的")
         self.tap(pkg, "阻断设置")
-        sliders = [n for n in self.controls(pkg) if n[0] == "共享连续限额"
+        sliders = [n for n in self.controls(pkg)
+                   if re.fullmatch(r"(?:\d+ 分钟, )?共享连续限额", n[0])
                    and n[3] - n[1] > 390 and n[4] - n[2] < 140]
         require(len(sliders) == 1, "Could not identify the limit slider")
         _, left, top, _, bottom = sliders[0]
-        self.shell("input", "tap", left + 4, (top + bottom) // 2)
+        self.foreground(pkg)
+        self.shell("input", "tap", left + 8, (top + bottom) // 2)
         self.tap(pkg, "保存设置", scroll=True)
         time.sleep(2)
         state = self.sample(channel, label)
@@ -482,7 +580,7 @@ class Lab:
         self.screen(label + "-retry", pkg)
         print("Early release, interruption and single-tap restart verified. Second rest active.")
 
-    def clock(self):
+    def clock(self, check_focus=False):
         """Use the system clock only. A lab user must explicitly select it in FlowBreak first."""
         self.identity()
         for pkg in ("com.android.deskclock", "com.google.android.deskclock"):
@@ -494,6 +592,11 @@ class Lab:
                 result = self.shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
                                     "-c", "android.intent.category.LAUNCHER", "-p", pkg)
                 require("Status: ok" in result, "Could not start clock")
+                if check_focus:
+                    time.sleep(1.5)
+                    # Android 13+ Clock may open a permissions activity on first use.
+                    # Never time a trial behind it or act on an unrecognised dialog.
+                    self.foreground(pkg)
                 return pkg
         raise RuntimeError("The selected emulator has no supported system clock")
 
@@ -506,7 +609,7 @@ class Lab:
                 and initial.get("blockState") == "IDLE" and initial.get("sessionMs") == 0,
                 "Select just the clock, 5 min limit and start from zero with protection on")
         started = time.monotonic()
-        clock = self.clock()
+        clock = self.clock(check_focus=True)
         previous = "IDLE"
         samples = []
         while time.monotonic() - started < 420:
@@ -537,6 +640,7 @@ class Lab:
         require(samples and samples[0]["label"] == label + "-baseline"
                 and samples[-1]["label"] == label + "-end", "Missing baseline or end sample")
         require(len({s["label"] for s in samples}) == len(samples), "Use a fresh observation label")
+        require(all(s.get("api") == self.api for s in samples), "Evidence for a different emulator API")
         print("No app UID bytes or packets observed in", check_network(samples), "samples with positive control")
 
     def foreground(self, pkg, overlay=None):
@@ -552,7 +656,9 @@ class Lab:
         data = run(self.bridge, "-s", self.serial, "exec-out", "screencap", "-p")
         require(data.startswith(b"\x89PNG\r\n\x1a\n"), "Screenshot failed")
         self.foreground(pkg, overlay)
-        (self.receipts / (label + ".png")).write_bytes(data)
+        path = self.receipts / (label + ".png")
+        require(path.resolve() == path and not path.is_symlink(), "Unexpected screenshot path")
+        path.write_bytes(data)
 
     def launch(self, channel, label):
         self.identity()
@@ -614,7 +720,7 @@ def main():
     elif args.command == "sample":
         lab.sample(args.channel, args.label)
     elif args.command == "network":
-        lab.network(args.label)
+        lab.network(args.label, args.source)
     elif args.command == "performance":
         lab.performance(args.channel, args.label)
     elif args.command == "launch":
