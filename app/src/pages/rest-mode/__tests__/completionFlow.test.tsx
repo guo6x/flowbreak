@@ -22,6 +22,7 @@ const { mockCompleteRest, mockSetBlockState, mockNavigate, mockStore, useStoreMo
   const mockSetBlockState = vi.fn();
   const mockNavigate = vi.fn();
   const mockStore = {
+    isMonitoring: true,
     profile: {
       restDuration: 2, // keep the test fast
       selectedBackground: 0,
@@ -212,12 +213,12 @@ describe('RestMode completion flow (web)', () => {
     // There is no second button to click — verify it's gone.
     expect(screen.queryByRole('button', { name: /完成休息/ })).toBeNull();
 
-    // Reveal the reward content (500ms delay) so the "继续使用" button
+    // Reveal the reward content (500ms delay) so the "返回首页" button
     // becomes accessible.
     act(() => vi.advanceTimersByTime(600));
 
-    // The reward screen's "继续使用" button navigates to /dashboard.
-    const finishButton = screen.getByRole('button', { name: '继续使用' });
+    // The reward screen's "返回首页" button navigates to /dashboard.
+    const finishButton = screen.getByRole('button', { name: '返回首页' });
     fireEvent.click(finishButton);
     expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });

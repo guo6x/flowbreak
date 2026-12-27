@@ -136,6 +136,124 @@ public class FlowServiceRecoveryIntegrationTest {
         assertFalse(result.autoCompletedRest);
     }
 
+    private void prepareCompletedWindow() {
+        long start = NOW - 120_000L;
+        prefs.edit().putString("blockState", "RESTING")
+                .putLong("restStartedAt", start)
+                .putLong(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT, start)
+                .putInt(FlowForegroundService.PREF_REST_STARTED_BOOT_COUNT, TEST_BOOT_COUNT)
+                .putLong("restRequiredMs", 120_000L)
+                .putLong("restSessionId", 733L)
+                .putLong(FlowForegroundService.PREF_REST_TARGET_SESSION_ID, 733L)
+                .putStringSet(FlowForegroundService.PREF_REST_TARGET_APPS, setOf("clock"))
+                .commit();
+        assertTrue(FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW, TEST_BOOT_COUNT, false).autoCompletedRest);
+    }
+
+    @Test public void accessDoesNotGrowWhenWallClockMovesBackAfterRest() {
+        prepareCompletedWindow();
+        long wall = NOW - 3_600_000L;
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), wall, NOW + 500_000L, TEST_BOOT_COUNT, true).machine;
+        assertEquals(wall + 100_000L, machine.getGraceUntil());
+        machine.seedCheckpoint(wall, true);
+        machine.updateVerifiedHistory(true, "clock", wall + 101_300L, LIMIT_MS);
+        assertEquals(1_300L, machine.getSessionMs());
+    }
+
+    @Test public void accessDoesNotVanishWhenWallClockMovesForwardAfterRest() {
+        prepareCompletedWindow();
+        long wall = NOW + 3_600_000L;
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), wall, NOW + 200_000L, TEST_BOOT_COUNT, true).machine;
+        assertEquals(wall + 400_000L, machine.getGraceUntil());
+        assertEquals(BlockStateMachine.State.GRACE, machine.update(true, "clock", wall, LIMIT_MS));
+        assertEquals(NOW + GRACE_MS, prefs.getLong(
+                FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, 0L));
+    }
+
+    @Test public void expiredWindowCannotReopenAfterClockRollbackOrReboot() {
+        prepareCompletedWindow();
+        long wall = NOW - 600_000L;
+        for (int boot : new int[]{TEST_BOOT_COUNT, TEST_BOOT_COUNT + 1}) {
+            BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                    newStore(), wall, boot == TEST_BOOT_COUNT ? NOW + GRACE_MS + 1 : 100L,
+                    boot, true).machine;
+            assertTrue(machine.getGraceUntil() <= wall);
+            assertEquals(BlockStateMachine.State.IDLE, machine.update(false, "", wall, LIMIT_MS));
+        }
+    }
+
+    @Test public void emergencyWindowStaysFiveMinutesAcrossReloadAndManualRestCancellation() {
+        long span = FlowServiceStateStore.EMERGENCY_GRACE_MS;
+        BlockStateMachine machine = new BlockStateMachine(
+                BlockStateMachine.State.BLOCKED, LIMIT_MS * 2, 0L, 0L, "clock");
+        machine.emergencyUnlock(NOW, span);
+        machine.attachAccessClock(new AccessWindowClock(NOW, TEST_BOOT_COUNT, span, 0L), NOW, NOW);
+        long wall = NOW - 60_000L;
+        machine.refreshAccessClock(wall, NOW + 90_000L);
+        assertEquals(wall + 210_000L, machine.getGraceUntil());
+        newStore().persist(machine, null, null);
+        assertEquals(0L, prefs.getLong(AccessWindowClock.SESSION, -1L));
+        machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW + 140_000L, TEST_BOOT_COUNT, true).machine;
+        assertEquals(NOW + 160_000L, machine.getGraceUntil());
+        machine.beginRest();
+        machine.refreshAccessClock(NOW + 15_000L, NOW + 220_000L);
+        assertEquals(BlockStateMachine.State.GRACE, machine.cancelRest(LIMIT_MS, NOW + 15_000L));
+        assertEquals(NOW + 95_000L, machine.getGraceUntil());
+        machine.beginRest();
+        machine.refreshAccessClock(NOW + 9_000L, NOW + span);
+        assertEquals(BlockStateMachine.State.IDLE, machine.cancelRest(LIMIT_MS, NOW + 9_000L));
+        newStore().persist(machine, null, null);
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+    }
+
+    @Test public void restWindowKeepsItsOriginalEndAfterManyClockCorrections() {
+        prepareCompletedWindow();
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW, TEST_BOOT_COUNT, true).machine;
+        for (long index = 1; index <= 6; index++) {
+            long wall = NOW + (index % 2 == 0 ? 100_000L : -200_000L);
+            long elapsed = NOW + index * 90_000L;
+            machine.refreshAccessClock(wall, elapsed);
+            assertEquals(wall + GRACE_MS - index * 90_000L, machine.getGraceUntil());
+            newStore().persist(machine, null, null);
+            machine = FlowServiceRecoveryCoordinator.restore(
+                    newStore(), wall, elapsed, TEST_BOOT_COUNT, true).machine;
+            assertEquals(733L, machine.accessClock().restId);
+            assertEquals(NOW + GRACE_MS, machine.accessClock().endElapsed);
+        }
+    }
+
+    @Test public void interruptedGrantWriteCannotFallBackToALegacyDeadline() {
+        for (String key : Arrays.asList(AccessWindowClock.ELAPSED_END, AccessWindowClock.BOOT,
+                AccessWindowClock.DURATION, AccessWindowClock.SESSION)) {
+            prefs.edit().clear().commit();
+            prepareCompletedWindow();
+            prefs.edit().remove(key).commit();
+            BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                    newStore(), NOW + 15_000L, NOW + 15_000L, TEST_BOOT_COUNT, true).machine;
+            assertEquals(key, 0L, machine.getGraceUntil());
+            assertEquals(733L, prefs.getLong(
+                    FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
+        }
+    }
+
+    @Test public void earlierBuildKeepsItsWallDeadlineWithoutInventingAnElapsedGrant() {
+        prefs.edit().putString("blockState", "GRACE")
+                .putLong("graceUntil", NOW + 1_250L).commit();
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW, TEST_BOOT_COUNT, true).machine;
+        machine.refreshAccessClock(NOW + 14L, NOW + 1L);
+        assertEquals(NOW + 1_250L, machine.getGraceUntil());
+        newStore().persist(machine, null, null);
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+        machine.refreshAccessClock(NOW - GRACE_MS, NOW + 10L);
+        assertEquals(0L, machine.getGraceUntil());
+    }
+
     private void assertNonRestingFieldsIntact(
             BlockStateMachine.State state, String blockedPackage, long sessionMs) {
         prefs.edit()

@@ -401,6 +401,8 @@ public final class FlowServiceStateStore {
                     .putLong("graceUntil", machine.getGraceUntil())
                     .putLong("leftTargetsAt", machine.getLeftTargetsAt())
                     .putString("blockedPackage", machine.getBlockedPackage());
+            if (machine.accessClock() != null) machine.accessClock().write(editor);
+            else AccessWindowClock.clear(editor);
             if (checkpoint != null) {
                 editor.putLong("checkpointWallMs", checkpoint.wallMs)
                         .putLong("checkpointElapsedMs", checkpoint.elapsedMs)
@@ -501,6 +503,8 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
                     .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, restSessionId)
                     .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, graceUntil);
+            new AccessWindowClock(nowElapsedMs, currentBootCount,
+                    graceUntil - nowWallMs, restSessionId).write(editor);
             preserveQueuedBeginToken(editor, activeBeginRequestToken, sessionBeginRequestToken);
             return RestStateCommit.commit(prefs, editor);
           }

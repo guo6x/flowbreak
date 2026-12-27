@@ -12,6 +12,8 @@ final class RestStateCommit {
     // flags, a newer BEGIN status or the increasing session sequence on a failed write.
     private static final String[] FIELDS = {
         "blockState", "sessionMs", "graceUntil", "leftTargetsAt", "blockedPackage",
+        AccessWindowClock.ELAPSED_END, AccessWindowClock.BOOT,
+        AccessWindowClock.DURATION, AccessWindowClock.SESSION,
         "checkpointWallMs", "checkpointElapsedMs", "checkpointTargetActive",
         "checkpointInteractionAvailable", "checkpointForegroundPackage",
         "dbRestRecordedSessionId",
@@ -51,6 +53,8 @@ final class RestStateCommit {
     static boolean commitCheckpoint(SharedPreferences preferences, SharedPreferences.Editor editor) {
         return commit(preferences, editor, new String[] {
                 "blockState", "sessionMs", "graceUntil", "leftTargetsAt", "blockedPackage",
+                AccessWindowClock.ELAPSED_END, AccessWindowClock.BOOT,
+                AccessWindowClock.DURATION, AccessWindowClock.SESSION,
                 "checkpointWallMs", "checkpointElapsedMs", "checkpointTargetActive",
                 "checkpointInteractionAvailable", "checkpointForegroundPackage", UsageCheckpoint.KEY,
                 FlowForegroundService.PREF_PULLBACK_SESSION_ID,

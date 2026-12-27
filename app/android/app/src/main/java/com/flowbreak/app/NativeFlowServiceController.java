@@ -99,6 +99,12 @@ public final class NativeFlowServiceController {
         long nowWallMs = System.currentTimeMillis();
         long nowElapsedMs = SystemClock.elapsedRealtime();
         long graceUntil = prefs.getLong("graceUntil", FlowForegroundService.getGraceUntil());
+        if (graceUntil > 0L) {
+            AccessWindowClock access = AccessWindowClock.read(prefs, graceUntil, nowWallMs,
+                    nowElapsedMs, RestSessionClock.currentBootCount(context));
+            graceUntil = access == null ? 0L : access.wallEnd(graceUntil, nowWallMs, nowElapsedMs);
+            result.put("graceRestSessionId", access == null ? 0L : access.restId);
+        }
         if (BlockStateMachine.State.GRACE.name().equals(state) && graceUntil <= nowWallMs
                 && !prefs.getBoolean("monitoringEnabled", true)) {
             state = BlockStateMachine.State.IDLE.name();

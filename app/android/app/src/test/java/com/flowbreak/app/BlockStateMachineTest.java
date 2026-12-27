@@ -6,6 +6,32 @@ import org.junit.Test;
 public class BlockStateMachineTest {
     private static final long LIMIT = 100_000L;
 
+    @Test public void changingWallTimeCannotResetAVisitBeforeThirtySecondsAway() {
+        BlockStateMachine machine = new BlockStateMachine(
+                BlockStateMachine.State.IDLE, 42_000L, 0L, 1_000_000L, "one");
+        machine.reconcileLeaveClock(1_010_000L, 50_000L, 4_611_000L, 51_000L);
+        machine.seedCheckpoint(4_611_000L, false);
+        machine.update(true, "one", 4_629_999L, LIMIT);
+        assertEquals(42_000L, machine.getSessionMs());
+    }
+
+    @Test public void rollingBackTheClockDuringLockKeepsTheExactLeaveBoundary() {
+        BlockStateMachine machine = new BlockStateMachine(
+                BlockStateMachine.State.IDLE, 42_000L, 0L, 4_600_000L, "one");
+        machine.reconcileLeaveClock(4_610_000L, 50_000L, 1_011_000L, 51_000L);
+        machine.onScreenOn(1_030_000L);
+        machine.update(true, "one", 1_030_000L, LIMIT);
+        assertEquals(0L, machine.getSessionMs());
+    }
+
+    @Test public void elapsedRollbackCannotProveTimeAwayOrUnlockAnExistingBlock() {
+        BlockStateMachine machine = new BlockStateMachine(
+                BlockStateMachine.State.BLOCKED, 120_000L, 0L, 1_000_000L, "one");
+        machine.reconcileLeaveClock(1_010_000L, 50_000L, 4_610_000L, 100L);
+        assertEquals(4_600_000L, machine.getLeftTargetsAt());
+        assertEquals(BlockStateMachine.State.BLOCKED, machine.update(true, "one", 4_650_000L, LIMIT));
+    }
+
     @Test public void manualRestDuringGraceSurvivesLiveAndHistoryUpdates() {
         BlockStateMachine machine = fresh();
         machine.completeRest(1_000L, 60_000L);

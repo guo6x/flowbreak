@@ -100,7 +100,7 @@ function cancelNativeRestOnce(
   return cancellation;
 }
 
-export default function RestMode() {
+export default function RestMode({ onSettled }: { onSettled?: () => void } = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const profile = useStore(s => s.profile);
@@ -128,7 +128,8 @@ export default function RestMode() {
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [activityStartSecond, setActivityStartSecond] = useState(0);
-  const [showReward, setShowReward] = useState(false);
+  const [rewardUntil, setRewardUntil] = useState<number | null>(null);
+  const showReward = rewardUntil !== null;
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [rewardBadgeTitle, setRewardBadgeTitle] = useState<string | null>(null);
   const [rewardContentVisible, setRewardContentVisible] = useState(false);
@@ -586,7 +587,7 @@ export default function RestMode() {
     readVersion.current++;
     setCompleting(true);
     setOperationError('');
-
+    let deadline: number;
     if (isNative) {
       try {
         const result = await NativeFlow.completeRestAndUnlock({
@@ -594,7 +595,8 @@ export default function RestMode() {
           duration: totalDuration,
           restSessionId: restSessionIdRef.current ?? 0,
         });
-        setBlockState('GRACE', result.graceUntil, '');
+        deadline = result.graceUntil;
+        setBlockState('GRACE', deadline, '');
         useStore.setState({ points: result.points, streak: result.streak });
         setRewardBadgeTitle(result.achievement === 'health_guardian' ? '健康守护者' : null);
         completedRestRef.current = true;
@@ -609,7 +611,8 @@ export default function RestMode() {
         return;
       }
     } else {
-      setBlockState('GRACE', Date.now() + 10 * 60 * 1000, '');
+      deadline = Date.now() + 10 * 60 * 1000;
+      setBlockState('GRACE', deadline, '');
       const beforeAchievements = useStore.getState().achievements;
       completeRest(activity.id, totalDuration);
       const afterState = useStore.getState();
@@ -635,7 +638,8 @@ export default function RestMode() {
         setTimeout(() => playChime(784, 0.3), 300),
       );
     }
-    setShowReward(true);
+    setRewardUntil(deadline);
+    onSettled?.();
     setCompleting(false);
   };
 
@@ -746,6 +750,8 @@ export default function RestMode() {
         confetti={confetti}
         selectedBackground={profile.selectedBackground}
         isMonitoring={isMonitoring}
+        deadline={rewardUntil}
+        sessionId={restSessionIdRef.current}
         rewardContentVisible={rewardContentVisible}
         rewardBadgeTitle={rewardBadgeTitle}
         onFinish={handleFinish}

@@ -1,0 +1,76 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AppRouter } from '../../App';
+import { NativeFlow } from '../../backend/nativeFlow';
+import { useStore } from '../../hooks/useStore';
+
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }));
+vi.mock('../../backend/nativeFlow', () => ({
+  NativeFlow: {
+    consumePendingNavigation: vi.fn(),
+    loadSettings: vi.fn().mockRejectedValue(new Error('no settings')),
+    migrateLegacyData: vi.fn().mockResolvedValue(undefined),
+    getDashboardSummary: vi.fn().mockRejectedValue(new Error('no summary')),
+    getBlockState: vi.fn().mockResolvedValue({ state: 'IDLE', sessionSeconds: 0, graceUntil: 0 }),
+    getCurrentApp: vi.fn().mockResolvedValue({ packageName: '' }),
+    getUsageStats: vi.fn().mockResolvedValue({ screenTimeSeconds: 0 }),
+  },
+}));
+vi.mock('../Dashboard', () => ({ default: () => <h1>Dashboard</h1> }));
+vi.mock('../RestMode', async () => {
+  const { useState } = await import('react');
+  return {
+    default: ({ onSettled }: { onSettled?: () => void }) => {
+      const [complete, setComplete] = useState(false);
+      if (complete) return <h1>Completed</h1>;
+      return <button onClick={() => { setComplete(true); onSettled?.(); }}>Active rest</button>;
+    },
+  };
+});
+
+const consume = vi.mocked(NativeFlow.consumePendingNavigation);
+const initial = useStore.getState();
+beforeEach(() => {
+  consume.mockReset().mockResolvedValue({ path: '' });
+});
+afterEach(() => useStore.setState(initial));
+
+async function openRest() {
+  render(<MemoryRouter initialEntries={['/rest']}><AppRouter /></MemoryRouter>);
+  await screen.findByRole('button', { name: 'Active rest' });
+  await waitFor(() => expect(consume).toHaveBeenCalledTimes(1));
+}
+
+async function send(path: string) {
+  consume.mockResolvedValueOnce({ path });
+  await act(async () => { window.dispatchEvent(new Event('flow-navigate')); });
+}
+
+it('preserves an active rest and accepts the next validated block after completion', async () => {
+  await openRest();
+  const active = screen.getByRole('button');
+  await send('/dashboard');
+  await send('/rest');
+  expect(screen.getByRole('button')).toBe(active);
+  fireEvent.click(active);
+  expect(screen.getByText('Completed')).toBeInTheDocument();
+  await send('/rest');
+  const next = await screen.findByRole('button', { name: 'Active rest' });
+  await send('/rest');
+  await send('/dashboard');
+  expect(screen.getByRole('button')).toBe(next);
+  fireEvent.click(next);
+  await send('/dashboard');
+  expect(await screen.findByText('Dashboard')).toBeInTheDocument();
+});
+
+it('never replays an in-flight notification from the old rest after settlement', async () => {
+  await openRest();
+  let resolve!: (value: { path: string }) => void;
+  consume.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  window.dispatchEvent(new Event('flow-navigate'));
+  fireEvent.click(screen.getByRole('button'));
+  await act(async () => { resolve({ path: '/rest' }); });
+  expect(screen.getByText('Completed')).toBeInTheDocument();
+});

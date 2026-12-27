@@ -128,6 +128,13 @@ public class NativeFlowRestCoordinatorTest {
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN));
         assertEquals(BlockStateMachine.State.GRACE.name(),
                 prefs.getString("blockState", ""));
+        assertEquals(sessionId, prefs.getLong(AccessWindowClock.SESSION, 0L));
+        assertEquals(bootCount, prefs.getInt(AccessWindowClock.BOOT, -1));
+        long elapsedEnd = prefs.getLong(AccessWindowClock.ELAPSED_END, 0L);
+        assertEquals(prefs.getLong("checkpointElapsedMs", 0L) + FlowServiceStateStore.GRACE_MS,
+                elapsedEnd);
+        assertEquals(sessionId, new NativeFlowServiceController(context)
+                .blockState(prefs).getLong("graceRestSessionId"));
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING));
         assertFalse(prefs.contains(
                 FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID

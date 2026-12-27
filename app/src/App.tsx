@@ -261,9 +261,11 @@ export function AppRouter() {
   const done = useStore(s => s.profile.onboardingDone);
   const updateProfile = useStore(s => s.updateProfile);
   const navigate = useNavigate();
-  const { pathname } = useLocation();
-  const currentRoute = useRef({ pathname, navigate });
-  useLayoutEffect(() => { currentRoute.current = { pathname, navigate }; }, [pathname, navigate]);
+  const { pathname, key } = useLocation();
+  const currentRoute = useRef({ pathname, key, navigate });
+  const settledRest = useRef<string | null>(null);
+  useLayoutEffect(() => { currentRoute.current = { pathname, key, navigate }; }, [pathname, key, navigate]);
+  useLayoutEffect(() => { settledRest.current = null; }, [key]);
 
   useLayoutEffect(() => {
     if (window.scrollY > 0) window.scrollTo(0, 0);
@@ -337,13 +339,18 @@ export function AppRouter() {
     let active = true;
     const consumePendingNavigation = async () => {
       try {
+        const from = currentRoute.current;
+        const canLeave = from.pathname !== '/rest' || settledRest.current === from.key;
         const { path } = await NativeFlow.consumePendingNavigation();
         const route = currentRoute.current;
-        // A notification should never unmount and implicitly cancel an active rest.
-        if (active && route.pathname !== '/rest' && path !== route.pathname
-            && (path === '/rest' || path === '/dashboard')) {
-          route.navigate(path, { replace: true });
-        }
+        if (!active || !canLeave || (path !== '/rest' && path !== '/dashboard')) return;
+        if (route.pathname === '/rest' || from.pathname === '/rest') {
+          // Never interrupt a live rest. A validated tap may replace a completed
+          // screen, but it must belong to this visit and can only be used once.
+          if (from.key !== route.key || settledRest.current !== route.key) return;
+          settledRest.current = null;
+        } else if (path === route.pathname) return;
+        route.navigate(path, { replace: true });
       } catch {
         // Navigation is a convenience path; the native blocker remains active
         // if a bridge call cannot be made during startup.
@@ -380,7 +387,7 @@ export function AppRouter() {
           <Route path="/help" element={<Help />} />
         </Route>
 
-        <Route path="/rest" element={<RestMode />} />
+        <Route path="/rest" element={<RestMode key={key} onSettled={() => { settledRest.current = key; }} />} />
         <Route path="*" element={(
           <>
             <LoadingPage />

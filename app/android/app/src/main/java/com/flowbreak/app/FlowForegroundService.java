@@ -573,7 +573,7 @@ public class FlowForegroundService extends Service {
                 Log.i("FlowForegroundService", "Ignoring stale CANCEL_REST command");
             }
         } else if (ACTION_EMERGENCY.equals(action)) {
-            machine.emergencyUnlock(System.currentTimeMillis(), EMERGENCY_GRACE_MS);
+            startEmergencyWindow();
             if (!clearActiveRestSessionIfCurrent()) return;
             clearActiveRestWindow();
             clearPullbackTracker();
@@ -635,6 +635,7 @@ public class FlowForegroundService extends Service {
         }
         long nowWallMs = System.currentTimeMillis();
         long nowElapsedMs = SystemClock.elapsedRealtime();
+        machine.refreshAccessClock(nowWallMs, nowElapsedMs);
         BlockStateMachine.State resultingState =
                 machine.stateAfterCancellation(limitMinutes * 60_000L, nowWallMs);
         FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
@@ -707,6 +708,7 @@ public class FlowForegroundService extends Service {
             String nextBeginToken = nextBeginRequestTokenForCleanup(preferences, activeBeginToken);
             long nowWallMs = System.currentTimeMillis();
             long nowElapsedMs = SystemClock.elapsedRealtime();
+            machine.refreshAccessClock(nowWallMs, nowElapsedMs);
             BlockStateMachine.State resultingState =
                     machine.stateAfterCancellation(limitMinutes * 60_000L, nowWallMs);
             FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
@@ -787,6 +789,7 @@ public class FlowForegroundService extends Service {
                     staticAllowEmergencyUnlock);
             postOverlayAction(() -> overlayController.dismissAll());
             long now = System.currentTimeMillis();
+            if (machine != null) machine.refreshAccessClock(now, SystemClock.elapsedRealtime());
             boolean resting = machine != null && machine.getState() == BlockStateMachine.State.RESTING;
             if (resting || (machine != null && machine.getState() == BlockStateMachine.State.GRACE
                     && machine.getGraceUntil() > now)) {
@@ -882,6 +885,7 @@ public class FlowForegroundService extends Service {
                 // A failed live query creates a blind interval. An active rest
                 // cannot be completed after that interval because the service
                 // could not verify that the user stayed away from targets.
+                machine.refreshAccessClock(nowWallMs, nowElapsedMs);
                 machine.cancelRest(limitMinutes * 60_000L, nowWallMs);
                 if (stateStore != null && !clearActiveRestSessionIfCurrent()) return;
                 clearActiveRestWindow();
@@ -1425,6 +1429,10 @@ public class FlowForegroundService extends Service {
     }
 
     private boolean tick(long now, long nowElapsed) {
+        if (machine != null) {
+            machine.refreshAccessClock(now, nowElapsed);
+            machine.reconcileLeaveClock(checkpointWallMs, checkpointElapsedMs, now, nowElapsed);
+        }
         boolean targetSetEmpty = targetApps == null || targetApps.isEmpty();
         boolean pausedResting = shouldRunPausedRestIntegrityTick(
                 monitoringEnabled && !targetSetEmpty,
@@ -2035,7 +2043,9 @@ public class FlowForegroundService extends Service {
     private boolean handleRestCheatCancellation(String packageName, long cheatAccumulated) {
         SharedPreferences preferences = stateStore.preferences();
         long restSessionId = activeRestSessionId;
-        machine.cancelRest(limitMinutes * 60_000L, System.currentTimeMillis());
+        long nowWall = System.currentTimeMillis();
+        machine.refreshAccessClock(nowWall, SystemClock.elapsedRealtime());
+        machine.cancelRest(limitMinutes * 60_000L, nowWall);
         String foreground = staticForegroundPackage == null ? "" : staticForegroundPackage;
         boolean interactive = monitoringEnabled && isInteractionAvailable();
         boolean target = interactive && isRuntimeTargetPackage(foreground, System.currentTimeMillis());
@@ -2447,8 +2457,10 @@ public class FlowForegroundService extends Service {
         usageAccumulator.resetObservation(now);
         if (!updateStaticForegroundPackageIfCurrent("")) return;
         if (machine != null) {
+            long elapsed = SystemClock.elapsedRealtime();
+            machine.reconcileLeaveClock(checkpointWallMs, checkpointElapsedMs, now, elapsed);
             machine.onScreenOff(now);
-            recordCheckpoint(now, SystemClock.elapsedRealtime(), false, false, "");
+            recordCheckpoint(now, elapsed, false, false, "");
             persistState(true);
         }
         postOverlayAction(() -> overlayController.dismissAll());
@@ -2460,8 +2472,10 @@ public class FlowForegroundService extends Service {
         foregroundDetector.reset();
         foregroundDetector.resetCursor(Math.max(0, now - ForegroundUsageDetector.INITIAL_EVENT_LOOKBACK_MS));
         if (machine != null) {
+            long elapsed = SystemClock.elapsedRealtime();
+            machine.reconcileLeaveClock(checkpointWallMs, checkpointElapsedMs, now, elapsed);
             machine.onScreenOn(now);
-            recordCheckpoint(now, SystemClock.elapsedRealtime(), false, false, "");
+            recordCheckpoint(now, elapsed, false, false, "");
             persistState(true);
         }
     }
@@ -3007,6 +3021,14 @@ public class FlowForegroundService extends Service {
         }
     }
 
+    private void startEmergencyWindow() {
+        long now = System.currentTimeMillis();
+        long elapsed = SystemClock.elapsedRealtime();
+        machine.emergencyUnlock(now, EMERGENCY_GRACE_MS);
+        machine.attachAccessClock(new AccessWindowClock(elapsed,
+                RestSessionClock.currentBootCount(this), EMERGENCY_GRACE_MS, 0L), now, elapsed);
+    }
+
     private boolean performEmergencyUnlock() {
         if (machine == null
                 || machine.getState() != BlockStateMachine.State.BLOCKED
@@ -3020,7 +3042,7 @@ public class FlowForegroundService extends Service {
                 300,
                 ""
         );
-        machine.emergencyUnlock(System.currentTimeMillis(), EMERGENCY_GRACE_MS);
+        startEmergencyWindow();
         anchorCheckpointToNow(false, false, "");
         persistState(true);
         return true;

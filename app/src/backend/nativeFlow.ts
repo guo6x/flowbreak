@@ -154,6 +154,7 @@ export interface NativeFlowPlugin {
     state: BlockState;
     sessionSeconds: number;
     graceUntil: number;
+    graceRestSessionId?: number;
     blockedPackage: string;
     restStartedAt: number;
     restRequiredSeconds: number;

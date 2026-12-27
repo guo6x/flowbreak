@@ -39,6 +39,7 @@ const {
   const mockGetBlockState = vi.fn();
   const mockCancelRest = vi.fn();
   const mockStore = {
+    isMonitoring: true,
     profile: {
       restDuration: 2, // keep the test fast
       selectedBackground: 0,
@@ -157,6 +158,7 @@ beforeEach(() => {
   mockCancelRest.mockReset();
   mockCancelRest.mockResolvedValue(undefined);
   mockStore.profile.restDuration = 2;
+  mockStore.isMonitoring = true;
   mockStore.achievements = [];
   mockStore.points = 0;
   mockStore.streak = 0;
@@ -167,6 +169,103 @@ afterEach(() => {
 });
 
 describe('RestMode completion flow (native concurrency)', () => {
+  async function finishNativeRest(delayMs = 600_000) {
+    seedNativeRest(Date.now());
+    const graceUntil = Date.now() + delayMs;
+    mockCompleteRestAndUnlock.mockResolvedValue({ graceUntil, points: 1, streak: 1, achievement: '' });
+    const page = render(<RestMode />);
+    await act(flushMicrotasks);
+    fireEvent.click(screen.getByRole('button', { name: '完成休息' }));
+    await act(flushMicrotasks);
+    act(() => vi.advanceTimersByTime(600));
+    return { page, graceUntil };
+  }
+
+  it('shows the confirmed deadline and expires even when the completion view never unmounts', async () => {
+    await finishNativeRest(3_000);
+    expect(screen.getByRole('timer', { name: '访问窗口剩余时间' })).toHaveTextContent('00:03');
+    act(() => vi.advanceTimersByTime(2_500));
+    expect(screen.getByText(/访问窗口已结束/)).toBeInTheDocument();
+    expect(screen.queryByRole('timer')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回首页' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles a completed view after resume and drops an older bridge reply', async () => {
+    const { graceUntil } = await finishNativeRest();
+    const grace = { state: 'GRACE', completedRestSessionId: 101, graceUntil };
+    let late!: (value: typeof grace) => void;
+    mockGetBlockState.mockReturnValueOnce(new Promise(resolve => { late = resolve; }))
+      .mockResolvedValueOnce({ ...grace, state: 'BLOCKED', graceUntil: 0 });
+    fireEvent.focus(window);
+    expect(screen.queryByRole('timer')).toBeNull();
+    fireEvent(window, new Event('pageshow'));
+    await act(async () => { late(grace); await flushMicrotasks(); });
+    expect(screen.getByText(/访问窗口已结束/)).toBeInTheDocument();
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not borrow the next rest receipt or promise time on a failed read', async () => {
+    const { graceUntil } = await finishNativeRest();
+    mockGetBlockState.mockRejectedValueOnce(new Error('bridge offline'));
+    fireEvent(document, new Event('visibilitychange'));
+    await act(flushMicrotasks);
+    expect(screen.getByText(/暂时无法确认访问时间/)).toBeInTheDocument();
+    expect(screen.queryByRole('timer')).toBeNull();
+    mockGetBlockState.mockResolvedValueOnce({ state: 'GRACE', completedRestSessionId: 202, graceUntil });
+    fireEvent.focus(window);
+    await act(flushMicrotasks);
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByText(/访问窗口已结束/)).toBeInTheDocument();
+  });
+
+  it('does not offer timed access when protection was already paused', async () => {
+    mockStore.isMonitoring = false;
+    await finishNativeRest();
+    expect(screen.getByText(/保护仍处于暂停状态/)).toBeInTheDocument();
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByRole('button', { name: '返回首页' })).toBeInTheDocument();
+  });
+
+  it('allows a temporary read failure to recover without re-crediting the rest', async () => {
+    const { graceUntil, page } = await finishNativeRest();
+    mockGetBlockState.mockRejectedValueOnce(new Error('bridge offline')).mockResolvedValueOnce({
+      state: 'GRACE', completedRestSessionId: 101, graceRestSessionId: 101, graceUntil,
+    });
+    fireEvent.focus(window);
+    await act(flushMicrotasks);
+    expect(screen.queryByRole('timer')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByRole('timer')).toHaveTextContent('09:55');
+    page.unmount();
+    expect(mockCancelRest).not.toHaveBeenCalled();
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the revised deadline for the same grant after a system time correction', async () => {
+    await finishNativeRest();
+    vi.setSystemTime(Date.now() - 60 * 60 * 1000);
+    mockGetBlockState.mockResolvedValue({
+      state: 'GRACE', completedRestSessionId: 101, graceRestSessionId: 101,
+      graceUntil: Date.now() + 7_000,
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByRole('timer')).toHaveTextContent('00:06');
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never shows an unrelated emergency unlock as time left from this rest', async () => {
+    const { graceUntil } = await finishNativeRest();
+    mockGetBlockState.mockResolvedValue({ state: 'GRACE', completedRestSessionId: 101,
+      graceRestSessionId: 0, graceUntil });
+    fireEvent.focus(window);
+    await act(flushMicrotasks);
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByText(/访问窗口已结束/)).toBeInTheDocument();
+  });
+
   it('does not show a countdown or completion controls before native RESTING is confirmed', async () => {
     mockBeginRest.mockResolvedValue({ beginRequestToken: 'begin-request-101' });
     mockGetBlockState.mockReturnValue(new Promise(() => {}));

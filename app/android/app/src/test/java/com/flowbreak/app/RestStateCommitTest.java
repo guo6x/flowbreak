@@ -29,6 +29,7 @@ public class RestStateCommitTest {
                 .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
                 .putLong("interruptedRestAt", 1234L)
                 .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 82L);
+        new AccessWindowClock(500L, 42, 600_000L, 82L).write(editor);
         SharedPreferences.Editor failed = (SharedPreferences.Editor) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class},
                 (proxy, method, args) -> {
@@ -45,6 +46,10 @@ public class RestStateCommitTest {
         assertTrue(prefs.getBoolean(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, false));
         assertFalse(prefs.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
         assertFalse(prefs.contains("interruptedRestAt"));
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+        assertFalse(prefs.contains(AccessWindowClock.BOOT));
+        assertFalse(prefs.contains(AccessWindowClock.DURATION));
+        assertFalse(prefs.contains(AccessWindowClock.SESSION));
         assertEquals(45, prefs.getInt("limitMinutes", 0));
     }
 
@@ -52,12 +57,14 @@ public class RestStateCommitTest {
         Context context = ApplicationProvider.getApplicationContext();
         SharedPreferences prefs = context.getSharedPreferences("checkpoint-failure", Context.MODE_PRIVATE);
         prefs.edit().clear().putLong("sessionMs", 800L).putLong("checkpointWallMs", 10L)
+                .putLong(AccessWindowClock.ELAPSED_END, 91_000L)
                 .putStringSet(UsageCheckpoint.KEY, Collections.singleton("2026-01-02|app|800")).commit();
         SharedPreferences.Editor failed = (SharedPreferences.Editor) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class},
                 (proxy, method, args) -> {
                     if (!"commit".equals(method.getName())) throw new AssertionError(method);
                     prefs.edit().putLong("sessionMs", 1800L).putLong("checkpointWallMs", 1010L)
+                            .remove(AccessWindowClock.ELAPSED_END)
                             .putStringSet(UsageCheckpoint.KEY, Collections.singleton("2026-01-02|app|1800"))
                             .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 48L).apply();
                     return false;
@@ -65,6 +72,7 @@ public class RestStateCommitTest {
         assertFalse(RestStateCommit.commitCheckpoint(prefs, failed));
         assertEquals(800L, prefs.getLong("sessionMs", 0L));
         assertEquals(10L, prefs.getLong("checkpointWallMs", 0L));
+        assertEquals(91_000L, prefs.getLong(AccessWindowClock.ELAPSED_END, 0L));
         assertEquals(Collections.singleton("2026-01-02|app|800"),
                 prefs.getStringSet(UsageCheckpoint.KEY, null));
         assertEquals(48L, prefs.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));

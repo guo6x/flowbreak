@@ -70,7 +70,8 @@ public final class FlowServiceRecoveryCoordinator {
                 stateStore,
                 now,
                 now,
-                Math.max(0, snapshot.restStartedBootCount),
+                snapshot.restStartedBootCount >= 0 ? snapshot.restStartedBootCount
+                        : stateStore.preferences().getInt(AccessWindowClock.BOOT, 0),
                 deferExpiredRestCompletion
         );
     }
@@ -170,6 +171,10 @@ public final class FlowServiceRecoveryCoordinator {
                 snapshot.leftTargetsAt,
                 machineBlockedPackage
         );
+        if (machineGraceUntil > 0L) {
+            machine.attachAccessClock(AccessWindowClock.read(stateStore.preferences(),
+                    machineGraceUntil, nowWall, nowElapsed, currentBootCount), nowWall, nowElapsed);
+        }
 
         // 7) 读取 pullback snapshot
         PullbackSessionCoordinator.Snapshot pullbackSnapshot = stateStore.loadPullbackSnapshot();

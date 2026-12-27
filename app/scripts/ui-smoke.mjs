@@ -226,6 +226,39 @@ try {
       failures.push(`${viewport.width}-interactions: ${error.message}`);
       results.push({ viewport: viewport.width, route: 'navigation-and-controls', status: 'FAIL', error: error.message });
     }
+    if (viewport.width === 320) {
+      try {
+        await page.setViewportSize({ width: 320, height: 568 });
+        await page.clock.install();
+        await page.addInitScript(() => {
+          const profile = JSON.parse(localStorage.getItem('fb_profile') || '{}');
+          localStorage.setItem('fb_profile', JSON.stringify({ ...profile, restDuration: 120 }));
+          localStorage.setItem('fb_monitoring_enabled', 'true');
+        });
+        await page.goto(`${url}/rest`); await page.waitForLoadState('networkidle');
+        await page.clock.runFor(121_000);
+        await page.getByRole('button', { name: '完成休息', exact: true }).click();
+        await page.clock.runFor(2_000);
+        const timer = page.getByRole('timer', { name: '访问窗口剩余时间' });
+        await timer.waitFor({ state: 'visible', timeout: 5000 });
+        assert.match(await timer.textContent(), /^09:5\d$/);
+        const home = page.getByRole('button', { name: '返回首页', exact: true });
+        await home.scrollIntoViewIfNeeded();
+        const rect = await home.boundingBox();
+        assert.ok(rect && rect.y > 0 && rect.y + rect.height <= 568 && rect.x + rect.width <= 320);
+        await page.screenshot({ path: path.join(output, '320-access-running.png') });
+        await page.clock.fastForward(600_000);
+        await page.getByText(/访问窗口已结束/).waitFor({ timeout: 5000 });
+        assert.equal(await timer.count(), 0);
+        await page.screenshot({ path: path.join(output, '320-access-ended.png') });
+        await home.click();
+        await page.waitForURL('**/dashboard', { timeout: 5000 });
+        results.push({ viewport: 320, route: 'web-access-expiry-and-return', status: 'PASS' });
+      } catch (error) {
+        failures.push(`web-access: ${error.message}`);
+        results.push({ viewport: 320, route: 'web-access-expiry-and-return', status: 'FAIL', error: error.message });
+      }
+    }
     if (viewport.width === 393) {
       try {
         // Synthetic records live only in this disposable web context.
@@ -271,6 +304,7 @@ try {
         await page.getByRole('button', { name: '完成休息', exact: true }).click();
         await page.clock.runFor(2_000);
         await page.getByRole('heading', { name: '休息完成！' }).waitFor();
+        await page.getByText(/保护仍处于暂停状态/).waitFor({ timeout: 5000 });
         await page.screenshot({ path: path.join(output, '393-rest-complete.png'), fullPage: true });
         results.push({ viewport: 393, route: 'web-rest-controls-and-completion', status: 'PASS' });
       } catch (error) {

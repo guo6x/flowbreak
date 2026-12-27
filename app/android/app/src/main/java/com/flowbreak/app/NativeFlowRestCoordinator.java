@@ -101,10 +101,12 @@ public final class NativeFlowRestCoordinator {
                 )) {
             ProgressEntity existing = dao.getProgress();
             JSObject result = new JSObject();
-            result.put("graceUntil", prefs.getLong(
-                    FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL,
-                    prefs.getLong("graceUntil", 0L)
-            ));
+            long grantedUntil = prefs.getLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL,
+                    prefs.getLong("graceUntil", 0L));
+            AccessWindowClock access = AccessWindowClock.read(
+                    prefs, grantedUntil, now, nowElapsed, currentBootCount);
+            result.put("graceUntil", access != null && access.restId == expectedSessionId
+                    ? access.wallEnd(grantedUntil, now, nowElapsed) : 0L);
             result.put("points", existing == null ? 0 : existing.points);
             result.put("streak", existing == null ? 0 : existing.streak);
             result.put("achievement", "");
@@ -207,6 +209,8 @@ public final class NativeFlowRestCoordinator {
                 .putBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, false)
                 .putBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, false)
                 ;
+        new AccessWindowClock(nowElapsed, currentBootCount, FlowServiceStateStore.GRACE_MS,
+                sessionId).write(editor);
         // A newer BEGIN request may have been persisted while the WebView was
         // remounting. Keep that token alive so its queued command can create a
         // fresh session after this one settles; consume the token that created
