@@ -645,7 +645,7 @@ export default function Dashboard() {
           <div className="absolute inset-0"><Landscape /></div>
           <div className="relative scene-fade p-5">
             <p className="text-[14px] font-medium">今日受限应用用时</p>
-            <h2 className="text-[clamp(30px,9vw,40px)] font-bold tabular-nums mt-1 mb-6 drop-shadow-sm" data-testid="dashboard-total-time">
+            <h2 className="text-[clamp(30px,9vw,40px)] font-bold tabular-nums mt-1 mb-6" data-testid="dashboard-total-time">
               {dailyScreenSeconds === null ? '--' : formatUsageTime(dailyScreenSeconds)}
             </h2>
             <div className="flex items-end justify-between flex-wrap gap-x-3 gap-y-1 text-[13px] font-medium mb-2">

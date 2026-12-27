@@ -54,6 +54,7 @@ async function assertFreshWebBuild() {
   const distStat = await stat(distPath);
   const sourceFiles = [
     path.join(root, 'scripts/webview-styles.ts'),
+    path.join(root, 'scripts/landscapes.tsx'),
     ...await collectBuildInputs(path.join(root, 'src')),
     ...await collectBuildInputs(path.join(root, 'public')),
   ];
@@ -203,6 +204,18 @@ try {
       assert.equal(await androidBack(), true);
       await page.waitForURL('**/dashboard');
       await page.goto(`${url}/profile-preferences`); await page.waitForLoadState('networkidle');
+      // Check each thumbnail and full-size local file, including themes off screen.
+      const scenes = await page.locator('img.landscape').evaluateAll(async images => {
+        return Promise.all(images.map(async (preview) => {
+          const full = new Image();
+          full.src = preview.src.replace('-small.webp', '.webp');
+          await Promise.all([preview.decode(), full.decode()]);
+          return [new URL(full.src).pathname, preview.naturalWidth, preview.naturalHeight,
+            full.naturalWidth, full.naturalHeight, getComputedStyle(preview).objectFit];
+        }));
+      });
+      assert.deepEqual(scenes, Array.from({ length: 5 }, (_, i) =>
+        [`/scenes/${i}.webp`, 560, 280, 1440, 720, 'cover']));
       await page.locator('#profile-nickname').fill('同一部手机上的昵称');
       assert.equal(await androidBack(), true);
       const unsaved = page.getByRole('dialog', { name: '有未保存的修改' });

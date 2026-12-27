@@ -171,18 +171,26 @@ describe("ProfilePreferences", () => {
     expect(screen.getByText(/每日参考目标，不会触发额外阻断/)).toBeInTheDocument();
   });
 
-  it("背景选择预览使用实际休息主题而不是独立旧色板", () => {
+  it("五套预览和休息页取自相同的本地插图，缩略图保留右侧主体", () => {
     renderProfilePreferences();
-    const previews = new Set<string>();
     ["森林", "海洋", "山脉", "花园", "日落"].forEach((name, index) => {
-      const preview = screen.getByRole("button", { name }).querySelector("svg.landscape");
+      const preview = screen.getByRole("button", { name }).querySelector("img.landscape");
       const scene = render(<Landscape theme={index} />);
-      const palette = (svg: Element | null) => Array.from(svg!.querySelectorAll("stop"))
-        .map(stop => stop.getAttribute("stop-color")).join(",");
-      expect(palette(preview)).toEqual(palette(scene.container.querySelector("svg")));
-      previews.add(palette(preview));
+      const full = scene.container.querySelector("img.landscape");
+      expect(preview).toHaveAttribute("src", `/scenes/${index}-small.webp`);
+      expect(preview).toHaveStyle({ objectPosition: "right center" });
+      expect(full).toHaveAttribute("src", `/scenes/${index}.webp`);
+      expect(full).toHaveAttribute("alt", "");
+      expect(full).toHaveStyle({ objectPosition: "center" });
       scene.unmount();
     });
-    expect(previews.size).toBe(5);
+  });
+
+  it("失效的背景编号回到森林，不请求未知路径", () => {
+    const { container, rerender } = render(<Landscape theme={-1} />);
+    for (const theme of [-1, 5, 0.5, NaN]) {
+      rerender(<Landscape theme={theme} />);
+      expect(container.querySelector("img")).toHaveAttribute("src", "/scenes/0.webp");
+    }
   });
 });

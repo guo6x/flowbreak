@@ -174,13 +174,13 @@
 @utility card {
   background-color: var(--color-white);
   border-radius: 20px;
-  box-shadow: 0 0 0 1px #164E360B, 0 3px 10px #163F2806;
+  box-shadow: 0 0 0 1px #164E360E;
 }
 
 @utility card-lg {
   background-color: var(--color-white);
   border-radius: 24px;
-  box-shadow: 0 0 0 1px #1C59430C, 0 8px 32px #1C59430A;
+  box-shadow: 0 0 0 1px #1C594310;
 }
 
 @utility btn-primary {
@@ -256,6 +256,7 @@
 
 .landscape {
   display: block;
+  object-fit: cover;
   width: 100%;
   height: 100%;
   pointer-events: none;
