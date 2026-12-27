@@ -231,6 +231,25 @@ describe('native state polling', () => {
     stopPolling();
   });
 
+  it('shows the Android label only while the reported package is a selected app', async () => {
+    const packageName = 'com.google.android.deskclock';
+    useStore.setState({ profile: { ...useStore.getState().profile, targetApps: [packageName] } });
+    vi.mocked(NativeFlow.getCurrentApp)
+      .mockResolvedValueOnce({ packageName, label: ' Clock ' })
+      .mockResolvedValue({ packageName: 'com.android.settings', label: 'Settings' });
+    vi.mocked(NativeFlow.getUsageStats).mockResolvedValue({ screenTimeSeconds: 33 });
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue(interrupted);
+    const stop = startNativeStatePolling(15, 1_000);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useStore.getState().currentAppName).toBe('Clock');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useStore.getState().currentAppName).toBe('');
+    } finally {
+      stop();
+    }
+  });
+
   it('does not show the launcher or an unrelated app from the last foreground sample', async () => {
     useStore.setState({ currentAppName: 'B站' });
     vi.mocked(NativeFlow.getCurrentApp)

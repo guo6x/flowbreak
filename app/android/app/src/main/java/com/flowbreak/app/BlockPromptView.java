@@ -157,12 +157,8 @@ final class BlockPromptView extends ScrollView {
     }
 
     private String appLabel(String packageName) {
-        try {
-            android.content.pm.PackageManager pm = getContext().getPackageManager();
-            return pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString();
-        } catch (Exception ignored) {
-            return "目标应用";
-        }
+        String label = NativeFlowAppCatalog.displayLabel(getContext().getPackageManager(), packageName);
+        return label.isEmpty() ? "目标应用" : label;
     }
 
     private int dp(int value) {

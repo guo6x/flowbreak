@@ -107,11 +107,14 @@ export function startNativeStatePolling(sessionLimit: number, intervalMs?: numbe
     async () => Promise.allSettled([NativeFlow.getCurrentApp(), NativeFlow.getUsageStats()]),
     ([app, usage]) => {
       const store = useStore.getState();
-      const pkg = app.status === 'fulfilled' ? app.value.packageName : '';
+      const foreground = app.status === 'fulfilled' ? app.value : undefined;
+      const pkg = foreground?.packageName ?? '';
       // The last foreground sample can still point at Home or Settings on resume.
       // Only a selected target belongs in the user's protection summary.
       const name = pkg && store.profile.targetApps.includes(pkg)
-        && pkg !== 'com.flowbreak.app' && pkg !== 'com.flowbreak.app.cn' ? getAppName(pkg) : '';
+        && pkg !== 'com.flowbreak.app' && pkg !== 'com.flowbreak.app.cn'
+        ? foreground?.label?.trim() || getAppName(pkg)
+        : '';
       if (name !== store.currentAppName) store.setCurrentAppName(name);
       if (usage.status !== 'fulfilled') return;
       const seconds = Math.max(0, usage.value.screenTimeSeconds);

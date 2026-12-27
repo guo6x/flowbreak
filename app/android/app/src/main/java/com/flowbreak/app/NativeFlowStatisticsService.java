@@ -51,6 +51,8 @@ public final class NativeFlowStatisticsService {
                 .usageForDay(today())) {
             JSObject item = new JSObject();
             item.put("packageName", entry.packageName);
+            String label = NativeFlowAppCatalog.displayLabel(context.getPackageManager(), entry.packageName);
+            if (!label.isEmpty()) item.put("label", label);
             item.put("totalTimeSeconds", entry.seconds);
             apps.put(item);
         }

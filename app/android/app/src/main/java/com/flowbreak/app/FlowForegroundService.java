@@ -3463,6 +3463,9 @@ public class FlowForegroundService extends Service {
     public static long getLastTickAt() { return staticLastTickAt; }
     public static long getLastUsageEventAt() { return staticLastUsageEventAt; }
     public static String getForegroundPackage() { return staticForegroundPackage; }
+    static boolean isRuntimeTarget(String packageName) {
+        return staticRuntimeProtectionConfig.targetApps.contains(packageName);
+    }
     public static boolean isProtectionServiceRuntimeActive() {
         synchronized (runtimeTracking) {
             return staticServiceRuntimeActive;

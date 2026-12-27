@@ -422,7 +422,7 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     @PluginMethod public void getCurrentApp(PluginCall call) {
-        call.resolve(serviceController.currentApp());
+        execute(call, "读取当前应用失败", serviceController::currentApp);
     }
 
     @PluginMethod public void getProtectionStatus(PluginCall call) {

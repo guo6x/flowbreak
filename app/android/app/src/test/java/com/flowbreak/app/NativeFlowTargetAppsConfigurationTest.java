@@ -10,6 +10,9 @@ import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Process;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -51,6 +54,23 @@ public class NativeFlowTargetAppsConfigurationTest {
     @After public void tearDown() {
         plugin.handleOnDestroy();
         preferences.edit().clear().commit();
+    }
+
+    @Test public void usesTheInstalledAppLabelForKnownPackages() {
+        PackageManager pm = context.getPackageManager();
+        PackageInfo target = new PackageInfo();
+        target.packageName = TARGET;
+        target.applicationInfo = new ApplicationInfo();
+        target.applicationInfo.packageName = TARGET;
+        target.applicationInfo.nonLocalizedLabel = " Clock ";
+        Shadows.shadowOf(pm).installPackage(target);
+        assertEquals("Clock", NativeFlowAppCatalog.displayLabel(pm, TARGET));
+    }
+
+    @Test public void keepsTheNameOptionalWhenARecordedPackageIsGone() {
+        PackageManager pm = context.getPackageManager();
+        assertEquals("", NativeFlowAppCatalog.displayLabel(pm, "com.example.uninstalled"));
+        assertEquals("", NativeFlowAppCatalog.displayLabel(pm, ""));
     }
 
     @Test public void resumeDefersPermissionChecksAndIgnoresSupersededVisits() {

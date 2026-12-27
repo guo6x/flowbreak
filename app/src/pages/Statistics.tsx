@@ -111,7 +111,7 @@ export default function Statistics() {
         status: 'success',
         data: getUsageShares(result.apps.map(app => ({
           id: app.packageName,
-          name: getAppName(app.packageName),
+          name: app.label?.trim() || getAppName(app.packageName),
           seconds: app.totalTimeSeconds,
         }))),
       });

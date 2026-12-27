@@ -179,7 +179,12 @@ public final class NativeFlowServiceController {
     /** 当前前台包名。 */
     public JSObject currentApp() {
         JSObject result = new JSObject();
-        result.put("packageName", FlowForegroundService.getForegroundPackage());
+        String pkg = FlowForegroundService.getForegroundPackage();
+        result.put("packageName", pkg);
+        if (FlowForegroundService.isRuntimeTarget(pkg)) {
+            String label = NativeFlowAppCatalog.displayLabel(context.getPackageManager(), pkg);
+            if (!label.isEmpty()) result.put("label", label);
+        }
         return result;
     }
 }

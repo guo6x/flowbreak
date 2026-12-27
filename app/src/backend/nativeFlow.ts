@@ -147,7 +147,7 @@ export interface NativeFlowPlugin {
   stopService(): Promise<void>;
   beginRest(): Promise<{ beginRequestToken: string }>;
   cancelRest(options: { beginRequestToken: string }): Promise<void>;
-  getCurrentApp(): Promise<{ packageName: string }>;
+  getCurrentApp(): Promise<{ packageName: string; label?: string }>;
   getCurrentFatigueLevel(): Promise<{ level: number; minutes: number }>;
   getProtectionStatus(): Promise<NativeProtectionStatus>;
   getBlockState(): Promise<{
@@ -193,7 +193,7 @@ export interface NativeFlowPlugin {
   }>): Promise<void>;
   loadSettings(): Promise<NativeSettings>;
   getAppUsageList(): Promise<{
-    apps: Array<{ packageName: string; totalTimeSeconds: number }>;
+    apps: Array<{ packageName: string; label?: string; totalTimeSeconds: number }>;
   }>;
   getDashboardSummary(): Promise<{
     blockCount: number;

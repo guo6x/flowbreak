@@ -2,6 +2,7 @@ package com.flowbreak.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -35,6 +36,27 @@ public final class NativeFlowAppCatalog {
         this.permissions = permissions;
     }
 
+    // Read a single known package. An uninstalled or hidden app must not hide its usage history.
+    static String displayLabel(PackageManager pm, String packageName) {
+        if (packageName == null || packageName.isEmpty()) return "";
+        try {
+            return displayLabel(pm, pm.getApplicationInfo(packageName, 0));
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static String displayLabel(PackageManager pm, ApplicationInfo info) {
+        if (info == null) return "";
+        try {
+            CharSequence value = pm.getApplicationLabel(info);
+            String label = value == null ? "" : value.toString().trim();
+            return label.equals(info.packageName) ? "" : label;
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
     /**
      * 获取桌面可启动应用列表，过滤受保护包和不支持的目标包。
      * 返回包含 apps JSArray 的 JSObject。
@@ -51,7 +73,8 @@ public final class NativeFlowAppCatalog {
             if (protectedPackages.contains(packageName) || !isSupportedTargetPackage(packageName)) continue;
             JSObject app = new JSObject();
             app.put("packageName", packageName);
-            app.put("label", info.loadLabel(pm).toString());
+            String label = displayLabel(pm, info.activityInfo.applicationInfo);
+            app.put("label", label.isEmpty() ? info.loadLabel(pm).toString() : label);
             app.put("iconDataUri", drawableDataUri(info.loadIcon(pm)));
             unique.put(packageName, app);
         }

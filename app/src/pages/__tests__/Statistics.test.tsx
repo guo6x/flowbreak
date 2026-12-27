@@ -47,6 +47,17 @@ describe('Statistics native data integrity and states', () => {
     vi.mocked(getTodayActivities).mockReturnValue([{ id: 'old', at: '', type: 'screen', app: '不应显示的浏览器记录', durationSec: 72000 }]);
   });
 
+  it('uses the Android name and preserves usage for apps without a readable label', async () => {
+    vi.mocked(NativeFlow.getAppUsageList).mockResolvedValue({ apps: [
+      { packageName: 'com.google.android.deskclock', label: ' Clock ', totalTimeSeconds: 33 },
+      { packageName: '旧应用', label: ' ', totalTimeSeconds: 11 },
+    ] });
+    render(<Statistics />);
+    today();
+    expect(await screen.findByText('Clock')).toBeInTheDocument();
+    expect(screen.getByText('旧应用')).toBeInTheDocument();
+  });
+
   it('shows loading rather than local fallback or zero totals before native history resolves', async () => {
     const request = deferred<History>();
     vi.mocked(NativeFlow.getStatisticsHistory).mockReturnValue(request.promise);
