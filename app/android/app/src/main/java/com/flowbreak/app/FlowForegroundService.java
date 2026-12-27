@@ -1486,7 +1486,7 @@ public class FlowForegroundService extends Service {
         // A failed commit is a decision already made for this session. Resolve it
         // before the paused / empty-target shortcuts, even after a process restart.
         if (isCurrentRestCancellationPending()) {
-            return handleRestCheatCancellation("", 0L);
+            return handleRestCheatCancellation(null, 0L);
         }
         if (machine != null && machine.getState() == BlockStateMachine.State.RESTING
                 && !hasActiveRestTargetSnapshot()) {
@@ -2038,46 +2038,66 @@ public class FlowForegroundService extends Service {
         return "";
     }
 
-    private boolean handleRestCheatCancellation(String packageName, long cheatAccumulated) {
+    private boolean handleRestCheatCancellation(
+            TargetSessionGapReconciler.Result history, long cheatAccumulated) {
         SharedPreferences preferences = stateStore.preferences();
         long restSessionId = activeRestSessionId;
+        // A storage failure must not make a verified interruption eligible for
+        // completion. Record the decision before flushing any pending usage.
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing()) return false;
+            String token = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
+            if (!stateStore.markAutomaticRestCancellationPending(restSessionId, token)
+                    || !checkpointRestUsage(history)) {
+                markRestCheatCancellationPersistenceFailure();
+                return false;
+            }
+        }
         long nowWall = System.currentTimeMillis();
         machine.refreshAccessClock(nowWall, SystemClock.elapsedRealtime());
         machine.cancelRest(limitMinutes * 60_000L, nowWall);
-        String foreground = staticForegroundPackage == null ? "" : staticForegroundPackage;
-        boolean interactive = monitoringEnabled && isInteractionAvailable();
-        boolean target = interactive && isRuntimeTargetPackage(foreground, System.currentTimeMillis());
-        anchorCheckpointToNow(target, interactive, foreground);
+        // When the last visit is still ongoing, the next tick starts exactly
+        // at the verified endpoint, not after the storage writes above.
+        if (history == null || !monitoringEnabled || !checkpointInitialized
+                || checkpointElapsedMs != activeRestStartedElapsedAt + history.coverageMs) {
+            String current = staticForegroundPackage == null ? "" : staticForegroundPackage;
+            boolean interactive = monitoringEnabled && isInteractionAvailable();
+            anchorCheckpointToNow(interactive && isRuntimeTargetPackage(current, nowWall),
+                    interactive, current);
+        }
+        String foreground = checkpointForegroundPackage;
+        boolean target = checkpointTargetActive;
         FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
-                checkpointWallMs, checkpointElapsedMs, target, interactive, foreground);
+                checkpointWallMs, checkpointElapsedMs, target, checkpointInteractionAvailable, foreground);
         boolean committed;
         synchronized (runtimeTracking) {
-            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return false;
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing()) return false;
             // Serialize the whole decision with BEGIN. An older cancellation
             // must never consume a queued request belonging to the next page.
             synchronized (RestSessionClock.LOCK) {
               synchronized (RestBeginRequestTokenStore.LOCK) {
                 String activeToken = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
                 String nextToken = nextBeginRequestTokenForCleanup(preferences, activeToken);
-                committed = stateStore.markAutomaticRestCancellationPending(restSessionId, activeToken)
-                        && stateStore.commitAutomaticRestCancellation(
-                                restSessionId,
-                                activeToken,
-                                nextToken,
-                                machine.getState(),
-                                machine.getSessionMs(),
-                                machine.getGraceUntil(),
-                                machine.getLeftTargetsAt(),
-                                machine.getBlockedPackage(),
-                                pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
-                                checkpoint
-                        );
+                committed = stateStore.commitAutomaticRestCancellation(
+                        restSessionId,
+                        activeToken,
+                        nextToken,
+                        machine.getState(),
+                        machine.getSessionMs(),
+                        machine.getGraceUntil(),
+                        machine.getLeftTargetsAt(),
+                        machine.getBlockedPackage(),
+                        pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
+                        checkpoint
+                );
               }
             }
             if (committed && repository != null && cheatAccumulated > 0L) {
                 repository.log(
                         "rest_cheat",
-                        packageName == null ? "" : packageName,
+                        historicalRestCheatPackage(history),
                         "",
                         cheatAccumulated / 1000L,
                         ""
@@ -2277,6 +2297,48 @@ public class FlowForegroundService extends Service {
     }
 
     /**
+     * A terminal REST decision bypasses the normal live tick. Account only its
+     * verified, unconsumed tail while REST still owns the durable checkpoint.
+     * The full window is for interruption detection, never for adding usage twice.
+     */
+    private boolean checkpointRestUsage(TargetSessionGapReconciler.Result history) {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing() || activeRestSessionId <= 0L
+                    || machine.getState() != BlockStateMachine.State.RESTING
+                    || !BlockStateMachine.State.RESTING.name().equals(
+                            stateStore.preferences().getString("blockState", ""))
+                    || activeRestSessionId != stateStore.preferences().getLong(PREF_REST_SESSION_ID, 0L)) {
+                return false;
+            }
+            if (history != null && monitoringEnabled && checkpointInitialized
+                    && targetApps != null && !targetApps.isEmpty()
+                    && stateStore.preferences().getBoolean("monitoringEnabled", true)) {
+                long end = activeRestStartedAt + history.coverageMs;
+                long elapsedEnd = activeRestStartedElapsedAt + history.coverageMs;
+                long from = Math.max(checkpointWallMs, activeRestStartedAt);
+                if (end > from && elapsedEnd > checkpointElapsedMs) {
+                    for (TargetSessionGapReconciler.TimelineSegment segment : history.segments) {
+                        if (segment.contributesUsage() && targetApps.contains(segment.foregroundPackage)) {
+                            usageAccumulator.queueInterval(segment.foregroundPackage,
+                                    Math.max(from, segment.startWallMs), segment.endWallMs);
+                        }
+                    }
+                    boolean target = history.finalInteractionAvailable && history.finalTargetActive
+                            && targetApps.contains(history.finalForegroundPackage);
+                    recordCheckpoint(end, elapsedEnd, target,
+                            history.finalInteractionAvailable, history.finalForegroundPackage);
+                    usageAccumulator.restoreObservationAnchor(end, history.finalForegroundPackage, target);
+                    machine.seedCheckpoint(end, target);
+                }
+            }
+            // Leave both the pending milliseconds and in-memory cursor in place
+            // on failure. A retry flushes the same amount without replaying it.
+            return !usageAccumulator.hasPending() || persistStateLocked(true);
+        }
+    }
+
+    /**
      * Reconstruct the current REST interval from event timestamps. Endpoint
      * sampling misses short visits between polls. Replacing the previous total
      * also handles delayed events without counting overlapping queries twice.
@@ -2386,13 +2448,11 @@ public class FlowForegroundService extends Service {
             return RestHistoryReplayOutcome.FAILED;
         }
 
+        // Do not change the state until the last usage checkpoint is durable.
         restCheatTracker.reset();
-        RestCheatReplay.Decision decision = RestCheatReplay.applyVerifiedTargetMs(
-                machine,
-                restCheatTracker,
-                verifiedTargetMs,
-                limitMinutes * 60_000L
-        );
+        restCheatTracker.applyVerifiedTargetMs(machine.getState() == BlockStateMachine.State.RESTING,
+                verifiedTargetMs);
+        boolean cancelled = restCheatTracker.triggered();
         String foreground = result.finalForegroundPackage == null ? "" : result.finalForegroundPackage;
         boolean paused = !monitoringEnabled || targetApps == null || targetApps.isEmpty();
         boolean present = !foreground.isEmpty();
@@ -2406,15 +2466,16 @@ public class FlowForegroundService extends Service {
             runtimeTracking.recordClassifierSignals(
                     present, inTargets, target, self, present && !inTargets && !self);
         }
-        if ((paused || decision.cancelled) && !updateStaticForegroundPackageIfCurrent(foreground)) {
+        if ((paused || cancelled) && !updateStaticForegroundPackageIfCurrent(foreground)) {
             return RestHistoryReplayOutcome.FAILED;
         }
-        if (decision.cancelled) {
-            return handleRestCheatCancellation(historicalRestCheatPackage(result), decision.accumulatedMs)
+        if (cancelled) {
+            return handleRestCheatCancellation(result, verifiedTargetMs)
                     ? RestHistoryReplayOutcome.CANCELLED : RestHistoryReplayOutcome.FAILED;
         }
 
         if (restCompletionPending && verifiedEndElapsedMs >= safeRestElapsedEnd()) {
+            if (!checkpointRestUsage(result)) return RestHistoryReplayOutcome.FAILED;
             try {
                 synchronized (runtimeTracking) {
                     if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) {
@@ -2807,6 +2868,10 @@ public class FlowForegroundService extends Service {
                 unverifiedTailMs
         );
         if (stopCompletionForDecision(decision, history, verifiedTargetMs, callback)) return;
+        if (!checkpointRestUsage(history)) {
+            callback.onDeferred();
+            return;
+        }
 
         // Re-check liveness after the potentially slow UsageEvents query. The
         // Handler still owns all transitions, and no reward is written if the
@@ -2923,7 +2988,7 @@ public class FlowForegroundService extends Service {
                     callback.onDeferred();
                     return true;
                 }
-                if (!handleRestCheatCancellation(historicalRestCheatPackage(history), verifiedTargetMs)) {
+                if (!handleRestCheatCancellation(history, verifiedTargetMs)) {
                     callback.onDeferred();
                     return true;
                 }

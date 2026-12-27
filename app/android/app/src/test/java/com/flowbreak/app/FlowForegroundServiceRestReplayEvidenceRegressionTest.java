@@ -16,6 +16,7 @@ import android.provider.Settings;
 import androidx.test.core.app.ApplicationProvider;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -122,6 +123,157 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         assertEquals(5_000L, evidence.snapshot().lastAccumulatedMs);
         assertEquals(BlockStateMachine.State.IDLE.name(), preferences.getString("blockState", ""));
         assertEquals(0L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+        assertFalse(preferences.contains(UsageCheckpoint.KEY));
+    }
+
+    @Test public void automaticInterruptionFlushesOnlyUnaccountedUseAcrossTwoApps() throws Exception {
+        RestWindow rest = persistActiveRest(941L);
+        long start = rest.startedAtWallMs;
+        String second = "com.example.files";
+        java.util.Set<String> targets = new java.util.HashSet<>(java.util.Arrays.asList(TARGET, second));
+        String day = FlowRepository.dateFor(start + 1_000L);
+        preferences.edit()
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, targets)
+                .putStringSet(FlowForegroundService.PREF_REST_TARGET_APPS, targets)
+                .putLong("checkpointWallMs", start + 6_500L)
+                .putLong("checkpointElapsedMs", SystemClock.elapsedRealtime() - 8_500L)
+                .putBoolean("checkpointInteractionAvailable", true)
+                .putBoolean("checkpointTargetActive", true)
+                .putString("checkpointForegroundPackage", second)
+                .putStringSet(UsageCheckpoint.KEY, Collections.singleton(day + "|" + TARGET + "|2822"))
+                .commit();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 3_822L);
+        addUsageEvent(second, UsageEvents.Event.ACTIVITY_RESUMED, start + 6_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 10_300L);
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> {
+            FlowDatabase.get(context).flowDao().clearAll();
+            // A partial second from this visit is already queued in memory.
+            UsageAccumulator usage = (UsageAccumulator) getField(service, "usageAccumulator");
+            usage.queueInterval(second, start + 6_000L, start + 6_500L);
+            return null;
+        });
+        assertTrue(tickWithScreenOn());
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(941L, preferences.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet())
+                .contains(day + "|" + TARGET + "|2822"));
+        String row = FlowRepository.dateFor(start + 6_000L) + "|" + second + "|4300";
+        assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet()).contains(row));
+        assertEquals(4L, (long) onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .usageSeconds(FlowRepository.dateFor(start + 6_000L), second)));
+        onMonitor(() -> { invoke(service, "load"); return null; });
+        assertTrue(tickWithScreenOn());
+        assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet()).contains(row));
+    }
+
+    @Test public void ongoingVisitContinuesFromTheVerifiedInterruptionBoundary() throws Exception {
+        RestWindow rest = persistActiveRest(944L);
+        long start = rest.startedAtWallMs;
+        long origin = SystemClock.elapsedRealtime() - 15_000L;
+        preferences.edit().putLong("checkpointWallMs", start)
+                .putLong("checkpointElapsedMs", origin)
+                .putBoolean("checkpointInteractionAvailable", true)
+                .putString("checkpointForegroundPackage", SAFE).commit();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 9_500L);
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        ShadowSystemClock.advanceBy(750L, TimeUnit.MILLISECONDS);
+        long elapsed = SystemClock.elapsedRealtime();
+        long end = start + elapsed - origin;
+        assertTrue(tickAt(end));
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(end, preferences.getLong("checkpointWallMs", 0L));
+        assertEquals(elapsed, preferences.getLong("checkpointElapsedMs", 0L));
+        assertTrue(preferences.getBoolean("checkpointTargetActive", false));
+        long recorded = end - start - 9_500L;
+        String key = FlowRepository.dateFor(start + 9_500L) + "|" + TARGET + "|";
+        assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet())
+                .contains(key + recorded));
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, end + 1_230L);
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(end + 2_000L));
+        assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet())
+                .contains(key + (recorded + 1_230L)));
+        assertEquals(1_230L, currentSession());
+    }
+
+    @Test public void failedFinalUsageWriteKeepsTheInterruptionAndRetriesOnlyOnce() throws Exception {
+        RestWindow rest = persistActiveRest(943L);
+        long start = rest.startedAtWallMs;
+        preferences.edit().putLong("checkpointWallMs", start)
+                .putLong("checkpointElapsedMs", SystemClock.elapsedRealtime() - 15_000L)
+                .putBoolean("checkpointInteractionAvailable", true)
+                .putString("checkpointForegroundPackage", SAFE).commit();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 500L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 6_750L);
+        createServiceAndAwaitInitialLoad();
+        FlowServiceStateStore store = (FlowServiceStateStore) getField(service, "stateStore");
+        onMonitor(() -> {
+            FlowDatabase.get(context).flowDao().clearAll();
+            setField(store, "prefs", failingUsageWrites());
+            return null;
+        });
+        try {
+            assertFalse(tickWithScreenOn());
+            assertEquals("RESTING", preferences.getString("blockState", ""));
+            assertTrue(FlowServiceStateStore.isAutomaticRestCancellationPending(preferences, 943L));
+            assertFalse(preferences.contains(UsageCheckpoint.KEY));
+        } finally {
+            onMonitor(() -> { setField(store, "prefs", preferences); return null; });
+        }
+        assertTrue(tickWithScreenOn());
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(943L, preferences.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        assertFalse(preferences.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
+        assertTrue(tickWithScreenOn());
+        String day = FlowRepository.dateFor(start + 500L);
+        assertEquals(Collections.singleton(day + "|" + TARGET + "|6250"),
+                preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet()));
+        assertEquals(6L, (long) onMonitor(() ->
+                FlowDatabase.get(context).flowDao().usageSeconds(day, TARGET)));
+    }
+
+    private SharedPreferences failingUsageWrites() {
+        ClassLoader loader = getClass().getClassLoader();
+        return (SharedPreferences) Proxy.newProxyInstance(loader,
+                new Class<?>[]{SharedPreferences.class}, (ignored, method, args) -> {
+                    if (!method.getName().equals("edit")) return method.invoke(preferences, args);
+                    SharedPreferences.Editor editor = preferences.edit();
+                    boolean[] includesUsage = {false};
+                    return Proxy.newProxyInstance(loader, new Class<?>[]{SharedPreferences.Editor.class},
+                            (proxy, edit, values) -> {
+                                if (edit.getName().equals("putStringSet")
+                                        && UsageCheckpoint.KEY.equals(values[0])) includesUsage[0] = true;
+                                if (includesUsage[0] && edit.getName().equals("commit")) {
+                                    editor.apply();
+                                    return false;
+                                }
+                                Object result = edit.invoke(editor, values);
+                                return result == editor ? proxy : result;
+                            });
+                });
+    }
+
+    @Test public void recoveredRestFlushesTheLastShortVisitBeforeAwardingGrace() throws Exception {
+        long age = REST_REQUIRED_MS + 15_000L;
+        RestWindow rest = persistActiveRest(942L, age);
+        long start = rest.startedAtWallMs + age - 8_000L;
+        preferences.edit()
+                .putLong("checkpointWallMs", start)
+                .putLong("checkpointElapsedMs", SystemClock.elapsedRealtime() - 8_000L)
+                .putBoolean("checkpointInteractionAvailable", true)
+                .putString("checkpointForegroundPackage", SAFE)
+                .commit();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 4_270L);
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        assertTrue(tickWithScreenOn());
+        assertEquals("GRACE", preferences.getString("blockState", ""));
+        assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet())
+                .contains(FlowRepository.dateFor(start + 1_000L) + "|" + TARGET + "|3270"));
     }
 
     @Test public void delayedEventCanCorrectEarlierWindowWithoutAddingBothTotals() throws Exception {
