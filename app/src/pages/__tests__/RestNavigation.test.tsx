@@ -20,12 +20,16 @@ vi.mock('../../backend/nativeFlow', () => ({
 vi.mock('../Dashboard', () => ({ default: () => <h1>Dashboard</h1> }));
 vi.mock('../RestMode', async () => {
   const { useState, useLayoutEffect } = await import('react');
+  const { useLocation, useNavigate } = await import('react-router');
   return {
     default: ({ onSettled, onSession }: { onSettled?: () => void; onSession?: (id: number) => void }) => {
+      const route = useLocation();
+      const navigate = useNavigate();
       const [complete, setComplete] = useState(false);
       useLayoutEffect(() => { onSession?.(31); }, [onSession]);
       if (complete) return <h1>Completed</h1>;
-      return <button onClick={() => { setComplete(true); onSettled?.(); }}>Active rest</button>;
+      return <button onDoubleClick={() => navigate('/dashboard', { replace: true, state: { interruptedFrom: route.key } })}
+        onClick={() => { setComplete(true); onSettled?.(); }}>Active rest</button>;
     },
   };
 });
@@ -87,4 +91,16 @@ it('only remounts a stale rest when a new tap carries its interruption receipt',
   expect(screen.getByRole('button')).toBe(original);
   await retry(31);
   await waitFor(() => expect(screen.getByRole('button')).not.toBe(original));
+});
+
+it.each([31, 32, undefined])('keeps a blocker tap tied to its own session across a dashboard redirect (%s)', async id => {
+  await openRest();
+  let resolve!: (value: { path: string; interruptedSession?: number }) => void;
+  consume.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  window.dispatchEvent(new Event('flow-navigate'));
+  fireEvent.doubleClick(screen.getByRole('button', { name: 'Active rest' }));
+  await screen.findByText('Dashboard');
+  await act(async () => { resolve({ path: '/rest', interruptedSession: id }); });
+  if (id === 31) expect(await screen.findByText('Active rest')).toBeInTheDocument();
+  else expect(screen.getByText('Dashboard')).toBeInTheDocument();
 });

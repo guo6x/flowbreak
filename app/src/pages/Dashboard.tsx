@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { motion } from 'framer-motion';
 import { ChartNoAxesColumn, Moon, Clock, Shield, ChevronRight, Pause, Play, ArrowUpRight, X, Info } from 'lucide-react';
 import { BrandMark } from '../components/Brand';
 import Landscape from '../components/Landscape';
@@ -652,11 +651,8 @@ export default function Dashboard() {
               {goalSeconds > 0 && <span>每日目标 {formatGoal(profile.dailyGoal)}</span>}
             </div>
             <div className="w-full h-1.5 bg-white/30 rounded-full overflow-hidden" role="progressbar" aria-label="今日目标应用使用时间占每日目标" aria-valuemin={0} aria-valuemax={100} aria-valuenow={dailyScreenSeconds === null ? undefined : Math.round(progress * 100)} aria-valuetext={dailyScreenSeconds === null ? '设备记录尚未读取' : undefined}>
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${progress * 100}%` }}
-                transition={{ duration: 0.6, ease: 'easeOut' }}
-                className={`h-full rounded-full ${progress >= 1 ? 'bg-[#ffdb9b]' : 'bg-[#bff5d5]'}`}
+              <div style={{ width: `${progress * 100}%` }}
+                className={`goal-progress h-full rounded-full ${progress >= 1 ? 'bg-[#ffdb9b]' : 'bg-[#bff5d5]'}`}
               />
             </div>
           </div>
@@ -718,10 +714,9 @@ export default function Dashboard() {
       </div>
 
       {!unsupportedDevice && (
-        <motion.button
-          whileTap={{ scale: 0.985 }}
+        <button
           onClick={() => navigate('/rest')}
-          className="w-full rounded-[20px] bg-[#dcefe3] text-primary-dark flex items-center gap-3 px-4 py-4 text-left mb-4"
+          className="rest-action w-full rounded-[20px] bg-[#dcefe3] text-primary-dark flex items-center gap-3 px-4 py-4 text-left mb-4"
         >
           <span className="shrink-0 w-11 h-11 rounded-full bg-primary text-white grid place-items-center">
             <Moon size={22} aria-hidden="true" />
@@ -731,7 +726,7 @@ export default function Dashboard() {
             <p className="mt-0.5 text-[13px] leading-relaxed">{restHint}</p>
           </div>
           <ArrowUpRight size={21} aria-hidden="true" />
-        </motion.button>
+        </button>
       )}
 
       <section className="card p-4 min-[360px]:p-5 mb-4" data-testid="daily-reflection" aria-labelledby="reflection-heading">

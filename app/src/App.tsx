@@ -1,7 +1,6 @@
 // src/App.tsx
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useNavigate, useLocation } from 'react-router';
-import { MotionConfig } from 'framer-motion';
 import { Capacitor } from '@capacitor/core';
 import { useStore } from './hooks/useStore';
 import { getLevelByPercent, InterventionLevel } from './backend/fatigueEngine';
@@ -10,11 +9,12 @@ import { nativeRead } from './backend/nativeRead';
 import { startNativeStatePolling } from './backend/nativeStateSync';
 import { exportLegacyPayload } from './backend/storage';
 import { acceptRestore } from './backend/restoreProfile';
-import InterventionOverlay from './components/InterventionOverlay';
 import BottomNav from './components/BottomNav';
 import Brand from './components/Brand';
 import './App.css';
 
+// Web-only reminders must not load the animation runtime at Android startup.
+const InterventionOverlay = lazy(() => import('./components/InterventionOverlay'));
 const Onboarding = lazy(() => import('./pages/Onboarding'));
 const Backup = lazy(() => import('./pages/Backup'));
 const Permissions = lazy(() => import('./pages/Permissions'));
@@ -238,16 +238,18 @@ function GlobalMonitor() {
   if (!showOverlay) return null;
 
   return (
-    <InterventionOverlay
-      level={level}
-      elapsed={continuousSeconds}
-      onDismiss={() => setSnoozeUntil(Date.now() + 10 * 60 * 1000)}
-      onSnooze={() => {
-        const snoozeLimit = 10 * 60 * 1000;
-        setSnoozeUntil(Date.now() + snoozeLimit);
-        snoozeContinuousSession(600);
-      }}
-    />
+    <Suspense fallback={null}>
+      <InterventionOverlay
+        level={level}
+        elapsed={continuousSeconds}
+        onDismiss={() => setSnoozeUntil(Date.now() + 10 * 60 * 1000)}
+        onSnooze={() => {
+          const snoozeLimit = 10 * 60 * 1000;
+          setSnoozeUntil(Date.now() + snoozeLimit);
+          snoozeContinuousSession(600);
+        }}
+      />
+    </Suspense>
   );
 }
 
@@ -454,12 +456,10 @@ function ReadySignal() {
 
 export default function App() {
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="app-shell">
-        <BrowserRouter>
-          <AppRouter />
-        </BrowserRouter>
-      </div>
-    </MotionConfig>
+    <div className="app-shell">
+      <BrowserRouter>
+        <AppRouter />
+      </BrowserRouter>
+    </div>
   );
 }

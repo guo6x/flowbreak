@@ -1,6 +1,5 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { motion, useReducedMotion } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { ArrowLeft, AppWindow, ChevronRight } from "lucide-react";
 import { useStore } from "../hooks/useStore";
@@ -44,7 +43,6 @@ export default function Personalize() {
   const [saveState, setSaveState] = useState<"idle" | "saving" | "starting">("idle");
   const [error, setError] = useState("");
   const targetApps = isNative ? nativeTargets : profile.targetApps || [];
-  const reduceMotion = useReducedMotion();
   const controlsDisabled = loading || loadFailed || saving;
 
   useEffect(() => {
@@ -179,11 +177,7 @@ export default function Personalize() {
           保护设置 <span className="rounded-full bg-primary/10 px-3 py-1 tabular-nums">2 / 2</span>
         </span>
       </div>
-      <motion.div
-        initial={reduceMotion ? false : { opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col flex-1"
-      >
+      <div className="page-arrive flex flex-col flex-1">
         <h1 className="text-[24px] font-bold tracking-tight text-gray-900 mb-2">设置你的保护规则</h1>
         <p className="text-[15px] text-gray-600 leading-relaxed mb-5">选好应用，设定一次连续使用的时间。以后可以在「我的」里调整。</p>
         {!isNative && <p className="text-[13px] leading-relaxed text-gray-600 bg-secondary/5 rounded-2xl px-4 py-3 mb-4">网页预览仅保存本地配置，不会开启 Android 保护服务。</p>}
@@ -305,7 +299,7 @@ export default function Personalize() {
                 : "请先选择受限应用"}
           </button>
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

@@ -10,6 +10,7 @@
 //
 
 import { useState, useEffect, useRef, useMemo } from 'react';
+import { MotionConfig } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router';
 import { Capacitor } from '@capacitor/core';
 import { useStore } from '../hooks/useStore';
@@ -100,10 +101,16 @@ function cancelNativeRestOnce(
   return cancellation;
 }
 
-export default function RestMode({ onSettled, onSession }: {
+interface RestProps {
   onSettled?: () => void;
   onSession?: (id: number) => void;
-} = {}) {
+}
+
+export default function RestMode(props: RestProps = {}) {
+  return <MotionConfig reducedMotion="user"><RestSession {...props} /></MotionConfig>;
+}
+
+function RestSession({ onSettled, onSession }: RestProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const profile = useStore(s => s.profile);
@@ -164,6 +171,18 @@ export default function RestMode({ onSettled, onSession }: {
   const beginRequestRejectedRef = useRef(false);
   const beginRequestTokenRef = useRef<string | null>(null);
   const restSessionIdRef = useRef<number | null>(null);
+
+  function leaveEndedRest(state: NativeRestState) {
+    const session = restSessionIdRef.current;
+    cancelledRestRef.current = true;
+    setBlockState(state.state, state.graceUntil, state.blockedPackage);
+    useStore.setState({ restNotice: restEndNotice(state, session) });
+    // The blocker's retry can arrive during this redirect. Only mark a
+    // confirmed interruption of this visit, never a completion or a stale ID.
+    navigate('/dashboard', session && state.interruptedRestSessionId === session
+      ? { replace: true, state: { interruptedFrom: location.key } }
+      : { replace: true });
+  }
 
   // ===== Timer hook =====
   const { timeLeft, setTimeLeft, progress } = useRestTimer({
@@ -358,10 +377,7 @@ export default function RestMode({ onSettled, onSession }: {
           }
           if (observedInvalidRestClock && state.state !== 'RESTING') {
             finishStartup();
-            cancelledRestRef.current = true;
-            setBlockState(state.state, state.graceUntil, state.blockedPackage);
-            useStore.setState({ restNotice: restEndNotice(state, restSessionIdRef.current) });
-            navigate('/dashboard', { replace: true, state: { interruptedFrom: location.key } });
+            leaveEndedRest(state);
             return;
           }
           if (state.state === 'RESTING'
@@ -455,11 +471,8 @@ export default function RestMode({ onSettled, onSession }: {
         const state = await nativeRead(NativeFlow.getBlockState(), 6_000);
         if (!canRead() || request !== readVersion.current) return;
         if (state.state !== 'RESTING') {
-          cancelledRestRef.current = true;
           latestZero.current = false;
-          setBlockState(state.state, state.graceUntil, state.blockedPackage);
-          useStore.setState({ restNotice: restEndNotice(state, restSessionIdRef.current) });
-          navigate('/dashboard', { replace: true, state: { interruptedFrom: location.key } });
+          leaveEndedRest(state);
         } else if (state.restSessionId !== restSessionIdRef.current
             || (state.restBeginRequestToken && state.restBeginRequestToken !== beginRequestTokenRef.current)) {
           // This page no longer owns the session. In particular its unmount

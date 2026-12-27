@@ -2,7 +2,6 @@
 import { useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { useNavigate } from 'react-router';
-import { motion, useReducedMotion } from 'framer-motion';
 import { ChevronRight, LockKeyhole } from 'lucide-react';
 import Brand from '../components/Brand';
 import Landscape from '../components/Landscape';
@@ -31,7 +30,6 @@ const slides = [
 export default function Onboarding() {
   const [current, setCurrent] = useState(0);
   const navigate = useNavigate();
-  const reduceMotion = useReducedMotion();
 
   const next = () => {
     if (current < slides.length - 1) {
@@ -55,20 +53,13 @@ export default function Onboarding() {
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-center pt-6 pb-3">
-        <motion.div
-          key={current}
-          initial={reduceMotion || current === 0 ? false : { opacity: 0.75, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2 }}
-          aria-live="polite"
-          className="w-full"
-        >
+        <div key={current} aria-live="polite" className={current ? 'page-arrive w-full' : 'w-full'}>
           <div className="overflow-hidden rounded-[28px] aspect-[1.65] max-h-[32dvh] mb-7">
             <Landscape theme={slide.theme} />
           </div>
           <h1 className="page-heading">{slide.title}</h1>
           <p className="text-[16px] leading-[1.85] text-gray-600 mt-3 min-h-[5.55em]">{slide.desc}</p>
-        </motion.div>
+        </div>
       </div>
 
       <div className="flex flex-col items-center gap-3">

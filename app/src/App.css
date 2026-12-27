@@ -149,6 +149,18 @@
   }
 }
 
+/* Keep the first routes lightweight. Native rest still loads its richer guide separately. */
+@keyframes arrive {
+  from { opacity: .76; transform: translateY(8px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .page-arrive { animation: arrive 200ms ease-out; }
+  .nav-position { transition: transform 245ms cubic-bezier(.25,.9,.32,1.08); }
+  .goal-progress { transition: width .6s ease-out; }
+  .rest-action { transition: transform .12s ease-out; }
+  .rest-action:active { transform: scale(.985); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

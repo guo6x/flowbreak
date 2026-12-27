@@ -465,7 +465,7 @@ describe('RestMode native state reconciliation', () => {
     await mountRest();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true, state: { interruptedFrom: 'default' } });
     expect(useStore.getState().blockState).toBe('IDLE');
     expect(useStore.getState().restNotice).toMatch(/累计使用受限应用满 5 秒/);
     cleanup();
@@ -479,6 +479,7 @@ describe('RestMode native state reconciliation', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     expect(useStore.getState().blockState).toBe('GRACE');
     expect(useStore.getState().restNotice).toContain('记录已保存');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     expect(NativeFlow.completeRestAndUnlock).not.toHaveBeenCalled();
   });
 
