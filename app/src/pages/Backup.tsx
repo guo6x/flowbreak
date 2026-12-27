@@ -89,7 +89,9 @@ export default function Backup() {
         }
         setPending(null);
         setRestored(true);
-        setSuccess('恢复完成，保护已暂停。请到首页核对应用和权限，再手动开启。');
+        setSuccess(result.profile.targetApps.length
+          ? '恢复完成，保护尚未开启。请到首页核对应用和权限，再手动开启。'
+          : '恢复完成。请先选择受限应用，再开启保护。');
       }
     } catch (cause) {
       setError(cause instanceof Error && cause.message ? cause.message : '操作未完成，请检查文件和本机空间后重试。');
@@ -148,7 +150,7 @@ export default function Backup() {
             </div>)}
           </dl>
           {preview.skipped > 0 && <p className="text-accent text-[14px] mt-3">将跳过 {preview.skipped} 个本机未安装、受保护或当前版本不支持的应用，保留历史用时。</p>}
-          <p className="mt-4 text-[14px] leading-6">将替换个人偏好、应用选择与时长设置。同日同应用用时和各项计数取较大值，不累加。每日感受保留较新的记录。保护保持暂停，强阻断关闭。</p>
+          <p className="mt-4 text-[14px] leading-6">将替换个人偏好、应用选择与时长设置。同日同应用用时和各项计数取较大值，不累加。每日感受保留较新的记录。恢复后需手动开启保护，强阻断关闭。</p>
           <button type="button" disabled={!!working} className="min-h-12 w-full text-primary mt-3 font-semibold" onClick={discard}>取消，保留现状</button>
           <button disabled={!!working} className="btn-primary w-full mt-1" onClick={() => void run('apply')}>确认合并并恢复</button>
         </section>}

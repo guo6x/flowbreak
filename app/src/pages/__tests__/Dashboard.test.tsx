@@ -697,6 +697,24 @@ describe("Dashboard", () => {
     expect(screen.getByText(message)).toBeInTheDocument();
   });
 
+  it.each([
+    [1, "待开启"], [0, "未配置"],
+  ] as const)("恢复后原生有 %i 个目标，首页显示%s，不假定服务已开启", async (targetCount, badge) => {
+    mockIsNative = true;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "UNCONFIGURED", monitoringConfigured: false, monitoringEnabled: false,
+      coreProtectionOperational: false, targetCount, serviceRuntimeActive: false,
+      reason: "NOT_CONFIGURED",
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText(badge)).toBeInTheDocument();
+    expect(screen.queryByText("已开启")).toBeNull();
+    if (targetCount) {
+      expect(screen.queryByText("未配置")).toBeNull();
+      expect(screen.getByRole("button", { name: "开启保护" })).toBeEnabled();
+    }
+  });
+
   it("新设备已恢复应用但尚未授权，不把权限说成失效", async () => {
     mockIsNative = true;
     vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
@@ -706,6 +724,7 @@ describe("Dashboard", () => {
     }));
     renderDashboard({ isMonitoring: false });
     expect(await screen.findByText("开启保护前，请先授权使用情况访问和悬浮窗。")).toBeInTheDocument();
+    expect(screen.getByText("待授权")).toBeInTheDocument();
     expect(screen.queryByText(/已失效/)).toBeNull();
     expect(screen.getByRole("button", { name: "去授权" })).toBeEnabled();
   });

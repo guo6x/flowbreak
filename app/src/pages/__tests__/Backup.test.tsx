@@ -76,7 +76,7 @@ describe('备份与恢复', () => {
     const submit = await screen.findByText('确认合并并恢复');
     fireEvent.click(submit);
     fireEvent.click(submit);
-    expect(await screen.findByText(/恢复完成/)).toHaveFocus();
+    expect(await screen.findByText(/恢复完成，保护尚未开启/)).toHaveFocus();
     expect(mock.restore).toHaveBeenCalledTimes(1);
     expect(mock.ack).toHaveBeenCalledWith({ id: 'r1' });
     expect(useStore.getState().isMonitoring).toBe(false);
@@ -84,6 +84,15 @@ describe('备份与恢复', () => {
     click('前往首页');
     expect(mock.navigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
+  it('恢复后没有可用目标时，先引导选择应用', async () => {
+    mock.restore.mockResolvedValueOnce({ id: 'r2', profile: { ...incoming, targetApps: [] } });
+    render(<Backup />);
+    click('选择备份文件');
+    fireEvent.click(await screen.findByText('确认合并并恢复'));
+    expect(await screen.findByText(/请先选择受限应用/)).toHaveFocus();
+    expect(useStore.getState().isMonitoring).toBe(false);
+  });
+
 
   it('旧成功提示不会盖过新错误，损坏文件不显示确认', async () => {
     mock.choose.mockRejectedValueOnce(new Error('校验失败'));

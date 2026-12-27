@@ -116,12 +116,16 @@ export default function ValidationAndDiagnostics() {
   const restPending = diagnostics?.state === 'RESTING' || diagnostics?.persistedBlockState === 'RESTING'
     || diagnostics?.persistedRestSessionPresent === true;
   const setupPending = diagnostics?.targetCount === 0 || diagnostics?.monitoringConfigured === false;
+  const awaitingStart = diagnostics?.protectionRuntimeAvailable && diagnostics.targetCount > 0
+    && !diagnostics.monitoringConfigured && !diagnostics.monitoringEnabled;
   const showRuntime = diagnostics && (restPending || diagnostics.serviceAlive
     || diagnostics.runtimeTracking.monitorThreadAlive || !!diagnostics.protectionIntegrityFailureReason
     || (diagnostics.protectionRuntimeAvailable && !setupPending && diagnostics.monitoringEnabled !== false));
   let serviceNote = '';
   if (diagnostics?.protectionRuntimeAvailable && !diagnostics.protectionIntegrityFailureReason) {
     if (restPending) serviceNote = diagnostics.serviceAlive ? '正在核对休息' : '休息状态待确认';
+    else if (awaitingStart) serviceNote = permissionReady
+      ? '已选受限应用，请回首页开启保护。' : '已选受限应用，请回首页补齐权限。';
     else if (setupPending) serviceNote = '尚未设置保护';
     else if (diagnostics.monitoringEnabled === false) serviceNote = '日常保护已暂停';
   }
@@ -133,7 +137,9 @@ export default function ValidationAndDiagnostics() {
       { label: '监控线程', good: monitorThreadHealthy, detail: monitorThreadHealthy ? '独立线程运行中' : '线程状态需检查' },
     ] : []),
     { label: '保护能力', good: diagnostics.protectionRuntimeAvailable, detail: diagnostics.protectionRuntimeAvailable ? '设备支持运行' : '设备暂不支持' },
-    { label: '监控配置', good: diagnostics.monitoringConfigured, detail: diagnostics.monitoringConfigured ? '已配置' : '未配置' },
+    { label: '监控配置', good: diagnostics.monitoringConfigured,
+      detail: diagnostics.monitoringConfigured ? '已配置'
+        : awaitingStart ? (permissionReady ? '待开启' : '待授权') : '未配置' },
     { label: '关键权限', good: permissionReady, detail: permissionReady ? '已具备' : '需要检查' },
     { label: '本地数据库', good: diagnostics.databaseSchemaCurrent, detail: `Room v${diagnostics.databaseVersion} · ${diagnostics.databaseSchemaCurrent ? '正常' : '需检查'}` },
     { label: '受限应用', good: diagnostics.targetCount > 0, detail: `${diagnostics.targetCount} 个` },

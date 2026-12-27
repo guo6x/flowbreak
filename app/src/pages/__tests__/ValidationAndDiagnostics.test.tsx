@@ -164,6 +164,21 @@ describe('ValidationAndDiagnostics', () => {
     expect(screen.getByText('检测到服务心跳')).toBeInTheDocument();
   });
 
+  it.each([
+    [true, '待开启', '已选受限应用，请回首页开启保护。'],
+    [false, '待授权', '已选受限应用，请回首页补齐权限。'],
+  ] as const)('有受限应用但未启动服务，根据权限显示下一步（%s）', async (granted, badge, note) => {
+    mocks.diagnostics.mockResolvedValueOnce({
+      ...sleeping, monitoringConfigured: false,
+      permissions: { hasUsageStats: true, hasOverlay: granted },
+    });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.getByText(badge)).toBeInTheDocument();
+    expect(screen.queryByText('未配置')).toBeNull();
+    expect(screen.queryByText('线程状态需检查')).toBeNull();
+  });
+
   it('未选择应用时保留引导，不提示手动暂停', async () => {
     mocks.diagnostics.mockResolvedValueOnce({ ...sleeping, monitoringConfigured: false, targetCount: 0 });
     render(<ValidationAndDiagnostics />);

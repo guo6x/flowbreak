@@ -167,6 +167,8 @@ function ProtectionStatusCard({
   const displayedUnsupported = unsupportedDevice || nativeUnsupported;
   const nativeStatusKey = nativeStatusDisplayKey(nativeStatus);
   const settingUp = nativeStatusKey === 'UNCONFIGURED' && missingPermissions;
+  const targetsReady = nativeStatusKey === 'UNCONFIGURED' && nativeStatus
+    && !nativeStatus.monitoringEnabled && nativeStatus.targetCount > 0 && !noTargetApps;
 
   const vm = getProtectionViewModel({
     isMonitoring: protectionActive,
@@ -183,6 +185,7 @@ function ProtectionStatusCard({
   const hasServiceError = isNative ? !!serviceError : vm.hasError;
 
   const badgeLabel = displayedUnsupported ? '设备不支持'
+    : targetsReady ? (missingPermissions ? '待授权' : '待开启')
     : isNative ? nativeStatusKey ? NATIVE_STATUS_LABELS[nativeStatusKey] : '正在确认'
     : noTargetApps ? '未配置' : isMonitoring ? '已开启' : '已暂停';
   const badgeClass = displayedUnsupported ? 'bg-red-100 text-red-800'
