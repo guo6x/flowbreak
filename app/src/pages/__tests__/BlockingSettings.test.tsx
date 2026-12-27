@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import BlockingSettings from "../BlockingSettings";
 import { useStore } from "../../hooks/useStore";
@@ -152,6 +152,26 @@ describe("BlockingSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "我理解，前往系统设置" }));
     await waitFor(() => expect(NativeFlow.requestAccessibilityPermission).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("离开设置页后不再定时读取无障碍权限", async () => {
+    mockPermissions(true, true);
+    const { unmount } = renderBlockingSettings();
+    await waitFor(() => expect(screen.getByRole("slider")).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "前往授权无障碍服务" }));
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "我理解，前往系统设置" }));
+      });
+      expect(NativeFlow.requestAccessibilityPermission).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      unmount();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(refreshPermissions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("权限请求失败时保留说明并可重试，确认中的重复点击不会重复请求", async () => {

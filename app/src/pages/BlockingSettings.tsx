@@ -132,8 +132,8 @@ export default function BlockingSettings() {
     setAccessibilityBusy(true);
     try {
       await NativeFlow.requestAccessibilityPermission();
+      // useNativePermissions refreshes on resume. Opening Settings does not grant permission.
       setAccessibilityDisclosureOpen(false);
-      window.setTimeout(refresh, 500);
     } catch {
       setError('无法打开无障碍设置，请重试或稍后从系统设置中手动进入。');
     } finally {
