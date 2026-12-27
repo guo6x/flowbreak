@@ -1,6 +1,6 @@
 # FlowBreak v1.1.0 — Gate H 发布合规准备与证据矩阵
 
-**调查/文件准备日期：2026-10-12 · 状态复核日期：2026-10-25 · DOCUMENTATION_PREPARED / STORE_SUBMISSION_NOT_APPROVED。**
+**调查/文件准备日期：2026-10-12 · 工程复核日期 2026-12-27 · DOCUMENTATION_PREPARED / STORE_SUBMISSION_NOT_APPROVED。**
 
 **发行资料补记（2026-10-25，不是政策实时复核）：** 负责人提供的支持邮箱为 `15015091629@163.com`，尚未执行收发验证；主体、开发者账号与公开政策网页地址仍未确认。实际国内办理步骤见 [国内发行指南](DOMESTIC_PUBLISHING_GUIDE.md)。当前只准备供负责人决定的资料，没有注册、认证、付费、备案或商店提交。
 
@@ -15,7 +15,7 @@
 | 账号/广告/云同步 | 当前公开隐私声明为不设账号、不接广告/第三方统计、不主动向服务器上传本地使用数据；`PRIVACY.md` | SOURCE_CLAIM；最终 AAB/APK 的 SDK 行为和网络动态检查 **PENDING** |
 | 本地使用信息 | 受限应用包名、聚合使用时长、休息和阻断事件、用户选择的日反馈、积分、成就、设置；Room/SharedPreferences。完整 JSON 导出包含所有现存 SharedPreferences 键值，因此也可能包含 REST 启动时前台包名 `restStartForegroundPackage` | ON_DEVICE_PROCESSING，未证实离端传输；用户可主动导出完整 JSON；分享前应检查内容 |
 | 脱敏诊断 | 当前本机运行时诊断对象包含 `runtimeTracking.restCheatEvidence`；`shareDiagnostics` 按固定字段白名单构造分享 JSON，排除整个 `runtimeTracking`，因此该字段不进入脱敏分享 JSON；不导出目标包名/UsageEvents 明细。仍可能包含设备环境、状态原因、查询失败计数及导出时间 | “脱敏”不等于不可关联或绝对无敏感信息；用户主动分享后接收方可能获得白名单中的运行状态 |
-| Android Manifest | 通用 INTERNET、PACKAGE_USAGE_STATS、SYSTEM_ALERT_WINDOW、RECEIVE_BOOT_COMPLETED、FOREGROUND_SERVICE、FOREGROUND_SERVICE_SPECIAL_USE、POST_NOTIFICATIONS、VIBRATE；`app/android/app/src/main/AndroidManifest.xml` | 声明与实际用途逐项复核；INTERNET 存在不等于确有数据上传 |
+| Android Manifest | 通用 PACKAGE_USAGE_STATS、SYSTEM_ALERT_WINDOW、RECEIVE_BOOT_COMPLETED、FOREGROUND_SERVICE、FOREGROUND_SERVICE_SPECIAL_USE、POST_NOTIFICATIONS、VIBRATE；`app/android/app/src/main/AndroidManifest.xml` | 当前候选移除 INTERNET，发行包需逐项复核权限与实际用途 |
 | FGS | `FlowForegroundService` 声明 `specialUse`，manifest 的 subtype 字符串为“健康提醒：监控连续使用时长” | 须提供 Play 特殊用途说明、用户可感知通知、演示视频、任务推迟/中断影响；**PLAY_APPROVAL=UNVERIFIED** |
 | Accessibility | **仅 Domestic manifest** 声明 FlowAccessibilityService；Play manifest 应当完全不包含该 service。实际 service 读取窗口切换事件中的 `packageName` 与必要的 `className`；针对微信视频号从类名派生 `wechatInVideoChannel` 布尔值并在 SharedPreferences 保留检测时间戳（不获取页面文字、聊天内容或输入文本） | 国内版须独立明确披露窗口类名及本地派生信号；不能把辅助阻断表述为残障辅助工具；最终两渠道 manifest CI 审核 |
 | 设备支持边界 | v1.1.0 Redmi/Xiaomi 为已测参考；vivo/iQOO 明确 fail-closed 不支持；其他 OEM 无全面支持承诺 | 商店文案不得宣称支持全部 Android 手机/后台始终运行 |
@@ -29,7 +29,7 @@
 ### Data safety（草案，不可直接当作已确认表单）
 
 - 关键定义：Google Play 将“收集”定义为将数据从设备传送到设备外；只在设备上访问与处理且不离端的数据，不按「已收集」报告。**前提是最终安装包不存在 SDK/联网例外。**
-- **暂拟工作假设：** FlowBreak 基础保护数据只在设备上处理，故 *collected = No* 可能成立；但是 APP 声明 INTERNET、用户主动导出/分享、WebView 或三方 SDK 的传输行为必须单独核实。不存在最终网络证据前，不签字确认“无收集/无分享”。
+- **暂拟工作假设：** FlowBreak 基础保护数据只在设备上处理，故 *collected = No* 可能成立；工程候选已移除联网权限。用户主动导出/分享、WebView 或三方 SDK 的传输行为必须单独核实。不存在最终网络证据前，不签字确认“无收集/无分享”。
 - 用户主动调用 Android 分享面板是重要边界。Google 官方定义还讨论“设备上向另一 App 转交”及用户明确发起的转交例外；需按实际实现、Play Console 问答判断，不得直接将“主动分享”误报为“自动向服务端收集”。
 - **数据访问事实**：使用情况、用户所选目标包、设置和反馈保存在本地；至少在隐私政策与权限前置说明中解释访问、使用、保存及用户控制方式，即使 Data safety 不要求标为离端收集。
 - 流量复核建议：最终 Play AAB clean install 的离端连接目的地/SDK清单、导出数据、崩溃日志、WebView及运行时; 与实际 Play 版本/最终 SHA 绑定证据。用户手机不需要用于静态代码扫描；真实流量验证可由授权测试环境或模拟器完成（模拟器不替代 Gate F 真机）。
@@ -66,7 +66,7 @@
 | Google Play Data safety 草表 | 本地/离端判定准则及可复查清单 | DRAFT_UNVERIFIED | 最终 AAB 网络/SDK证据后人工提交 |
 | FGS `specialUse` 说明 | 理由与中断影响及录屏脚本 | DRAFT_UNVERIFIED | 录制/上传真实视频、Play 审查 |
 | 用户隐私政策 | 政策草稿已写、支持邮箱已由负责人提供 | REVIEW_REQUIRED | 核验邮箱收信，确认发行主体并准备/验证公开政策 URL |
-| 网络表面审计 | 静态扫描、双渠道 runtime 依赖清单与 CI 门禁已随 PR #42 合入；PR #29 当前工程候选另有代码与静态复核，具体 SHA/Run 见[当前状态](../CURRENT_STATUS.md)。PR #39 仅为已关闭且未合并的历史来源 | CODE_STATIC_VERIFIED_ONLY; FINAL_BINARY_RUNTIME_NETWORK_PENDING | 对最终发行候选复核 Manifest、实际 SDK/依赖与运行时流量；当前静态检查或独立代码复核不证明零网络流量，也不代表 Data safety 已获批准 |
+| 网络表面审计 | 本轮新增无联网权限的源清单、构建产物和安装态检查。不同试用版首次设置期间的 UID 计数有零值和非零值，来源与目的地未确认，见 [测试证据](../TESTING.md#运行时网络观察) | FINAL_BINARY_RUNTIME_NETWORK_PENDING | 核对实际发行包、依赖、SDK、网络行为与外部分享后再提交 Data safety。 |
 | Store listing 文案与画面清单 | 文稿与逐屏取材说明 | DRAFT | 合法商店后台与真实截图 |
 | 国内版无障碍披露 | PR #33 已合并共享的独立告知及明确选择，含窗口类名用途 | IMPLEMENTED_IN_MERGED_SOURCE; final candidate verification pending | 在最终 Domestic 候选核验两个入口及授权路径；不等于国内商店审核批准 |
 | APP 备案、主体、版权、资质 | 官方要求与待提交材料清单 | OWNER_REQUIRED | 发行主体/渠道决定并提供真实证据 |

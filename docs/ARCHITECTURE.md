@@ -59,46 +59,56 @@ TargetSessionGapReconciler
         ↓
 已验证的 machine/session + usage replay
         ↓
-普通 live tail
+最近 10 秒内的尾段和当前前台交叉核对
 ```
 
-- 历史 replay 是恢复逻辑，不是 scheduler 的替代品。
-- 只有 checkpoint 与 UsageEvents 足以可靠重建时，才回放已闭合窗口；否则恢复结果为 `INCOMPLETE`，不制造目标使用量。
+- 两个连续采样点之间也可能发生多次切换。前台检测保留最近的 UsageEvents，重放有效区间并核对末端前台。超过正常间隔时先补可验证的历史，再处理与当前前台一致的尾段，避免重复累计。会话限额跨应用共享，逐应用统计按包名及本地日期切分。
+- 事件不全、时钟跳变或末端不一致时不虚构访问。重放只处理历史，无法在系统没有给执行时间的时段实时提醒。
 
 ### 2.2 状态机与累计（Source of Truth：原生）
 
 - `BlockStateMachine`：纯 Java 状态机（IDLE/PERCEPTION/COGNITION/BLOCKED/RESTING/GRACE），阈值 80/100/120%，`LEAVE_RESET_MS=30s` 仅重置尚未进入 BLOCKED 的连续会话；BLOCKED 豁免离开重置（sticky，`9c34fe9`；历史缺陷 `FB-P1-02` 已 RESOLVED，见 `KNOWN_ISSUES.md`）。
-- `UsageAccumulator`：单 tick 增量上限 10s，每 15s 批量落库（`USAGE_FLUSH_MS`）。
-- `FlowServiceStateStore`：状态快照与 monitor checkpoint 的 SharedPreferences 持久化（blockState/sessionMs/graceUntil/emergencyUnlockDay 等）。machine 与 checkpoint 通过同一个 SharedPreferences editor 一起写入；checkpoint 的 durable persistence 按节流策略执行，并在语义边界强制落盘。
-- `RestSessionManager` / `RestSessionValidator` / `RestCheatTracker`：休息会话的开始、完成校验（原生时间戳）、防作弊。
+- `UsageAccumulator` 保留待记账的毫秒。在约 10 秒的检查点及离开、熄屏、配置变更等边界，`UsageCheckpoint` 按日期和应用把绝对累计毫秒与状态、观察位置一起写入偏好，再由 `FlowDao.applyUsageFloors` 事务把 Room 补到至少对应的整秒值。重试同一份记录不会重复加时。首次升级用既有 Room 值作起点。Room 与偏好仍是两个存储，不能保证尚未提交的采样在进程退出后可恢复。
+- `BLOCKED` 时仍读取前台变化。`FlowOverlayController` 在全屏层实际挂载后才报告遮挡，服务重置可计时区间的起点，避免把遮挡时间记到当前会话、历史补算和逐应用统计中。遮挡失效或离开后重新判断。
+- `RestStateCommit` 处理同步写失败后 Android 内存偏好已变化的情况，只回滚当前会话涉及的字段。重试取消时先核对 session id，新请求不继承旧标记。清除本地数据先停用当前服务实例，防止旧任务回填。
+- 开始休息前，在服务工作线程、运行状态锁外查询前台应用。取回结果后重新检查服务代次、清除状态和请求身份，旧请求不能覆盖新会话。
+- 以休息开始时冻结的目标列表、前台、可交互状态和单调时钟为起点。服务核对到当前确认点，用已验证的累计值替换上一次结果，包含中途短访问和归零后的等待，去掉锁屏时段。累计达 5 秒先取消，证据不足时暂缓完成。成功时 `NativeFlowRestCoordinator` 以 `rest:<sessionId>:complete` 在一次 Room 事务中登记事件、完成次数和进度，再提交 GRACE。
+- 自动中断在同一笔偏好提交中写入会话和检查点时间，开始新休息时清除。当前页面按同一会话提示。若进程中断，首页仅在 10 分钟内补看有原生依据且尚未展示的中断。WebView 仅保留最近提示过的会话标识，清除本地数据会一并清掉。写入失败不改变计时、阻断或访问窗口。
+- 保护开启时，自动中断、确认完成与恢复完成都会处理普通轮询尚未计入的区间。按上次检查点截断原生事件并按应用分配，先提交用时与起点再切换状态。自动中断先写会话对应的待中断标记。统计保存失败时保留待写数据和内存起点以便重试，不能发放访问窗口。
+- `AccessWindowClock` 同时保存单调截止时刻、开机编号、时长和所属休息。紧急解锁的会话标识为 0。服务、恢复与桥接回读都用同一公式换算为 UsageEvents 所用的墙钟截止时间。缺损记录不会被当作单一旧截止时间，重启后不会重开窗口。完成回执与活动窗口分开保留。
+- 普通会话离开目标时保存离开时刻。系统时间发生大幅跳变时，从检查点和实际经过时间折算已离开时长。重启导致单调时间回退时不额外推断已离开时长。已阻断的会话仍只能通过有效的休息或紧急解锁解除。
 - `EmergencyUnlockManager`：每日一次紧急解锁（自然日 + 单调时钟 + 60s 时钟偏移容差）。
-- `PullbackSessionCoordinator` / `PullbackOutcomeTracker`：休息后 10 分钟观察窗口与「成功拉回」判定。
+- `PullbackSessionCoordinator` 和 `PullbackOutcomeTracker` 负责跟踪休息后的使用。实时切换与历史重放都先按同一休息会话的实际截止时间裁切使用区间、结算观察，再由状态机清除访问窗口。再次打开只记一次，离开所有目标满 30 秒可提前结束观察。新休息和紧急解锁不替旧会话结算。
 - `HeartbeatGate`：服务心跳每 30s 落一次，供诊断/恢复判断。
 
 ### 2.3 干预呈现（UI Projection）
 
-- `FlowOverlayController`：PERCEPTION/COGNITION 顶部提示条（非阻断）；BLOCKED 全屏遮罩（`TYPE_APPLICATION_OVERLAY`）；无悬浮窗权限或 addView 失败时 fallback `BlockActivity`（尽力而为）。
-- `FlowNotificationController`：前台服务常驻通知 + 阶段提醒通知。
+- `FlowOverlayController` 展示两级提示和阻断层。覆盖失败时尽力打开 `BlockActivity`。二者共用 `BlockPromptView`，长按进度可见，松手、控件移除或离开页面会取消操作，服务确认后才可放行。
+- `FlowNotificationController` 区分保护中、暂停、休息、宽限与校验失败。React 首页单独更新连续时间和统计，设备读取超时可以重试，迟到结果不得覆盖新状态。写入操作等待原生确认。
+- 轻提醒、加强提醒和访问窗口倒计时共用顶部窄条布局。两次提醒各显示约 6 秒。已显示的阶段浮层配静默通知，覆盖失败保留系统提醒。访问窗口最后两分钟仅在目标应用上显示顶部倒计时条。以剩余时长和单调时钟逐秒刷新，离开或到期即移除，旧回调不能覆盖新窗口。
+- 截止时仍在同一受限应用上，使用事件可能没有新的切换记录。仅在时钟连续、前后台查询成功且窗口内的两端状态一致时，对跨过截止的短区间复用历史分段逻辑。每日用量记整段，连续限额只记截止后的部分。有切换时按事件时间划分，无可靠起点不向前补计。
 - `FlowAccessibilityService`（仅 domestic source set）：业务处理仅接收 `TYPE_WINDOW_STATE_CHANGED` 事件（无障碍配置订阅窗口状态与窗口列表变化，代码只处理窗口状态变化）；BLOCKED + 目标应用在前台 → `GLOBAL_ACTION_HOME` + 无障碍顶部横幅 `BlockedTargetBanner`（`TYPE_ACCESSIBILITY_OVERLAY`，单实例、show 幂等，含「开始休息」入口）+ 尽力而为 `tryStartBlockActivity`（HyperOS 可能拒绝后台启动，失败记 `Log.w` 不静默、不影响强阻断，见 `KNOWN_ISSUES.md#COMPAT-001`）；微信视频号识别（className 关键词 + 60s TTL）。
 
 ### 2.4 持久化（Persistence）
 
 | 存储 | 内容 | 谁写 |
 | ---- | ---- | ---- |
-| SharedPreferences `FlowBreakPrefs` | 设置（targetApps/limitMinutes/restDuration/emergency 开关/strongBlockingEnabled）、状态快照、心跳 | 原生服务/插件 |
+| SharedPreferences `FlowBreakPrefs` | 设置（targetApps/limitMinutes/restDuration/emergency 开关/strongBlockingEnabled）、状态快照、每次休息固定的列表、`usageCheckpointMs`、心跳 | 原生服务/插件 |
 | Room `FlowDatabase`（schema v4，迁移 1→2→3→4） | daily_usage、daily_summary、flow_events、progress 等；拉回统计事件按 session key 幂等 | 原生服务（前台扫描只在服务内执行） |
 | localStorage | Web 界面层 profile/statistics/achievements/reflections 缓存（UI Projection） | React 层 |
 
 - 原生统计/仪表盘/导出统一从 Room 读取；界面不再直接执行使用扫描。
 - 统计读取：`NativeFlowStatisticsService` 不在页面查询时重新扫描 UsageEvents；当日总时长取 Room `daily_usage` 汇总与 `legacyScreenSeconds` 的较大值，历史统计按日期采用相同兼容规则。UsageEvents 检测、配对与目标使用累计由前台服务链路负责。
+- 显示名称按包名读取本机应用标签。首页只查服务当前识别到的已选应用，统计页只查当日有记录的应用。读取和计时分开执行，名称不写入用时表。标签不可用时保留记录和原有展示兜底。
 
 ### 2.5 生命周期与恢复
 
-- `FlowForegroundService`：`onStartCommand` 返回 `START_STICKY`；`foregroundServiceType="specialUse"`（运行时显式传入 `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`）；监听 `ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON`（熄屏不累计、会话离开计时）。
+- `FlowForegroundService` 的正常启动使用 `START_STICKY` 和 `specialUse`。暂停不清除进行中的手动休息与已经获得的访问窗口。暂停时仅为未完成的休息保留检查，结束后退出服务。停止指令核对当前开关与 Android startId，避免覆盖后来的启动。
+- 回到应用时，Capacitor 串行线程负责运行状态和权限查询，离开或销毁页面使迟到的任务失效。Activity 移除待执行的刷新与导航回调，原生处理 Android 36 系统资源路径变更，减少 WebView 重建。前端用路由实例和本次休息的完成标记区分新请求与旧回调。
 - `BootReceiver`：`BOOT_COMPLETED` / `QUICKBOOT_POWERON`，仅在 `serviceConfigured && monitoringEnabled` 时重启服务。
 - `MainActivity` / `BlockActivity`：`launchMode="singleTask"`；`BlockActivity` `exported=false`、`excludeFromRecents=true`。
-- 系统返回键桥接（当前实现）：`MainActivity.onBackPressed` 经 `evaluateJavascript` 询问 WebView 全局钩子 `window.__flowbreakHandleBack`；Target Apps 页存在未保存修改时弹「有未保存的修改」确认框并消费按键，无修改时保持系统默认退出。注意：前端改动后必须 `npm run build` → `npx cap sync android` 重新打包，否则 APK 内 Web bundle 缺少新钩子（产物溯源见 `TESTING.md`、`RELEASE.md` GATE C）。
-- 服务被杀重建：由 START_STICKY 拉起；休息会话通过持久化时间戳自动完成。
+- `MainActivity` 通过 AndroidX 返回分发器与 WebView 协作。先处理当前弹窗，再执行当前页面返回动作，未保存修改和提前退出休息都要确认。通知导航只消费一次，旧通知不会自行开启新的休息。
+- 进程重建或用户重开时按原生设置、权限、运行时能力和会话身份恢复。只有同一次开机内的时间与使用证据均可靠才可结算已到期休息。用户主动强制停止后需自行重开，应用不承诺后台自动复活。
 
 Android/OEM 执行调度限制的产品语义见 `PRODUCT.md` 与 `KNOWN_ISSUES.md`：当进程或 worker 没有获得执行时间时，历史 replay 不能替代实时调度，也不能产生实时覆盖层。
 
@@ -122,4 +132,4 @@ Android/OEM 执行调度限制的产品语义见 `PRODUCT.md` 与 `KNOWN_ISSUES.
 | Source of Truth | 系统 UsageEvents（前台事实）、`BlockStateMachine`（状态事实）、Room（统计数据事实） |
 | Persistence | SharedPreferences + Room（原生）、localStorage（界面层） |
 | UI Projection | React 页面、`FlowOverlayController`、`FlowNotificationController` |
-| Fallback | 无悬浮窗权限 → `BlockActivity`（尽力而为）；强阻断可见引导 → 无障碍顶部横幅（独立于 `BlockActivity`）；UsageEvents 异常 → tracker 当前状态降级 |
+| Fallback | 无悬浮窗权限 → `BlockActivity`（尽力而为）；强阻断可见引导 → 无障碍顶部横幅（独立于 `BlockActivity`）；UsageEvents 异常时标记不可核验，不凭旧前台或界面计时授予窗口 |

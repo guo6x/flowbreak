@@ -4,7 +4,7 @@
 
 ## 当前状态与试用边界
 
-**RELEASE PREPARATION · NOT APPROVED**；`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。本轮改进跨厂商设置入口容错、后台设置指引、受限状态提示与用户触发的保护恢复；恢复请求不替代真实心跳，也不覆盖用户的暂停选择。适配实现不等于全品牌真机认证。源码与复验范围见 TESTING，厂商差异见 [OEM 兼容与后台设置](OEM_COMPATIBILITY.md)。未合并 master、进行生产签名、创建 tag 或发布应用。
+**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。2026-12-27 候选整合连续计时、休息中断和完成、重试恢复及全页面交互。双渠道都使用原生状态作为判断依据。源码与模拟器证据见 [本轮验证](TESTING.md#计时休息与全页面复验2026-12-27)。兼容边界见 [OEM 兼容与后台设置](OEM_COMPATIBILITY.md)。这次只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
 
 - 负责人已取消固定 24 小时验收：`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。采用日常反馈，不设置最低使用时长，也不要求提供日常 Redmi；历史 NOT_EXECUTED 不改成 PASS。
 - Gate F 仍 **FAIL / NOT_CLOSED**，Gate G/H/I 仍 **PENDING**。取消时长要求不关闭真实缺陷，也不授权正式发布。
@@ -16,6 +16,7 @@
 ### 安装前的最小核对
 
 - Play 包名为 `com.flowbreak.app`，Domestic 为 `com.flowbreak.app.cn`；分发时说明渠道，不能把同名图标当作同一应用身份。
+- 本轮工程试用 `versionCode=10`，版本名 `trial-rest-92a469e`。检查 [交付清单](TESTING.md#本轮本地工件与可安装交付) 里的证书和哈希。PR 自动化生成的 unsigned 产物使用 CI 版本规则，不能拿来更新试用包。
 - 工程试用更新也须同证书、合法版本和正确来源；安装冲突交由负责人处理，不要求试用者卸载既有应用或冒险清除数据。
 - 试用者可随时关闭保护或撤销权限；完整导出不是已经支持导入或换机恢复的承诺。
 
@@ -29,7 +30,7 @@
 | D | 支持范围与 fail-closed | 历史 PASS_SUPPORTED_SCOPE；vivo/iQOO 仍不支持保护 |
 | E | 使用计时、阻断延迟与平台边界 | 历史 PASS_SUPPORTED_SCOPE_WITH_DOCUMENTED_PLATFORM_LIMITATION |
 | F | Protection Integrity 与核心场景 | **FAIL**；Issue #28 / FB-P1-08 仍开放 |
-| G | 签名、版本与可发行构建 | **PENDING**；跨机器恢复、真实版本升级均未完成 |
+| G | 签名、版本与可发行构建 | **PENDING**；跨机器恢复、正式证书升级均未完成。Debug 证书升级已在模拟器验证 |
 | H | 商店与合规材料 | **PENDING**；发行人资料及最终申报/审核未完成 |
 | I | 自愿小规模 Beta | **PENDING / NOT_STARTED**；准备工程试用包不是已开始验证 |
 
@@ -39,7 +40,7 @@
 
 - A 覆盖前端、品牌、UI smoke、Provenance、Release policy、隐私静态检查、签名安全回归，以及双渠道 JVM/Lint/Debug/unsigned Release、Room schema drift、R8 mapping。
 - CI 仅组装 `assemblePlayDebugAndroidTest` 与 `assembleDomesticDebugAndroidTest`，不执行 connected instrumentation。另行记录的 AVD 身份测试仍只是对应模拟器证据。
-- npm 审计按来源分开：本地官方 registry 与 GitHub CI 已验证结果见 TESTING；默认 `registry.npmmirror.com` 的 404/NOT_IMPLEMENTED 仍是 **BLOCKED / NOT_PASS**，不被官方或云端成功覆盖。
+- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[源码绑定检查](TESTING.md#源码绑定检查)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/pull/29/checks) 日志。
 - 最终推送 HEAD 必须核对自身 [PR #29 checks](https://github.com/guo6x/flowbreak/pull/29/checks) 与 artifact；旧绿色 Run、文档-only 父提交或相同运行时代码都不能替代当前 HEAD 的 CI。
 - B 的历史 Redmi R1–R4 关闭了当时指定的 FB-P1-01/02/03、FB-P2-01；不表示新候选、全部 P1/P2 或所有机型已通过。原始设备事实和后续偏差见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。
 
@@ -87,7 +88,7 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 | 跨机器签名恢复 | `CROSS_MACHINE_SIGNING_RECOVERY=NOT_YET_TESTED` | 在真正独立、获授权环境恢复原最终身份，并核对两渠道公开证书与 policy；原笔记本恢复仍未测 |
 | 真实版本升级 | `TRUE_VERSION_UPGRADE=NOT_TESTED_NO_VALID_LOWER_FINAL_SIGNED_BUILD` | 实际较低版本、同一最终证书产物升级到较高版本，核对数据与持久状态；不得私造“正式低版本”充数 |
 
-其中一项通过不关闭另一项。本地恢复、off-machine 备份、同版 `install -r`、signed install/replacement 和数据保留是历史范围证据，不是本候选已签名或真实升级通过；详见 [Gate G 交接](release/GATE_G_NO_PHONE_HANDOFF.md)。
+Android 36 模拟器验证了两渠道的 3 → 4 → 5、5 → 6、6 → 7、7 → 8、8 → 9、9 → 10 升级与配置保留。测试使用过多份模拟器数据，6 → 7 的起始统计为零，7 → 8 的国内版保留了 33,613 ms 的用时和上轮中断记录。8 → 9 保留了两个应用共 1,091 秒和 1 次完成记录。9 → 10 保留 1,729 秒、3 次完成与 2 条观察结果。这只覆盖同一 Android Debug 证书，详见[试用版升级实测](TESTING.md#android-36-模拟器实测)。正式版本仍需分别验证跨机器恢复和同证书升级。历史上的本地恢复、异机备份、同版覆盖安装记录见 [Gate G 交接](release/GATE_G_NO_PHONE_HANDOFF.md)。
 
 ### 身份、工作流与秘密纪律
 
@@ -117,7 +118,7 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 - 真实发行主体、类型、地区及适用资格；各商店开发者/发行者账号不是 FlowBreak 用户账号或 GitHub 账号。
 - 可公开访问的 HTTPS 隐私政策 URL。政策地址是网页地址，不是要求公开个人住址；实名认证/备案地址仅经相应官方流程提交，不强制购买域名或服务器。
 - 公开支持邮箱 `15015091629@163.com` 已获授权使用，收发未验证；不编造运营主体、邮箱可达性、留存期限或响应 SLA。
-- 最终包的权限用途、合并 Manifest、运行时依赖/许可证及真实网络行为核查；Android 声明 INTERNET，静态零违规不是运行时零流量证明。
+- 本轮候选去掉 `INTERNET`。检查 APK/AAB 中的权限、依赖和本地网页资源，并在最终发行包上复核实际流量、SDK 行为和用户主动的外部分享。试用包的模拟器计数只覆盖指定场景。
 - Google Play Data Safety、FGS specialUse 声明及适用的平台质量/Android Vitals 核查；对应渠道的 Accessibility 独立告知/用途说明、国内后台与自启动引导说明。
 - 图标、最终渠道构建截图、必要演示、商店描述与版本说明；Web 预览和模拟器截图不能自动当作最终商店取材或健康效果证明。
 - 按实际主体/渠道核实 APP 备案、版权/软著等适用资质、审核材料和分发要求；不把未经实时核实的规则当作已确认法律结论。

@@ -34,6 +34,9 @@
 - Environment：上述最终报告记录 Xiaomi Redmi Note 13 Pro 5G（2312DRA50C）/ Android 16 / SDK 36 / HyperOS `OS3.0.306.0.WNRCNXM`。报告记录同证书覆盖安装及数据保留；本轮未操作设备或生产签名，也没有重新认证安装过程。
 - Observed（设备摘要）：Bilibili 前台约 33 秒后，REST 界面仍显示倒计时。摘要中没有同时保存的原生持久状态、服务 tick、前台分类器或取消判定证据，因此无法判定当时是原生休息状态未取消，还是原生状态已变化而 Web 页面显示过期。此观察保留为真实设备失败，不将其解释成已确定的 native `cancelRest` 失败。
 - Investigation（2026-10-25）：后继报告确认约 33 秒 Bilibili 前台及返回时 REST 倒计时仍在，真实失败不变。配套根因审计指出，当时 `recordTick` 位于 paused-REST 分支之后，因此既有 detector/classifier 计数不覆盖失败路径；最大 45,811ms gap 没有同时绑定测试窗和服务代际，不能据此把原因归于 OEM 调度或某一内部层。本轮设置适配/自动化不构成根因已修复或 Gate F 关闭的证据。
+- 2026-12-27 第 7 版 `9174bad` 把核对延伸到完成提交，覆盖多次短访问、数据恢复和页面重新进入。Android 36 模拟器上，暂停保护后手动休息，使用受限的时钟应用约 33 秒。约 7、16、33 秒采样都为 `IDLE`，中断标识与本次休息相符，首页显示原因。前序构建也有正常中断的样本，另测归零后未确认再次使用，以及页面进程重建时的提示。见 [模拟器记录](TESTING.md#android-36-模拟器实测)。这组数据不覆盖红米、哔哩哔哩或 HyperOS 调度。
+- 第 8 版 `12439b0` 在另一台同版本模拟器上以保护开启状态验证。休息时进入受限应用，在约 7、16、33 秒均已持久化中断，回到首页有原因，窗口和完成次数均为 0。本轮没有操作真实手机，仍需保留 #28。
+- 第 10 版 `92a469e` 重测单次持续和两次短访问。国内版模拟器在第 7、16、33 秒都已中断，跨两个应用也能累计中断。补齐了第 9 版在中断时少记的当次区间。没有复测 Redmi，未证明真实设备上的历史故障原因。
 - Additional code-audit findings in Issue #28（仍须在最终候选验证，不代表设备根因已定位）：必要的 Usage Access / Overlay 缺失时，保护状态 UI 与实际运行能力可能不一致；实时 UsageEvents 查询失败可能继续沿用旧前台包名；Domestic 无障碍在监控关闭后可能依赖过期的持久 `BLOCKED` 状态继续执行。无障碍是可选能力，缺失时应如实降级，不能因它缺失而禁用所有保护。通知、电池优化豁免与 OEM 自启动不是新增硬性前置条件。
 - Expected：遵守 **UI promise ≤ actual protection capability**。缺少硬性权限或当前原生运行能力时，不显示“保护有效”，不沿用过期前台状态累计使用；停止监控后 Domestic 无障碍不得继续依靠旧状态执行强阻断。恢复能力时只能按可验证、无虚构时长的路径恢复。
 - Evidence：[Issue #28](https://github.com/guo6x/flowbreak/issues/28)；External device evidence: `D:\AI_code\flowbreak-device-evidence\pr29-fb-p1-08-device-revalidation-2026-09-13\PR29_FB_P1_08_DEVICE_REVALIDATION_FINAL_REPORT.txt`、同目录 `PR29_FB_P1_08_CUMULATIVE_CHEAT_ROOT_CAUSE_REPORT.txt` 与 `installed-after-exact-head.apk`。当前没有新的真实设备复测，也没有证据关闭该问题。
@@ -89,25 +92,19 @@
 - Evidence interpretation：healthy-runtime E2、execution-gap recovery 与 Test A accounting precision 必须分别报告；Test A accounting precision = **INCONCLUSIVE**。
 - Evidence：External device evidence: `D:\AI_code\flowbreak-device-evidence\redmi-fb-p1-07\2026-09-11-final-revalidation\gap-result.txt`
 
-### FB-P2-02 Recovered usage DB write and replay checkpoint durability are not atomic
+### FB-P2-02 使用时长写入与恢复位置不同步
 
-- Severity：**P2**
-- Status：**OPEN_NON_BLOCKING_V1_1_0**
-- Observed design：历史 usage 通过 Room/repository path 写入，replay checkpoint 通过 SharedPreferences 持久化；两个 durability domain 不属于同一 atomic transaction。
-- Residual crash windows：
-  - A. checkpoint 先 durable、DB usage 后 durable → usage 可能被低估。
-  - B. DB usage 先 durable、checkpoint 后 durable → recovery 可能 replay/duplicate usage。
-- Current impact：目前没有证据证明 supported-scope 核心阻断被绕过；machine 与 checkpoint 本身通过同一个 SharedPreferences editor 持久化。主要影响是窄 crash window 下的 accounting durability。
-- Gate impact：**NON-BLOCKING**，不重新打开 Gate E。
-- Next：如有必要，未来设计 transaction/journal/idempotency 方案。
-- `RECOVERED_USAGE_CHECKPOINT_ATOMICITY = NOT_ATOMIC`
-- `ATOMICITY_FOLLOW_UP = NON_BLOCKING_P2`
+- **P2 · 已缓解，保留平台边界（2026-12-27）**。旧实现分别推进 Room 增量和偏好中的恢复位置。任意一侧先落盘再异常退出都可能重复或遗漏这段使用。
+- 当前按日期和应用保留累计毫秒，先和恢复位置一起提交，再在 Room 事务中补足整秒。偏好已经提交而 Room 未更新时重新读取可补齐。重复恢复同一份记录不会再叠加。首次升级继承旧的整秒统计。
+- 已有针对提交失败、重复恢复、毫秒余量、跨午夜和清除后旧实例失效的代码回归。双存储仍无单一原子事务。未提交且无法通过系统历史核对的间隙仍可能缺失，未做物理掉电验证。
+- 不重开 Gate E。重放不能补发错过的实时阻断，也不证明 FB-P1-08 已关闭。
 
 ## 观察项（非缺陷，需要更多证据）
 
-- Dashboard「下一阶段倒计时」为预测值，与实际触发时间存在偏差（08-10 实测偏差约 6 分钟），阈值随轮次变化，待后续验证（证据：`progress-17-05.md`）。
+- 早期版本曾观察到首页预估倒计时与实际触发相差约 6 分钟（`progress-17-05.md`）。当前提醒与阻断阈值固定为限额的 80%、100%、120%，按原生有效使用时长判断。模拟器上已实测三阶段，厂商调度仍可能造成延迟。
 - 后台 WebView innerText 冻结：后台时界面文本不随状态更新，需前台读取（证据：`progress-17-05.md`）。
 - 微信视频号识别：实现存在，未真机专项验证。
+- 第 6 版 `df636c2` 在高负载 Android 36 模拟器上出现过一次国内版焦点事件超时。第 7 版 `9174bad` 调整了回前台的权限查询和资源变更处理。升级机重启和冷、热启动时没有再看到应用无响应。两轮的模拟器资源不同，首次启动仍有等待，未证明真机已消除这类风险。见[模拟器实测](TESTING.md#android-36-模拟器实测)。
 
 ## Resolved（按项记录历史修复与复验）
 

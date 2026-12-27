@@ -4,6 +4,10 @@
 
 **Historical recipe scope:** Redmi Note 13 Pro 5G / Android 16 / HyperOS, Domestic channel, v1.1.0 supported-scope only. The device-specific steps below preserve an older test plan; they are **not** a current Redmi requirement or evidence of success.
 
+## Candidate update — 2026-12-27
+
+The current implementation reconciles usage against the targets captured at rest start, checks the interval up to native confirmation, retries interrupted cancellations by session ID and preserves manual rest when monitoring is paused. See [testing evidence](TESTING.md) for exact build identities and scope. These changes do not establish the cause of the historical Redmi failure. The device-specific instructions below remain historical. Do not expand the sanitized diagnostic export.
+
 ## Acceptance policy update — 2026-10-25
 
 The product owner removed the fixed 24-hour acceptance prerequisite (`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`); stability feedback now comes from everyday use without a minimum duration. Historical `NOT_EXECUTED` records remain unchanged and are not PASS. The Redmi-specific procedure and 24-hour wording below are historical only: neither a Redmi loan nor a timed soak is a current prerequisite. Any future device test requires separate owner authorization, must use a candidate that actually supports the selected device, and must record the exact device, OS and source-bound build; no particular model or minimum duration is prescribed here. The current vivo/iQOO runtime rejection is not a successful compatibility test. `FB-P1-08` remains OPEN and Gate F remains FAIL for the unresolved real failure; see [current acceptance scope](RELEASE.md).

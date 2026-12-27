@@ -1,6 +1,8 @@
 # Gate H — Offline / SDK / network-source audit (2026-10-12)
 
-**State: CODE_STATIC_VERIFIED_ONLY after PR integration; RUNTIME_NETWORK_NOT_TESTED; DATA_SAFETY_NOT_APPROVED.**
+> **Historical evidence from October 2026.** The December candidate removes `INTERNET` from both flavors. First-party checks reject a reintroduction and CI also inspects the Android manifests. Fresh installs of different December trials produced both zero and non-zero app UID counters during setup. Attribution remains unresolved. See [runtime observations](../TESTING.md#运行时网络观察) for the exact scope and limits. The decisions below describe the original audit.
+
+**October status** — CODE_STATIC_VERIFIED_ONLY. Runtime network behavior was untested and Data safety was unapproved.
 
 ## What was actually inspected
 
@@ -33,7 +35,7 @@ This check runs in ordinary GitHub Android `verify`, which contains **no product
 4. **Platform declarations**: determine for each of Google Play's Data safety categories whether data **leaves the device**, what user-initiated sharing falls under, retention and encryption in transit. Do not fill "nothing collected/shared" solely from a static pass.
 5. **Policy/contact**: the owner designated `15015091629@163.com` as the public support email on 2026-10-25; delivery has not been tested and no account was registered. The final public policy URL and verified publisher/operator remain unconfirmed. APP备案 applicability and channels require issuer verification; see [domestic publishing steps](DOMESTIC_PUBLISHING_GUIDE.md). This contact update is not a new network audit or proof of submitted/approved forms.
 
-## Decision
+## October decision
 
 - `SOURCE_REMOTE_GOOGLE_FONTS=REMOVED_IN_PR`
 - `STATIC_EXTERNAL_BOOTSTRAP_GATE=AUTOMATED` (upon CI pass); the scan covers complete HTML tags including newline attributes and unquoted/protocol-relative URLs, obvious browser clients and CSS remote resources, **not** dynamic obfuscation or transitively linked SDK network activity.

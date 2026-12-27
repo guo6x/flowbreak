@@ -16,7 +16,7 @@
 
 - 唯一可编辑图形源：`app/src/assets/icon.svg`，矢量 `viewBox="0 0 64 64"`。
 - React 入口：`app/src/components/Brand.tsx`；标志与文字组合使用 `Brand`，纯装饰标志使用 `BrandMark`。
-- 浏览器、Android 各密度启动器、圆形图标、adaptive foreground、Android 单色主题图标和启动图由同一源派生。
+- 浏览器、Android 各密度启动器、圆形图标、adaptive foreground、单色主题图标、状态栏小图标和启动图由同一源派生。 系统通知使用紧凑的单色双叶图形 `ic_stat_flowbreak`。 启动页用一份带留白的方形矢量 `ic_splash_flowbreak`，避免在系统方形图标位中拉伸整屏位图。
 - 不直接编辑派生 PNG / XML。修改源之后，在 `app/` 执行：
 
 ```bash
@@ -47,7 +47,7 @@ npm run test:brand
 - 页面从小屏开始设计，宽屏主内容保持居中的阅读列。底部导航与固定保存条必须与主内容列对齐。
 - 关键按钮至少提供约 44px 的触控区域；选择项提供 `aria-pressed`，仅图标按钮要有可访问名称。
 - 完成、提前退出、清除等动作要说明后果。破坏性确认优先聚焦安全选项，取消后返回原入口。
-- 真实休息背景由 `app/src/pages/rest-mode/themeData.ts` 管理；偏好页与个人页预览复用相同数据，避免预览与使用时不一致。
+- 休息页、首次引导、首页和偏好页使用 `app/src/components/Landscape.tsx` 的本地矢量插画。森林、海洋、山脉、花园与日落共用主题定义，预览保留太阳和各自的主体。倒计时与主要操作必须在插画上清晰可读。
 - 响应系统减少动态效果设置；网页允许缩放，不限制用户用放大来阅读。
 - 空、加载、失败、不可验证必须分别表达。网页预览不显示虚构的 Android 保护成功。
 

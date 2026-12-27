@@ -4,46 +4,40 @@
 
 ## 现在可以怎样使用
 
-**仅供明确知情、自愿的小范围工程试用，不是正式稳定版，不是商店发布包。** 可安装的是 Debug 签名 APK；CI 的 unsigned Release APK/AAB 不能直接安装或当作正式分发包。安装、更新和反馈步骤见 [使用指南](USER_GUIDE.md#试用安装更新与反馈)。
+**仅供知情、自愿的小范围工程试用。** 请使用 Debug 签名的 APK。CI 的未签名产物只供核验。安装、更新和反馈步骤见 [使用指南](USER_GUIDE.md#试用安装更新与反馈)。
 
 - vivo/iQOO 的保护运行时仍明确不支持并安全拒绝启动；不要用额外权限绕过，不宣传已支持全品牌。
 - Xiaomi/Redmi 有历史参考证据，不表示当前包或所有同品牌机型已验收。其他 OEM 未验证。
 - 已取消固定 24 小时验收：`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。不设置最低时长，不要求占用日常 Redmi；历史未执行不改成通过。
 - 试用包、模拟器或 CI 通过都不关闭真实设备缺陷。**Gate F = FAIL，G/H/I = PENDING；STORE_READY=NO，PRODUCTION_RELEASE_APPROVED=NO。**
 
-本轮可安装包位于仓库外 `D:\AI_code\flowbreak-delivery\20261025-oem-trial-b2e2d01\`：Domestic 为 `FlowBreak-domestic-oem-trial-b2e2d01.apk`，Play 为 `FlowBreak-play-oem-trial-b2e2d01.apk`。两者均为绑定下述 b2e 源码的 Debug 工程试用包，目录附 `trial-manifest.json` / `SHA256SUMS.txt`；文件身份和哈希见 [TESTING](TESTING.md#本轮本地工件与可安装交付)。不要把历史 a15 包或 unsigned Release 当成本轮试用包。
+本轮提供 `trial-rest-92a469e`，版本号 10，最低 Android 7.0。交付目录为 `D:\AI_code\flowbreak-delivery\20261227-rest-trial-92a469e\`。选一种安装，国内版提供可选的无障碍强阻断，Play 版不含此服务。文件名、证书与哈希见 [交付清单](TESTING.md#本轮本地工件与可安装交付)。
 
 ## 源码、分支与云端
 
-| 范围 | 已核实事实 |
-| --- | --- |
-| 主候选 | [PR #29](https://github.com/guo6x/flowbreak/pull/29)，远端 `fix/fb-p1-08-protection-integrity`；不是已合并的历史 PR #42，未合并 master |
-| 本轮运行时代码/测试锚点 | `b2e2d011fce54ac415d8a058a2745c5e71c3bdba`；包含 OEM 后台设置、原生入口容错和首页手动恢复。本轮工件版本 `versionCode=3` / `versionName=trial-oem-b2e2d01`，不是正式发布版本 |
-| 本轮修改前已核验云端基线（历史） | `37e1f05ac2adeba9bd72d289a2b208fe18ca84d7` / [Run 40188434455](https://github.com/guo6x/flowbreak/actions/runs/40188434455)：verify SUCCESS，release SKIPPED（PR 策略）；仅认证该历史 SHA，不给本轮源码继承 PASS |
-| 后继文档 HEAD / 最新 CI | 本收据为推送前本地核验，b2e 运行时锚点与后继文档 HEAD 分开记录；对应提交的最新 hosted 状态、精确 HEAD 与 Run 链接见 [PR #29 checks](https://github.com/guo6x/flowbreak/pull/29/checks) 和最终 PR 回执。不手工缓存或继承旧 Run，也不把本地构建称为 GitHub CI |
-| master | 清理盘点基线 `67d1b7c3ee82ef4f6dd275299d51969869d7db4d`，PR #42 已合并；本轮不向 master 合并任何候选 |
-| 仍有独立工作的分支 | [Draft PR #43](https://github.com/guo6x/flowbreak/pull/43) / `integration/flowbreak-closeout-20261024`：含 REST 自动取消失败的 durable pending-marker 补丁，未证明被 PR #29 完全替代，因此保留 |
+- [PR #29](https://github.com/guo6x/flowbreak/pull/29) 的 `fix/fb-p1-08-protection-integrity` 是唯一交付候选。基于 `707c59d0a9cd0e3239a36dc90870370fef965d88`，包含已合入主线的 PR #42。保留原工作区、备份分支及 [Draft PR #43](https://github.com/guo6x/flowbreak/pull/43) 的历史。
+- 试用包对应 [`92a469eec04ed5f5765367495f24cfa77359e30f`](https://github.com/guo6x/flowbreak/commit/92a469eec04ed5f5765367495f24cfa77359e30f)。整合 #43 的休息自动中断持久化处理和本地备份 `4794b74` 的诊断改进，保留脱敏分享白名单。
+- 本地 APK 绑定上述源码。后续文档提交有自己的 Git SHA，精确云端 HEAD、Run 和结果见 [PR 检查](https://github.com/guo6x/flowbreak/pull/29/checks) 与 PR 正文。GitHub 的 unsigned 产物供复核，不能直接发给试用者。
 
-远端不因“名字旧”而删未合并工作。原工作区与原体验分支中的用户修改不纳入清理提交，也不重置、覆盖或删除。
+## 这次改善了什么
 
-## 已完成的工程验证
+- **计时**。同一限额下切换受限应用接着计时。离开满 30 秒只重置未阻断的连续会话，今日累计保留。按可核对的时间区间补齐短访问和延迟采样，跨日分开记录。全屏阻断实际显示期间停止累加。访问窗口跨过截止时间时只把已核实的截止后用时计入下一轮。
+- **休息**。原生从开始核对到确认完成，累计使用受限应用满 5 秒会中断。锁屏时间不计入违规。重复提交只记一次，提前退出没有新窗口。保护暂停时仍可手动休息，结束不擅自开启保护。访问时间按开机后实际经过的时间计算。重启设备结束剩余窗口，已完成记录保留。完成页会区分剩余时间、窗口结束、保护暂停和暂时无法确认。
+- **体验**。调整全部 13 个页面、启动图、系统提醒和阻断界面。首页区分应用已暂停、正在休息、访问窗口和服务待确认。权限状态未读到时先显示待确认，避免冷启动误报。离开未保存的设置前可以选择保存或放弃。休息引导跟随剩余时间，静音时一起关闭节奏振动，归零后只显示确认步骤。两次提醒和访问窗口最后两分钟的倒计时使用顶部窄条。诊断页单独区分手动暂停和运行故障。选应用、首页、统计与阻断提示优先显示相同的系统应用名称。保留 [按品牌设置指引](OEM_COMPATIBILITY.md)。
+- **本机处理**。两渠道移除联网权限，停用 AndroidX 默认的启动字体请求，关掉 Capacitor 桥接日志和 WebView 调试。导出、主动分享与邮件仍可交由其他应用处理，完整导出可能含使用明细。
 
-本节记录冻结源码的本地核验，不是未来 SHA 的保证。完整记录、失败后复跑和证据范围集中于 [TESTING](TESTING.md)。
+## 工程验证
 
-| 检查 | 结果 |
-| --- | --- |
-| 前端源码 / Web 构建 | 最终 Vitest **396/396**（29 files，maxWorkers=2）；Dashboard **74/74**、Permissions **28/28** 定向通过；本轮 TypeScript/Vite 构建 PASS。未放宽超时或编译门禁 |
-| Android 源码验证 / 构建 | Play/Domestic JVM **508/541** 全过，51/52 suites、0 failure/error/skipped；双渠道 Lint 0 error/fatal（44/45 warnings）。最终 Debug、AndroidTest 组装及 unsigned Release 矩阵全部 PASS；Gradle 395 tasks、36m47s，Room schema 无差异。组装不等于执行 instrumentation |
-| 品牌 / 来源 / 发布策略 / 隐私静态 | **36/20/8/15** 项通过；**146** 个第一方输入、0 静态违规。来源/发布脚本回归不等于最终二进制核验，静态审计不是运行时网络证明 |
-| 签名安全负向回归 | 8/8 PASS；不读取或恢复真实生产密钥，不等于跨机恢复通过 |
-| 本轮 Web UI | 绑定 b2e 新 dist 的 UI **59/59 PASS**：45 项 Web 预览 + 14 项模拟桥接（7 场景 × 320/393px），分别仅为 `WEB_PREVIEW_ONLY` / `SYNTHETIC_NATIVE_BRIDGE_ONLY`，不是 Android/OEM 验收 |
-| 本轮本地产物 | Web 资产 **51/51** 哈希一致（另有 2 个生成文件）；APK/AAB 的内嵌来源、包名/版本、Manifest、R8、runtime 清单与 unsigned 状态复核 PASS，Release `SHA256SUMS` **7/7** 一致；两渠道 Debug 交付身份与 Debug 证书已核实，未用生产签名 |
-| 本轮 AVD | **NOT_COMPLETED / INSTALL_ENVIRONMENT_ERROR**。首份 Play Debug 的 `adb install -r` 返回 `cmd: Failure calling service package: Broken pipe (32)`，本轮未取得 installed APK hash，Play/Domestic 的身份 instrumentation 均未执行。日志 `.tmp/oem-avd-identity-b2e2d01.log`。这不是应用缺陷定论；AVD 的证据范围仍仅 `SIMULATOR_ONLY`，不认证 OEM 核心场景 |
-| npm 审计 | 本轮本地显式官方 registry 的 production-high / all-critical 均 **0 vulnerabilities**；默认镜像的历史 404/NOT_IMPLEMENTED 仍为 **BLOCKED/NOT_PASS**。GitHub CI 审计按各自精确 SHA / Run 独立查阅，不由本地结果或历史 CI 继承 |
-
-本轮三项体验改善：两渠道按品牌提供可选后台设置与未知品牌通用指引；原生私有/标准入口失败逐级回退并如实拒绝，API 28+ 标准后台限制保持三态；首页为已配置且仍有开启意图、但原生未生效的保护提供单次手动恢复，预检原生状态，不自动重试，也不以“请求已发出”冒充 ACTIVE。厂商说明与官方来源分层见 [机型兼容参考](OEM_COMPATIBILITY.md)。
-
-独立复审发现的三项新增 P2 均完成 red→green：后台设置先成功再失败不残留成功文案；恢复失败后仍对账更新的暂停意图，补偿停止失败保留双重真实原因；不支持机型缺权限时不再出现授权入口。本轮改动范围内未遗留新增 P0/P1/P2；这不替代真机验收，也不关闭既有已知缺陷。
+- 30 份前端测试文件共 473 项，Play 与国内版 JVM 分别 576 和 609 项，均通过。两渠道 Lint 无错误，分别有 34 和 35 条警告。页面检查 63 项通过，另做人工目视检查。
+- 双渠道 Debug 和 AndroidTest 组装、未签名 Play AAB 及国内 Release APK 构建通过。来源、包名、签名边界、权限、网页资源和哈希已核对。
+- 官方 npm 源两组审计均报告 0 个漏洞。历史本地镜像接口错误仍记为 `BLOCKED / NOT_PASS`。GitHub CI 以对应提交的独立输出为准。
+- 第 10 版升级保留两项目标共 1,729 秒和 3 次休息。重测跨应用中断时，时钟和文件分别累计 3,035 和 4,835 ms，未再漏掉中断所在的区间。另测持续使用至 33 秒，中断前后的 6,877 和 27,967 ms 完整衔接，未新增休息或访问窗口。
+- 第 10 版在倒计时归零后、确认前短暂使用时钟，新增 2,690 ms，没有误中断。重复确认只增加 1 次休息。随后在 10 分钟访问窗口内再次使用时钟，离开满 30 秒后如实结算，未延长窗口。再次使用至到期，连续计时从实际截止时刻起算，未重复结算。两次提醒分别出现并收起，整屏暂停期间两项用时均未增加。
+- 第 9 版实测了访问窗口自然结束与提前离开两种情况。前者记录 590 秒，后者记录 12 秒。旧版缺失的诊断结果未补填。另发现两次短访问累计中断时少记了约 2 秒，详见[分版实测](TESTING.md#android-36-模拟器实测)。
+- 第 8 版在 Android 36 模拟器上保留数据升级。国内版在休息中打开受限应用，核对了原生中断记录和首页提示。连续使用时两条提醒按顺序出现，整屏阻断期间停止累计。120 秒休息归零后，连续点两次完成只增加 1 次，访问窗口为 10 分钟。窗口自然结束后，两个后续检查点的连续计时都从截止时刻起算。
+- 第 7 版另测了暂停和重启。国内版暂停时仍能中断违规休息。Play 版窗口自然到期后，两个检查点的连续用时均与截止后的实际时长相符。完成休息后重启保留统计并结束旧窗口。详见[实测及历史对照](TESTING.md#android-36-模拟器实测)。
+- 第 6 版曾在高负载模拟器上出现国内版无响应。第 7 版在资源更多的升级机上未复现，首次启动仍可能较慢。
+- [运行时网络观察](TESTING.md#运行时网络观察)中，第 10 版的 17 次采样未见两渠道应用 UID 有流量。较早试用版的部分模拟器样本出现非零流量，来源、内容和目的地尚未确认，不能承诺零流量。
 
 ## 未关闭事项
 
@@ -52,9 +46,9 @@
 | FB-P1-08 / [Issue #28](https://github.com/guo6x/flowbreak/issues/28) / Gate F | **OPEN_SUPPORTED_SCOPE_RELEASE_BLOCKER / FAIL**。后继 Redmi 报告及保存 APK 已锚定历史源码 `48aaf6a77ca6bae9f17f19e0210f5af3af745126`、APK SHA-256 `ff7225de9626ab20d29dade1fecdbc20b09917ae73f846a550338baad4e7f2c2`，不再称“全部身份缺失”。仍缺约 33 秒失败窗口的完整原生同期因果链，且不是本轮候选真机复验；不臆定根因 |
 | FB-P1-05 | **OPEN_UNSUPPORTED_V1_1_0**。vivo/iQOO 后继因果审计缺失败窗口的绝对起止锚点，不能把调度 gap / 分类 / 累计判定为唯一根因；继续 fail closed，不改称已修复 |
 | FB-P1-07 / PLATFORM-EXEC-001 | **MITIGATED_ACCEPTED_PLATFORM_LIMITATION**。保留真实历史失败；Android/OEM 不给执行时间期间不保证实时提醒/阻断 |
-| FB-P2-02 | **OPEN_NON_BLOCKING_V1_1_0**。recovered usage DB 与 checkpoint durability 非原子；不重开既有 Gate E |
+| FB-P2-02 | **已缓解**。累计毫秒与恢复位置同存，Room 按整秒补足，重放同一份记录不会重复增加。无法恢复所有尚未提交的样本，未做物理断电复测 |
 | COMPAT-001 | HyperOS 尽力启动 BlockActivity 可能被拒；强阻断不以其成功为前提，保留兼容观察 |
-| [Gate G / #35](https://github.com/guo6x/flowbreak/issues/35) | 跨机器签名恢复 NOT_YET_TESTED，真实低版本→高版本同签名升级 NOT_TESTED；两个独立缺项 |
+| [Gate G / #35](https://github.com/guo6x/flowbreak/issues/35) | 两渠道已在模拟器用同一 Debug 证书分别验证 3 → 4 → 5、5 → 6、6 → 7、7 → 8、8 → 9、9 → 10 升级。正式签名的跨机器恢复及低版本升级仍分别为 NOT_YET_TESTED 和 NOT_TESTED |
 | [Gate H / #34](https://github.com/guo6x/flowbreak/issues/34)、[#40](https://github.com/guo6x/flowbreak/issues/40) | 发行主体、公开政策 URL、账号、适用资质、最终素材/申报和运行时网络审查未齐备 |
 | [Gate I / #36](https://github.com/guo6x/flowbreak/issues/36) | 真实自愿 Beta 尚未开始；整理候选安装包不等于已有试用者或反馈 |
 
@@ -64,4 +58,4 @@
 - Redmi R1–R4、iQOO fail-closed、Gate E 支持范围与签名托管均有各自历史证据；详见 [TESTING](TESTING.md)、[RELEASE](RELEASE.md)、[KNOWN_ISSUES](KNOWN_ISSUES.md)。不自动转移为当前包通过。
 - 旧 PR、自动化数和历史审计见 [历史目录](archive/progress/README.md)。当前入口不再重复累计旧状态流水账。
 - 支持邮箱 `15015091629@163.com` 已获准公开，但收发未验证；公开隐私政策尚未托管。国内办理步骤见 [国内渠道指南](compliance/DOMESTIC_PUBLISHING_GUIDE.md)。
-- 本轮在清理基础上改善 OEM 后台设置、原生容错和首页恢复体验，并更新工程试用文档；未操作真实手机、生产签名、注册/付费、tag/release 或商店提交。新工件按源码单独核验，AVD 与 hosted 收据按各自证据记录，不沿用旧包或历史 CI。
+- 本轮在独立工作区整合计时与休息修复。保留原有本地修改、备份和体验分支。没有操作真实手机、生产签名、付费注册、打标签或发布应用。
