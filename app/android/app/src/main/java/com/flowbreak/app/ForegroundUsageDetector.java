@@ -75,10 +75,18 @@ public final class ForegroundUsageDetector {
 
     /**
      * 查询 UsageEvents 并返回当前前台包名。
-     * 每次查询后游标至少推进到 now，staticLastUsageEventAt 由调用方读取 getLastUsageEventAt() 后更新。
+     * 游标跟随本次查询的结束时间。系统时间回拨时，需要从校正后的历史重新识别前台。
      */
     public String detect(long now) {
         try {
+            // A time correction can put both the cursor and the tracker's latest
+            // event in the future. Some systems return an empty successful query
+            // for that inverted range, pinning the old app until time catches up.
+            if (now < usageEventsCursor || now < lastUsageEventAt) {
+                reset();
+                usageEventsCursor = 0L;
+                lastUsageEventAt = 0L;
+            }
             long begin;
             if (bootstrapPending) {
                 // 冷启动首轮回看完整历史；若上一轮仍未确定前台包，
@@ -122,7 +130,7 @@ public final class ForegroundUsageDetector {
             }
 
             // 后续轮询只需新事件，避免重复扫描整个回看窗口
-            usageEventsCursor = Math.max(usageEventsCursor, now);
+            usageEventsCursor = now;
             bootstrapPending = tracker.getForegroundPackage().isEmpty();
         } catch (Exception exception) {
             recordLiveQueryFailure(exception);

@@ -1650,7 +1650,8 @@ public class FlowForegroundService extends Service {
                 ? foreground != null
                 : !previousForeground.equals(foreground);
         runtimeTracking.recordDetector(foregroundPresent, foregroundChanged);
-        staticLastUsageEventAt = Math.max(staticLastUsageEventAt, foregroundDetector.getLastUsageEventAt());
+        // The detector owns the high-water mark and rebases it on wall-clock rollback.
+        staticLastUsageEventAt = foregroundDetector.getLastUsageEventAt();
         if (!updateStaticForegroundPackageIfCurrent(foreground)) return false;
         boolean isTarget = targetClassifier.isTarget(
                 foreground,

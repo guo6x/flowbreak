@@ -1129,6 +1129,9 @@ public final class FlowServiceStateStore {
      * 使用 HeartbeatGate 纯逻辑判断。
      */
     public boolean writeHeartbeatIfDue(long now) {
+        // A wall-clock rollback starts a new throttle interval. Otherwise the
+        // persisted diagnostic can remain in the future for hours.
+        if (now > 0L && now < lastHeartbeatWrittenAt) lastHeartbeatWrittenAt = 0L;
         if (!HeartbeatGate.shouldWrite(lastHeartbeatWrittenAt, now)) return false;
         lastHeartbeatWrittenAt = now;
         prefs.edit().putLong("serviceHeartbeatAt", now).apply();

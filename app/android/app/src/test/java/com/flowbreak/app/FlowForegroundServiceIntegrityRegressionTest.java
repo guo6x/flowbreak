@@ -912,6 +912,49 @@ public class FlowForegroundServiceIntegrityRegressionTest {
         }
     }
 
+    @Test public void clockCorrectionMustNotKeepWritingTheOldTargetAfterReturningHome()
+            throws Exception {
+        createServiceAndAwaitInitialLoad();
+        long now = System.currentTimeMillis();
+        long elapsed = Math.max(1_000L, SystemClock.elapsedRealtime());
+        long hour = 3_600_000L;
+        addUsageEvent(TARGET, "Clock", UsageEvents.Event.ACTIVITY_RESUMED, now - 120_000L);
+        onMonitor(() -> {
+            Method tick = FlowForegroundService.class.getDeclaredMethod("tick", long.class, long.class);
+            tick.setAccessible(true);
+            setField(service, "foregroundDetector", newDetector(usageStatsManager::queryEvents));
+            setField(service, "screenOn", true);
+            setField(service, "interactionAvailable", true);
+            assertEquals(Boolean.TRUE, tick.invoke(service, now, elapsed));
+            assertEquals(TARGET, FlowForegroundService.getForegroundPackage());
+            assertEquals(Boolean.TRUE, tick.invoke(service, now + hour, elapsed + 1_000L));
+            assertEquals(Boolean.TRUE, tick.invoke(service, now - hour, elapsed + 2_000L));
+            assertEquals(Boolean.TRUE, tick.invoke(service, now + 3_000L, elapsed + 3_000L));
+            addUsageEvent(TARGET, "Clock", UsageEvents.Event.ACTIVITY_PAUSED, now + 3_500L);
+            addUsageEvent(SAFE, "Home", UsageEvents.Event.ACTIVITY_RESUMED, now + 3_501L);
+            assertEquals(Boolean.TRUE, tick.invoke(service, now + 4_000L, elapsed + 4_000L));
+            assertEquals(SAFE, FlowForegroundService.getForegroundPackage());
+            assertEquals(Boolean.FALSE, getField(service, "checkpointTargetActive"));
+            BlockStateMachine machine = (BlockStateMachine) getField(service, "machine");
+            long stoppedAt = machine.getSessionMs();
+            assertTrue("clock changes must not generate an hour of usage", stoppedAt <= 4_000L);
+            assertEquals(Boolean.TRUE, tick.invoke(service, now + 6_000L, elapsed + 6_000L));
+            assertEquals(stoppedAt, machine.getSessionMs());
+            return null;
+        });
+    }
+
+    @Test public void aFuturePersistedHeartbeatIsCorrectedAndResumesTheNormalInterval() {
+        FlowServiceStateStore store = new FlowServiceStateStore(context);
+        long now = System.currentTimeMillis();
+        assertTrue(store.writeHeartbeatIfDue(now + 3_600_000L));
+        assertFalse(store.writeHeartbeatIfDue(-1L));
+        assertTrue(store.writeHeartbeatIfDue(now));
+        assertEquals(now, preferences.getLong("serviceHeartbeatAt", 0L));
+        assertFalse(store.writeHeartbeatIfDue(now + 29_999L));
+        assertTrue(store.writeHeartbeatIfDue(now + 30_000L));
+    }
+
     @Test public void failedHistoricalGapCannotBeClearedBySameTickLiveQuery() throws Exception {
         createServiceAndAwaitInitialLoad();
         AtomicInteger queries = new AtomicInteger();
