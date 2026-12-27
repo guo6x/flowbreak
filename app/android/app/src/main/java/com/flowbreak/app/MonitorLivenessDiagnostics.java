@@ -13,7 +13,6 @@ final class MonitorLivenessDiagnostics {
     static final String ACTION_BEGIN_REST = "BEGIN_REST";
     static final String ACTION_COMPLETE_REST = "COMPLETE_REST";
     static final String ACTION_CANCEL_REST = "CANCEL_REST";
-    static final String ACTION_EMERGENCY = "EMERGENCY";
     static final String ACTION_UNKNOWN = "UNKNOWN";
 
     static final String LOOP_REASON_ENGINE_COMMAND_START = "ENGINE_COMMAND_START";
@@ -300,8 +299,7 @@ final class MonitorLivenessDiagnostics {
                 || ACTION_STOP.equals(action)
                 || ACTION_BEGIN_REST.equals(action)
                 || ACTION_COMPLETE_REST.equals(action)
-                || ACTION_CANCEL_REST.equals(action)
-                || ACTION_EMERGENCY.equals(action)) {
+                || ACTION_CANCEL_REST.equals(action)) {
             return action;
         }
         return ACTION_UNKNOWN;

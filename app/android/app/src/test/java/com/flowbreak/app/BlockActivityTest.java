@@ -40,6 +40,65 @@ public class BlockActivityTest {
         prefs.edit().clear().commit();
     }
 
+    @Test public void dailyAllowanceIsShownAsUsedBeforeAnotherTenSecondWait() {
+        prefs.edit().putString("emergencyUnlockDay", FlowRepository.today()).commit();
+        BlockPromptView prompt = new BlockPromptView(
+                ApplicationProvider.getApplicationContext(), "test.app", 30_000L, true);
+        java.util.concurrent.atomic.AtomicInteger submitted = new java.util.concurrent.atomic.AtomicInteger();
+        prompt.onEmergencyHold(submitted::incrementAndGet);
+        assertTrue(prompt.emergency.getText().toString().contains("今日已用"));
+        assertTrue(!prompt.emergency.isClickable());
+        prompt.emergency.performClick();
+        advance(11);
+        prompt.emergency.performClick();
+        assertEquals(0, submitted.get());
+
+        prompt.setEmergencyAllowed(false);
+        assertEquals(View.GONE, prompt.emergency.getVisibility());
+        prefs.edit().remove("emergencyUnlockDay").commit();
+        prompt.setEmergencyAllowed(true);
+        assertTrue(prompt.emergency.isClickable());
+        assertTrue(prompt.emergency.getText().toString().contains("长按"));
+    }
+
+    @Test public void movingWallClockForwardIsNotEvidenceOfAReboot() {
+        Context context = ApplicationProvider.getApplicationContext();
+        android.provider.Settings.Global.putInt(context.getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT, 11);
+        long now = System.currentTimeMillis();
+        prefs.edit().putLong("emergencyUnlockWallAt", now - 86_400_000L)
+                .putLong("emergencyUnlockMonotonicAt", android.os.SystemClock.elapsedRealtime())
+                .putInt("emergencyUnlockBoot", 11)
+                .putString("emergencyUnlockDay", FlowRepository.dateFor(now - 86_400_000L)).commit();
+        assertEquals(0, EmergencyUnlockManager.remainingToday(context));
+        android.provider.Settings.Global.putInt(context.getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT, 12);
+        assertEquals(1, EmergencyUnlockManager.remainingToday(context));
+        prefs.edit().putString("emergencyUnlockDay", FlowRepository.today()).commit();
+        assertEquals(0, EmergencyUnlockManager.remainingToday(context));
+    }
+
+    @Test public void nextCalendarDayRestoresOneOpportunityButNeverOverridesANewerRestRequest() {
+        long now = 1_798_372_412_000L;
+        long yesterday = now - 86_400_000L;
+        long elapsed = 100_000_000L;
+        prefs.edit().putLong("emergencyUnlockWallAt", yesterday)
+                .putLong("emergencyUnlockMonotonicAt", elapsed - 86_400_000L)
+                .putInt("emergencyUnlockBoot", 11)
+                .putString("emergencyUnlockDay", FlowRepository.dateFor(yesterday))
+                .putString(RestBeginRequestTokenStore.PREF_STATUS, RestBeginRequestTokenStore.STATUS_PENDING)
+                .commit();
+        assertEquals(EmergencyUnlockManager.Status.AVAILABLE, EmergencyUnlockManager.status(prefs, now, elapsed, 11));
+        assertTrue(!EmergencyUnlockManager.tryUnlock(prefs, now, elapsed, 11));
+        assertEquals("BLOCKED", prefs.getString("blockState", ""));
+        assertEquals(yesterday, prefs.getLong("emergencyUnlockWallAt", 0));
+        prefs.edit().remove(RestBeginRequestTokenStore.PREF_STATUS).commit();
+        assertTrue(EmergencyUnlockManager.tryUnlock(prefs, now, elapsed, 11));
+        assertEquals(EmergencyUnlockManager.Status.USED, EmergencyUnlockManager.status(prefs, now, elapsed, 11));
+        assertEquals(EmergencyUnlockManager.Status.CLOCK_UNCERTAIN,
+                EmergencyUnlockManager.status(prefs, yesterday, elapsed + 1, 11));
+    }
+
     @Test public void holdShowsProgressAndCannotFinishAfterActivityIsPaused() {
         TestableBlockActivity activity = launch();
         BlockPromptView prompt = (BlockPromptView) ((ViewGroup)

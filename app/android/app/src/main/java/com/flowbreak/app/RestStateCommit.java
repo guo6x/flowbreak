@@ -68,6 +68,18 @@ final class RestStateCommit {
         });
     }
 
+    static boolean commitEmergency(SharedPreferences preferences, SharedPreferences.Editor editor) {
+        return commit(preferences, editor, new String[] {
+                EmergencyUnlockManager.DAY, EmergencyUnlockManager.WALL_AT,
+                EmergencyUnlockManager.ELAPSED_AT, EmergencyUnlockManager.BOOT,
+                "blockState", "sessionMs", "graceUntil", "leftTargetsAt", "blockedPackage",
+                AccessWindowClock.ELAPSED_END, AccessWindowClock.BOOT,
+                AccessWindowClock.DURATION, AccessWindowClock.SESSION,
+                "checkpointWallMs", "checkpointElapsedMs", "checkpointTargetActive",
+                "checkpointInteractionAvailable", "checkpointForegroundPackage"
+        });
+    }
+
     @SuppressWarnings("unchecked")
     private static boolean commit(SharedPreferences preferences, SharedPreferences.Editor editor,
             String[] fields) {

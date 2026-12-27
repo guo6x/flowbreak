@@ -61,6 +61,9 @@ public class BlockActivity extends Activity {
         // visible after the current core runtime has gone stale or the
         // BLOCKED state has been resolved elsewhere.
         if (!canContinueBlockedEntry()) finish();
+        else if (prompt != null) prompt.setEmergencyAllowed(
+                getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE)
+                        .getBoolean("allowEmergencyUnlock", true));
     }
 
     @Override public void onBackPressed() {

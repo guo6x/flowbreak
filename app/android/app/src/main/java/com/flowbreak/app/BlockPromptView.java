@@ -29,6 +29,9 @@ final class BlockPromptView extends ScrollView {
     private long holdUntil;
     private boolean submitting;
     private boolean assisted;
+    private boolean emergencyAllowed;
+    private EmergencyUnlockManager.Status availability;
+    private long checkedAt;
     private boolean readyToConfirm;
     private boolean keyHeld;
     private Runnable onHeld;
@@ -92,6 +95,7 @@ final class BlockPromptView extends ScrollView {
         emergency.setAccessibilityDelegate(new AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(view, info);
+                if (!view.isEnabled()) return;
                 info.setClassName(Button.class.getName());
                 String action = readyToConfirm ? "确认紧急使用" : assisted ? "取消等待"
                         : "开始等待 10 秒，结束后再次确认紧急使用";
@@ -112,14 +116,31 @@ final class BlockPromptView extends ScrollView {
     void onEmergencyHold(Runnable callback) { onHeld = callback; }
 
     void setEmergencyAllowed(boolean allowed) {
-        if (!allowed) cancelHold();
-        emergency.setVisibility(allowed ? VISIBLE : GONE);
+        long now = SystemClock.elapsedRealtime();
+        if (availability != null && emergencyAllowed == allowed && now >= checkedAt
+                && now - checkedAt < 30_000L) return;
+        emergencyAllowed = allowed;
+        checkedAt = now;
+        EmergencyUnlockManager.Status next = allowed ? EmergencyUnlockManager.status(getContext())
+                : EmergencyUnlockManager.Status.OFF;
+        if (availability == next) return;
+        availability = next;
+        boolean available = next == EmergencyUnlockManager.Status.AVAILABLE;
+        if (!available) cancelHold();
+        emergency.setVisibility(next == EmergencyUnlockManager.Status.OFF ? GONE : VISIBLE);
+        emergency.setEnabled(available);
+        emergency.setFocusable(available);
+        emergency.setClickable(available);
+        if (next == EmergencyUnlockManager.Status.USED) emergency.setText("紧急使用今日已用完，明天可再用");
+        else if (next == EmergencyUnlockManager.Status.CLOCK_UNCERTAIN) {
+            emergency.setText("暂时无法核对日期，请检查系统时间");
+        } else if (available) emergency.setText(HOLD_HINT);
     }
 
     // Screen readers and switch access send an accessibility click instead of
     // holding a pointer. Waiting never grants access without a separate confirmation.
     private void assistedAction() {
-        if (submitting || emergency.getVisibility() != VISIBLE) return;
+        if (submitting || !emergency.isEnabled() || emergency.getVisibility() != VISIBLE) return;
         if (readyToConfirm) {
             main.removeCallbacks(expireConfirmation);
             readyToConfirm = assisted = false;
@@ -143,7 +164,7 @@ final class BlockPromptView extends ScrollView {
     private boolean handleKey(View view, int code, KeyEvent event) {
         if (code != KeyEvent.KEYCODE_ENTER && code != KeyEvent.KEYCODE_DPAD_CENTER
                 && code != KeyEvent.KEYCODE_SPACE && code != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
-        if (submitting || view.getVisibility() != VISIBLE) return true;
+        if (submitting || !view.isEnabled() || view.getVisibility() != VISIBLE) return true;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             if (assisted) {
                 view.performClick();
@@ -158,7 +179,7 @@ final class BlockPromptView extends ScrollView {
     // Pointer-up, scrolling and multi-touch must cancel rather than click.
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     private boolean handleHold(View view, MotionEvent event) {
-        if (submitting || emergency.getVisibility() != VISIBLE) return true;
+        if (submitting || !emergency.isEnabled() || emergency.getVisibility() != VISIBLE) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if (assisted || keyHeld) cancelHold();
@@ -198,7 +219,7 @@ final class BlockPromptView extends ScrollView {
     };
 
     private void submit() {
-        if (onHeld == null || submitting || emergency.getVisibility() != VISIBLE) return;
+        if (onHeld == null || submitting || !emergency.isEnabled() || emergency.getVisibility() != VISIBLE) return;
         submitting = true;
         emergency.setText("正在确认紧急使用…");
         onHeld.run();
@@ -206,7 +227,9 @@ final class BlockPromptView extends ScrollView {
 
     void unlockFailed() {
         submitting = false;
-        emergency.setText("暂时无法紧急使用，请先休息");
+        availability = null;
+        setEmergencyAllowed(emergencyAllowed);
+        if (emergency.isEnabled()) emergency.setText("暂时无法紧急使用，请先休息");
     }
 
     void cancelHold() {

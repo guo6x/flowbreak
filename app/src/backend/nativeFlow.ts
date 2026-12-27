@@ -198,11 +198,6 @@ export interface NativeFlowPlugin {
     duration: number;
     restSessionId: number;
   }): Promise<{ graceUntil: number; points: number; streak: number; achievement: string }>;
-  requestEmergencyUnlock(): Promise<{
-    allowed: boolean;
-    graceUntil: number;
-    remainingToday: number;
-  }>;
   getLaunchableApps(options?: { includeIcons: boolean }): Promise<{ apps: LaunchableApp[] }>;
   getAppIcons(options: { packageNames: string[] }): Promise<Record<string, string>>;
   saveTargetApps(options: { packageNames: string[] }): Promise<void>;

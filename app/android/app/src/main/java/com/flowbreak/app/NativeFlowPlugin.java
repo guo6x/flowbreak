@@ -544,25 +544,6 @@ public class NativeFlowPlugin extends Plugin {
         if (!queued) call.reject(RestCompletionIntegrityGate.RETRYABLE_MESSAGE);
     }
 
-    @PluginMethod public void requestEmergencyUnlock(PluginCall call) {
-        if (restoring(call)) return;
-        JSObject result = restCoordinator.requestEmergencyUnlock(prefs());
-
-        if (result.optBoolean("allowed")) {
-            serviceController.sendAction(FlowForegroundService.ACTION_EMERGENCY);
-
-            FlowRepository.get(getContext()).log(
-                    "emergency_unlock",
-                    FlowForegroundService.getBlockedPackage(),
-                    "",
-                    300,
-                    ""
-            );
-        }
-
-        call.resolve(result);
-    }
-
     // ==================== App Catalog ====================
 
     @PluginMethod public void getLaunchableApps(PluginCall call) {

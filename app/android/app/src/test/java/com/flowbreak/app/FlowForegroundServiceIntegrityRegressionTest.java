@@ -746,6 +746,9 @@ public class FlowForegroundServiceIntegrityRegressionTest {
                 .remove("emergencyUnlockWallAt")
                 .remove("emergencyUnlockMonotonicAt")
                 .putBoolean("allowEmergencyUnlock", true)
+                .putString("blockState", "BLOCKED")
+                .putLong("sessionMs", 1_600_000L)
+                .putLong("graceUntil", 0L)
                 .commit();
 
         CountDownLatch ready = new CountDownLatch(2);
@@ -755,7 +758,8 @@ public class FlowForegroundServiceIntegrityRegressionTest {
             if (!start.await(5L, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("concurrent unlock start timed out");
             }
-            return EmergencyUnlockManager.tryUnlock(context);
+            return EmergencyUnlockManager.tryUnlock(emergencyPreferences, System.currentTimeMillis(),
+                    SystemClock.elapsedRealtime(), RestSessionClock.currentBootCount(context));
         };
         FutureTask<Boolean> first = new FutureTask<>(attempt);
         FutureTask<Boolean> second = new FutureTask<>(attempt);
@@ -772,6 +776,11 @@ public class FlowForegroundServiceIntegrityRegressionTest {
             assertTrue("at most one concurrent request may consume the daily allowance",
                     firstUnlocked ^ secondUnlocked);
             assertEquals(0, EmergencyUnlockManager.remainingToday(context));
+            assertEquals("GRACE", emergencyPreferences.getString("blockState", ""));
+            assertEquals(0, emergencyPreferences.getLong("sessionMs", -1L));
+            assertEquals(300_000L, emergencyPreferences.getLong("graceUntil", 0L)
+                    - emergencyPreferences.getLong("emergencyUnlockWallAt", 0L));
+            assertEquals(BOOT_COUNT, emergencyPreferences.getInt("emergencyUnlockBoot", -1));
         } finally {
             start.countDown();
             firstThread.join(TimeUnit.SECONDS.toMillis(5L));

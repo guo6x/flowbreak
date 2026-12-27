@@ -44,7 +44,6 @@ public class FlowForegroundService extends Service {
     public static final String ACTION_BEGIN_REST = "com.flowbreak.app.BEGIN_REST";
     public static final String ACTION_COMPLETE_REST = "com.flowbreak.app.COMPLETE_REST";
     public static final String ACTION_CANCEL_REST = "com.flowbreak.app.CANCEL_REST";
-    public static final String ACTION_EMERGENCY = "com.flowbreak.app.EMERGENCY";
 
     public static final String PREF_REST_STARTED_AT = "restStartedAt";
     public static final String PREF_REST_STARTED_ELAPSED_AT = "restStartedElapsedAt";
@@ -574,14 +573,6 @@ public class FlowForegroundService extends Service {
             if (!cancelRestOnMonitor(expectedRestSessionId, beginRequestToken)) {
                 Log.i("FlowForegroundService", "Ignoring stale CANCEL_REST command");
             }
-        } else if (ACTION_EMERGENCY.equals(action)) {
-            startEmergencyWindow();
-            if (!clearActiveRestSessionIfCurrent()) return;
-            clearActiveRestWindow();
-            clearPullbackTracker();
-            anchorCheckpointToNow(false, false, "");
-            persistState(true);
-            postOverlayAction(() -> overlayController.dismissAll());
         } else {
             // START and RELOAD must not rewind a live interval to the last periodic
             // checkpoint. REST transitions have their own durable, session-bound receipts.
@@ -3101,30 +3092,25 @@ public class FlowForegroundService extends Service {
         }
     }
 
-    private void startEmergencyWindow() {
+    /** Called on the monitor with runtimeTracking held, never on the overlay's UI thread. */
+    private boolean performEmergencyUnlock() {
+        if (machine == null || stateStore == null || !monitoringEnabled
+                || machine.getState() != BlockStateMachine.State.BLOCKED
+                || !persistStateLocked(true)) return false;
+        int boot = RestSessionClock.currentBootCount(this);
         long now = System.currentTimeMillis();
         long elapsed = SystemClock.elapsedRealtime();
+        // Keep the live state BLOCKED until the daily allowance, deadline and
+        // restart checkpoint are all durable. Never grant on a partial write.
+        if (!EmergencyUnlockManager.tryUnlock(stateStore.preferences(), now, elapsed, boot)) return false;
+        String blocked = machine.getBlockedPackage();
         machine.emergencyUnlock(now, EMERGENCY_GRACE_MS);
-        machine.attachAccessClock(new AccessWindowClock(elapsed,
-                RestSessionClock.currentBootCount(this), EMERGENCY_GRACE_MS, 0L), now, elapsed);
-    }
-
-    private boolean performEmergencyUnlock() {
-        if (machine == null
-                || machine.getState() != BlockStateMachine.State.BLOCKED
-                || !EmergencyUnlockManager.tryUnlock(FlowForegroundService.this)) {
-            return false;
-        }
-        repository.log(
-                "emergency_unlock",
-                machine.getBlockedPackage(),
-                "",
-                300,
-                ""
-        );
-        startEmergencyWindow();
-        anchorCheckpointToNow(false, false, "");
-        persistState(true);
+        machine.attachAccessClock(new AccessWindowClock(elapsed, boot, EMERGENCY_GRACE_MS, 0L),
+                now, elapsed);
+        usageAccumulator.restoreObservationAnchor(now, "", false);
+        recordCheckpoint(now, elapsed, false, false, "");
+        publishStateLocked();
+        repository.log("emergency_unlock", blocked, "", EMERGENCY_GRACE_MS / 1000L, "");
         return true;
     }
 
@@ -3245,9 +3231,6 @@ public class FlowForegroundService extends Service {
         }
         if (ACTION_CANCEL_REST.equals(action)) {
             return MonitorLivenessDiagnostics.ACTION_CANCEL_REST;
-        }
-        if (ACTION_EMERGENCY.equals(action)) {
-            return MonitorLivenessDiagnostics.ACTION_EMERGENCY;
         }
         return MonitorLivenessDiagnostics.ACTION_UNKNOWN;
     }

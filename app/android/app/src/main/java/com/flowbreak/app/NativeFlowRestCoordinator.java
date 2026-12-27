@@ -233,30 +233,6 @@ public final class NativeFlowRestCoordinator {
         return new Result(result, true);
     }
 
-    /**
-     * 紧急解锁。返回 allowed/graceUntil/remainingToday 字段。
-     * allowed=true 时 graceUntil = now + 5min，需要调用方发送 ACTION_EMERGENCY
-     * 并随后写入 emergency_unlock 日志。
-     *
-     * 本方法只负责判断、解锁和计算 graceUntil，不写 FlowRepository 日志，
-     * 以保持重构前"先发 Service action、再写日志"的顺序。
-     */
-    public JSObject requestEmergencyUnlock(SharedPreferences prefs) {
-        boolean isBlocked = BlockStateMachine.State.BLOCKED.name().equals(
-                prefs.getString("blockState", BlockStateMachine.State.IDLE.name())
-        );
-        boolean allowed = isBlocked && EmergencyUnlockManager.tryUnlock(context);
-        long graceUntil = 0;
-        if (allowed) {
-            graceUntil = System.currentTimeMillis() + 5 * 60_000L;
-        }
-        JSObject result = new JSObject();
-        result.put("allowed", allowed);
-        result.put("graceUntil", graceUntil);
-        result.put("remainingToday", EmergencyUnlockManager.remainingToday(context));
-        return result;
-    }
-
     /** 休息尚未完成时抛出。调用方映射到原中文文案。 */
     public static final class RestPendingException extends RuntimeException {
         public RestPendingException() { super("休息尚未完成"); }

@@ -53,6 +53,36 @@ public class RestStateCommitTest {
         assertEquals(45, prefs.getInt("limitMinutes", 0));
     }
 
+    @Test public void failedEmergencyCommitKeepsBlockAndAllowanceTogether() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("emergency-failure", Context.MODE_PRIVATE);
+        prefs.edit().clear().putString("blockState", "BLOCKED").putLong("sessionMs", 360_123L)
+                .putLong("checkpointWallMs", 46L).commit();
+        SharedPreferences.Editor failed = (SharedPreferences.Editor) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{SharedPreferences.Editor.class},
+                (proxy, method, args) -> {
+                    if (!"commit".equals(method.getName())) throw new AssertionError(method);
+                    prefs.edit().putString("blockState", "GRACE").putLong("sessionMs", 0L)
+                            .putString("emergencyUnlockDay", FlowRepository.today())
+                            .putLong("emergencyUnlockMonotonicAt", 18L).putLong("emergencyUnlockWallAt", 12L)
+                            .putInt("emergencyUnlockBoot", 5).putLong("graceUntil", 15L)
+                            .putLong(AccessWindowClock.ELAPSED_END, 9L).putLong("checkpointWallMs", 99L)
+                            .putInt("limitMinutes", 40).apply();
+                    return false;
+                });
+        assertFalse(RestStateCommit.commitEmergency(prefs, failed));
+        assertEquals("BLOCKED", prefs.getString("blockState", ""));
+        assertEquals(360_123L, prefs.getLong("sessionMs", 0L));
+        assertEquals(46L, prefs.getLong("checkpointWallMs", 0L));
+        assertEquals(40, prefs.getInt("limitMinutes", 0));
+        assertFalse(prefs.contains("graceUntil"));
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+        assertFalse(prefs.contains("emergencyUnlockDay"));
+        assertFalse(prefs.contains("emergencyUnlockBoot"));
+        assertFalse(prefs.contains("emergencyUnlockWallAt"));
+        assertFalse(prefs.contains("emergencyUnlockMonotonicAt"));
+    }
+
     @Test public void checkpointFailureRestoresBothCursorsWithoutUndoingSessionReceipt() {
         Context context = ApplicationProvider.getApplicationContext();
         SharedPreferences prefs = context.getSharedPreferences("checkpoint-failure", Context.MODE_PRIVATE);
