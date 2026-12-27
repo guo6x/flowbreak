@@ -183,7 +183,16 @@ try {
     // Real user interactions in the rendered browser, separate from screenshots.
     try {
       await page.goto(`${url}/onboarding`); await page.waitForLoadState('networkidle');
-      for (let slide = 0; slide < 3; slide++) {
+      const slideImages = [0, 1, 4];
+      for (let slide = 0; slide < slideImages.length; slide++) {
+        const artwork = page.locator('img.landscape');
+        await artwork.waitFor({ state: 'visible' });
+        const currentScene = await artwork.evaluate(async img => {
+          await img.decode();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return new URL(img.currentSrc).pathname;
+        });
+        assert.equal(currentScene, `/scenes/${slideImages[slide]}.webp`);
         await page.screenshot({ path: path.join(output, `${viewport.width}-onboarding-${slide + 1}.png`), fullPage: true });
         await page.getByRole('button', { name: slide < 2 ? '下一步' : /开始|设置/ }).click();
       }

@@ -53,12 +53,17 @@ export default function Onboarding() {
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-center pt-6 pb-3">
-        <div key={current} aria-live="polite" className={current ? 'page-arrive w-full' : 'w-full'}>
+        <div className="w-full">
+          {/* Keep the img mounted so WebView can paint the previous scene until the next is decoded. */}
           <div className="overflow-hidden rounded-[28px] aspect-[1.65] max-h-[32dvh] mb-7">
             <Landscape theme={slide.theme} />
           </div>
-          <h1 className="page-heading">{slide.title}</h1>
-          <p className="text-[16px] leading-[1.85] text-gray-600 mt-3 min-h-[5.55em]">{slide.desc}</p>
+          <div aria-live="polite" aria-atomic="true">
+            <div key={current} className={current ? 'page-arrive' : undefined}>
+              <h1 className="page-heading">{slide.title}</h1>
+              <p className="text-[16px] leading-[1.85] text-gray-600 mt-3 min-h-[5.55em]">{slide.desc}</p>
+            </div>
+          </div>
         </div>
       </div>
 

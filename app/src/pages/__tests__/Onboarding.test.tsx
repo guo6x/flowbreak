@@ -62,6 +62,19 @@ describe("Onboarding", () => {
     });
   });
 
+  it("引导切页与快速跳页复用当前插画，不先卸载仍可见的图", () => {
+    const { container } = renderOnboarding();
+    const artwork = container.querySelector("img.landscape");
+    expect(artwork).toHaveAttribute("src", "/scenes/0.webp");
+    fireEvent.click(screen.getByText("下一步"));
+    expect(container.querySelector("img.landscape")).toBe(artwork);
+    expect(artwork).toHaveAttribute("src", "/scenes/1.webp");
+    fireEvent.click(screen.getByRole("button", { name: "跳转到第 3 页" }));
+    expect(container.querySelector("img.landscape")).toBe(artwork);
+    expect(artwork).toHaveAttribute("src", "/scenes/4.webp");
+    expect(screen.getByText("留几分钟给自己")).toBeVisible();
+  });
+
   it("第二页点击跳过直接进入permissions", () => {
     renderOnboarding();
     fireEvent.click(screen.getByText("下一步"));
