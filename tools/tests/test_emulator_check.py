@@ -81,6 +81,38 @@ class LabTest(unittest.TestCase):
         other = '<node text="Clock" clickable="true" enabled="true" bounds="[34,750][686,881]"/>'
         self.assertEqual(2, len(lab.controls(tree.replace("</hierarchy>", other + "</hierarchy>"))))
 
+    @patch("emulator_check.time.sleep")
+    def test_fixed_tabs_must_not_catch_a_tap_on_a_scrolled_profile_button(self, _sleep):
+        target = "效果验证与运行诊断"
+        tabs = [("仪表盘", 0, 1332, 240, 1460), ("统计", 240, 1332, 480, 1460),
+                ("我的", 480, 1332, 720, 1460)]
+        hidden = [(target, 36, 1324, 684, 1444), *tabs]
+        visible = [(target, 36, 524, 684, 644), *tabs]
+        device = Mock()
+        device.controls.return_value = hidden
+        with self.assertRaisesRegex(RuntimeError, "visible button"):
+            lab.Lab.tap(device, "example", target)
+        device.shell.assert_not_called()
+        device.controls.side_effect = [hidden, hidden, visible]
+        lab.Lab.tap(device, "example", target, scroll=True)
+        self.assertEqual(device.shell.call_count, 2)
+        self.assertEqual(device.shell.call_args_list[0].args[:2], ("input", "swipe"))
+        device.shell.assert_called_with("input", "tap", 360, 584)
+        device.controls.side_effect = [hidden]
+        lab.Lab.tap(device, "example", "我的")
+        device.shell.assert_called_with("input", "tap", 600, 1396)
+
+    @patch("emulator_check.time.sleep")
+    def test_page_title_matching_my_tab_does_not_obscure_settings(self, _sleep):
+        device = Mock()
+        device.controls.return_value = [
+            ("我的", 34, 91, 137, 163), ("阻断设置", 34, 849, 686, 968),
+            ("主导航", 0, 1335, 720, 1477), ("仪表盘", 27, 1336, 252, 1463),
+            ("统计", 249, 1336, 472, 1463), ("我的", 470, 1336, 694, 1463),
+        ]
+        lab.Lab.tap(device, "example", "阻断设置")
+        device.shell.assert_called_once_with("input", "tap", 360, 908)
+
     def test_only_sanitized_session_evidence_leaves_the_emulator(self):
         raw = """<map><string name="blockState">RESTING</string>
            <long name="sessionMs" value="14000"/>

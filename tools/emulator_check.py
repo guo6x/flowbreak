@@ -533,7 +533,20 @@ class Lab:
             nodes = self.controls(pkg)
             targets = [n for n in nodes if n[0] == label] or [
                 n for n in nodes if n[0].startswith(label + " ")]
-            if len(targets) == 1:
+            require(len(targets) < 2, f"Multiple controls named {label}")
+            # WebView reports bounds even behind the fixed bottom navigation.
+            # Scroll and re-read before clicking a covered list row.
+            tabs = {"仪表盘", "统计", "我的"}
+            if targets and label not in tabs:
+                nav_top = next((row[2] for row in nodes if row[0] == "主导航"), None)
+                # Some providers expose just the three tabs. The page heading
+                # can also be called 我的, so use the bottommost matching row.
+                if nav_top is None and tabs.issubset(row[0] for row in nodes):
+                    nav_top = max(row[2] for row in nodes if row[0] in tabs)
+                _, _, top, _, bottom = targets[0]
+                if nav_top is not None and (top + bottom) // 2 >= nav_top:
+                    targets = []
+            if targets:
                 _, left, top, right, bottom = targets[0]
                 x, y = (left + right) // 2, (top + bottom) // 2
                 self.foreground(pkg)
@@ -543,7 +556,6 @@ class Lab:
                     self.shell("input", "tap", x, y)
                 time.sleep(1.3)
                 return
-            require(len(targets) < 2, f"Multiple controls named {label}")
             if scroll and attempt in (1, 3):
                 self.foreground(pkg)
                 self.shell("input", "swipe", "511", "1175", "511", "510", "410")
