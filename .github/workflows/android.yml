@@ -76,6 +76,9 @@ jobs:
       - name: Audit first-party network surface (static only)
         if: ${{ !cancelled() }}
         run: npm run test:privacy-static
+      - name: Check emulator evidence parsers and device safeguards (no device)
+        working-directory: .
+        run: python3 -B -m unittest discover -s tools/tests -p 'test_*.py'
       - name: Targeted portable signing security regression
         shell: pwsh
         run: |
