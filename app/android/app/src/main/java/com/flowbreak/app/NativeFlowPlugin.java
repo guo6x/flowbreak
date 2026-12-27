@@ -36,6 +36,9 @@ public class NativeFlowPlugin extends Plugin {
     private NativeFlowDataManager dataManager;
     private NativeFlowRestCoordinator restCoordinator;
     private boolean launchChecked;
+    // Lifecycle callbacks run on the main thread. Permission queries and
+    // service recovery share Capacitor's serialized plugin thread.
+    private volatile int visit;
 
     private SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -169,8 +172,24 @@ public class NativeFlowPlugin extends Plugin {
 
     @Override
     protected void handleOnResume() {
-        notifyListeners("permissionsChanged", permissions.permissionState(), true);
-        restoreConfiguredRuntimeOnLaunch();
+        int resumed = ++visit;
+        execute(() -> {
+            if (resumed != visit) return;
+            restoreConfiguredRuntimeOnLaunch(resumed);
+            if (resumed != visit || !hasListeners("permissionsChanged")) return;
+            try {
+                JSObject current = permissions.permissionState();
+                if (resumed == visit) notifyListeners("permissionsChanged", current, false);
+            } catch (RuntimeException error) {
+                // The mounted page also performs its own bounded read.
+                Log.w("NativeFlowPlugin", "Permission refresh unavailable", error);
+            }
+        });
+    }
+
+    @Override
+    protected void handleOnPause() {
+        visit++;
     }
 
     /**
@@ -178,6 +197,10 @@ public class NativeFlowPlugin extends Plugin {
      * localStorage. A paused monitor may only be resumed to verify its own REST.
      */
     void restoreConfiguredRuntimeOnLaunch() {
+        restoreConfiguredRuntimeOnLaunch(visit);
+    }
+
+    private void restoreConfiguredRuntimeOnLaunch(int resumed) {
         if (launchChecked) return;
         launchChecked = true;
         try {
@@ -196,6 +219,10 @@ public class NativeFlowPlugin extends Plugin {
             } else if (!hasRest || !permissions.hasUsageStats()) {
                 return;
             }
+            if (visit != resumed) {
+                launchChecked = false;
+                return;
+            }
             dispatchServiceAction(FlowForegroundService.ACTION_RELOAD);
         } catch (RuntimeException error) {
             // No retry loop. The dashboard can offer an explicit recovery.
@@ -205,6 +232,7 @@ public class NativeFlowPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        visit++;
         executor.shutdownNow();
     }
 

@@ -56,18 +56,37 @@ public class MainActivity extends BridgeActivity {
         }
     };
 
-    @Override
-    public void onResume() {
+    private final Runnable refreshPermissions = () ->
+            dispatchToPage("window.dispatchEvent(new Event('flow-permissions-changed'))");
+    private final Runnable openPendingRoute = () ->
+            dispatchToPage("window.dispatchEvent(new Event('flow-navigate'))");
+
+    private void dispatchToPage(String script) {
+        if (isFinishing() || isDestroyed() || getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().evaluateJavascript(script, null);
+    }
+
+    @Override public void onResume() {
         super.onResume();
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().postDelayed(() ->
-                    getBridge().getWebView().evaluateJavascript(
-                            "window.dispatchEvent(new Event('flow-permissions-changed'))",
-                            null
-                    ),
-                    250
-            );
+            getBridge().getWebView().removeCallbacks(refreshPermissions);
+            getBridge().getWebView().postDelayed(refreshPermissions, 250);
         }
+    }
+
+    @Override public void onPause() {
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().removeCallbacks(refreshPermissions);
+        }
+        super.onPause();
+    }
+
+    @Override public void onDestroy() {
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().removeCallbacks(openPendingRoute);
+            getBridge().getWebView().removeCallbacks(refreshPermissions);
+        }
+        super.onDestroy();
     }
 
     static String takeNavigation(Intent intent) {
@@ -92,10 +111,7 @@ public class MainActivity extends BridgeActivity {
 
     private void dispatchPendingNavigation() {
         if (getBridge() == null || getBridge().getWebView() == null) return;
-        getBridge().getWebView().postDelayed(() ->
-                getBridge().getWebView().evaluateJavascript(
-                        "window.dispatchEvent(new Event('flow-navigate'))", null
-                ), 100
-        );
+        getBridge().getWebView().removeCallbacks(openPendingRoute);
+        getBridge().getWebView().postDelayed(openPendingRoute, 100);
     }
 }

@@ -53,6 +53,58 @@ public class NativeFlowTargetAppsConfigurationTest {
         preferences.edit().clear().commit();
     }
 
+    @Test public void resumeDefersPermissionChecksAndIgnoresSupersededVisits() {
+        plugin.handleOnResume();
+        assertNull(plugin.delivered);
+        Runnable first = plugin.queued;
+        assertNotNull(first);
+        plugin.pause();
+        plugin.handleOnResume();
+        Runnable second = plugin.queued;
+        first.run();
+        assertNull(plugin.delivered);
+        second.run();
+        assertNotNull(plugin.delivered);
+        assertFalse(plugin.delivered.optBoolean("hasOverlay"));
+        assertFalse(plugin.retain);
+    }
+
+    @Test public void destroyedBridgeCannotRestoreAServiceOrDeliverStalePermissions() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.handleOnResume();
+        Runnable pending = plugin.queued;
+        assertNotNull(pending);
+        plugin.handleOnDestroy();
+        pending.run();
+        assertNull(plugin.delivered);
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void pausedBeforeLaunchProbeCanStillRecoverAtTheNextResume() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.handleOnResume();
+        plugin.pause();
+        plugin.queued.run();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        plugin.handleOnResume();
+        plugin.queued.run();
+        assertEquals(FlowForegroundService.ACTION_RELOAD,
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getAction());
+        plugin.handleOnResume();
+        plugin.queued.run();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
     @Test public void launchRestoresConfiguredRuntimeOnlyOnceWithoutRewritingSettings() {
         assertResolved(saveTargets(TARGET));
         preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true)
@@ -409,6 +461,18 @@ public class NativeFlowTargetAppsConfigurationTest {
     private static final class TestPlugin extends NativeFlowPlugin {
         private final Context context;
         boolean failServiceAction;
+        Runnable queued;
+        JSObject delivered;
+        boolean retain;
+        void pause() { handleOnPause(); }
+
+        @Override public void execute(Runnable runnable) { queued = runnable; }
+        @Override protected boolean hasListeners(String eventName) { return true; }
+        @Override protected void notifyListeners(String eventName, JSObject data, boolean retain) {
+            assertEquals("permissionsChanged", eventName);
+            delivered = data;
+            this.retain = retain;
+        }
 
         TestPlugin(Context context) {
             this.context = context;

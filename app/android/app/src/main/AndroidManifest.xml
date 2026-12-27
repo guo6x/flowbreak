@@ -32,8 +32,10 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <!-- API 36 can update resource overlays during boot. Keep the bundled
+             WebView alive and pass configuration changes through BridgeActivity. -->
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|assetsPaths"
             android:name=".MainActivity"
             android:label="@string/title_activity_main"
             android:theme="@style/AppTheme.NoActionBarLaunch"

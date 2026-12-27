@@ -2,7 +2,9 @@ package com.flowbreak.app;
 
 import static org.junit.Assert.*;
 
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
@@ -16,6 +18,15 @@ import org.junit.runner.RunWith;
 /** Installed-binary smoke only; this does not certify OEM enforcement behavior. */
 @RunWith(AndroidJUnit4.class)
 public class ApplicationIdentityInstrumentedTest {
+    @Test
+    public void systemResourceOverlayChangesKeepTheMainWebViewOnApi36() throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 36) return;
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ActivityInfo activity = context.getPackageManager().getActivityInfo(
+                new ComponentName(context, MainActivity.class), 0);
+        assertTrue((activity.configChanges & ActivityInfo.CONFIG_ASSETS_PATHS) != 0);
+    }
+
     @Test
     public void automaticFontDownloadsAreDisabledWithoutRemovingLifecycleStartup() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
