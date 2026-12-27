@@ -199,6 +199,73 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         assertEquals(2_742L, currentSession());
     }
 
+    @Test public void continuousTargetSettlesObservationWhenLiveTickSpansExpiry() throws Exception {
+        assertObservationAtExpiry(2_000L);
+    }
+
+    @Test public void delayedReplaySettlesObservationBeforeDeadlineIsCleared() throws Exception {
+        assertObservationAtExpiry(24_000L);
+    }
+
+    private void assertObservationAtExpiry(long intervalMs) throws Exception {
+        ShadowSystemClock.advanceBy(700_000L, TimeUnit.MILLISECONDS);
+        long start = System.currentTimeMillis();
+        long deadline = start + 1_500L;
+        long sessionId = start - 700_000L;
+        SharedPreferences.Editor edit = preferences.edit().putString("blockState", "GRACE")
+                .putLong("graceUntil", deadline)
+                .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, deadline)
+                .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, sessionId)
+                .putLong(FlowForegroundService.PREF_PULLBACK_SESSION_ID, sessionId)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_AT, deadline - 600_000L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_TARGET_MS, 585_000L)
+                .putBoolean(FlowForegroundService.PREF_PULLBACK_SAW_TARGET, true)
+                .putBoolean(FlowForegroundService.PREF_PULLBACK_RETURN_REPORTED, true);
+        // Exercise both the elapsed-time receipt and the legacy wall-only receipt.
+        if (intervalMs == 2_000L) {
+            new AccessWindowClock(SystemClock.elapsedRealtime() - 598_500L,
+                    BOOT_COUNT, 600_000L, sessionId).write(edit);
+        }
+        edit.commit();
+        createServiceAndAwaitInitialLoad();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        ShadowSystemClock.advanceBy(intervalMs, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + intervalMs));
+
+        assertEquals(intervalMs - 1_500L, currentSession());
+        assertTrue(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, false));
+        assertFalse(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, true));
+        assertEquals(586_500L, preferences.getLong(FlowForegroundService.PREF_PULLBACK_TARGET_MS, -1));
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + intervalMs + 2_000L));
+        DailySummaryEntity summary = onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .summaryForDay(FlowRepository.dateFor(System.currentTimeMillis())));
+        assertEquals(1, summary.pullbackOutcomeCount);
+        assertEquals(0, summary.successfulPullbackCount);
+        assertEquals(586L, summary.postRestTargetSeconds);
+    }
+
+    @Test public void aNewWindowCannotSettleAnOlderObservation() throws Exception {
+        ShadowSystemClock.advanceBy(700_000L, TimeUnit.MILLISECONDS);
+        long now = System.currentTimeMillis();
+        long originalEnd = now + 1_500L;
+        SharedPreferences.Editor edit = preferences.edit().putString("blockState", "GRACE")
+                .putLong("graceUntil", originalEnd)
+                .putLong(FlowForegroundService.PREF_PULLBACK_SESSION_ID, 707L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_AT, originalEnd - 600_000L);
+        new AccessWindowClock(SystemClock.elapsedRealtime() - 598_500L,
+                BOOT_COUNT, 600_000L, 708L).write(edit);
+        edit.commit();
+        createServiceAndAwaitInitialLoad();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, now - 300L);
+        assertTrue(tickAt(now));
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(now + 2_000L));
+        assertFalse(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, false));
+        assertFalse(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_RETURN_REPORTED, false));
+    }
+
     @Test public void enteringTargetAfterGraceDoesNotChargeTimeBeforeEntry() throws Exception {
         ShadowSystemClock.advanceBy(45_000L, TimeUnit.MILLISECONDS);
         long deadline = System.currentTimeMillis() + 12_000L;

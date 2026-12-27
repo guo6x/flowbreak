@@ -152,12 +152,12 @@ export default function ValidationAndDiagnostics() {
         <p id="pullback-heading" className="text-[14px] text-white/85">近 7 天 · 休息后停止刷屏的比例</p>
         <p className="text-[32px] font-semibold tracking-tight mt-2 leading-tight" data-testid="pullback-rate">{loading ? '—' : !summary ? '暂不可用' : !isNative ? '设备端查看' : successRate === null ? '待积累' : `${successRate}%`}</p>
         {isNative && summary && <p className="text-[14px] text-white/90 mt-2 leading-relaxed">
-          {summary.outcomeCount === 0 ? '完成休息后，等待 10 分钟观察期结束。'
+          {summary.outcomeCount === 0 ? '暂无观察结果。保护开启时，完成休息后最多观察 10 分钟。'
             : `已有 ${summary.outcomeCount} 次观察结果，其中 ${summary.successfulPullbackCount} 次停止刷屏。`}
         </p>}
         <details className="mt-3 border-t border-white/20 pt-1">
           <summary className="min-h-11 text-[13px] text-white/85 cursor-pointer flex items-center justify-between gap-3">这个比例怎么计算<ChevronDown size={15} aria-hidden="true" /></summary>
-          <p className="text-[13px] text-white/85 leading-relaxed mt-2">休息后 10 分钟内没有打开受限应用，或再次打开后离开所有受限应用满 30 秒，计为一次成功。只统计已有结果的记录。</p>
+          <p className="text-[13px] text-white/85 leading-relaxed mt-2">休息后 10 分钟内没有打开受限应用，或再次打开后离开所有受限应用满 30 秒，计为一次成功。比例和再次使用时长只统计已结束的观察。</p>
         </details>
       </section>
 
@@ -166,7 +166,7 @@ export default function ValidationAndDiagnostics() {
           { label: '完成休息', value: metricValue(summary?.restCount), suffix: '次' },
           { label: '已结束观察', value: metricValue(summary?.outcomeCount, true), suffix: '次' },
           { label: '休息后再次打开', value: metricValue(summary?.postRestReturnCount, true), suffix: '次' },
-          { label: '再次使用时长', value: !loading && summary && isNative ? formatSeconds(summary.postRestTargetSeconds) : '—', suffix: '' },
+          { label: '再次使用时长', value: !loading && summary && isNative && summary.outcomeCount > 0 ? formatSeconds(summary.postRestTargetSeconds) : '—', suffix: '' },
         ].filter((_, index) => isNative || index === 0).map(({ label, value, suffix }) => <div key={label} className={isNative ? 'px-1' : 'flex px-1 items-center justify-between gap-2'}><p className="text-[13px] text-gray-600">{isNative ? label : '近 7 天完成休息'}</p><p className="text-[21px] font-semibold tabular-nums mt-1">{value}<span className="text-[13px] font-normal text-gray-600 ml-1">{value === '—' ? '' : suffix}</span></p></div>)}
       </div>
 

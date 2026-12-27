@@ -39,6 +39,21 @@ describe('ValidationAndDiagnostics', () => {
     expect(mocks.diagnostics).not.toHaveBeenCalled();
   });
 
+  it('shows no duration before an observation settles, but keeps a confirmed zero', async () => {
+    mocks.summary.mockResolvedValueOnce({
+      ...summary, restCount: 1, outcomeCount: 0, successfulPullbackCount: 0, postRestTargetSeconds: 0,
+    });
+    const { unmount } = render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('待积累')).toBeInTheDocument();
+    expect(screen.getByText('再次使用时长').nextElementSibling).toHaveTextContent('—');
+    expect(screen.queryByText('0 秒')).not.toBeInTheDocument();
+    unmount();
+
+    mocks.summary.mockResolvedValueOnce({ ...summary, postRestReturnCount: 0, postRestTargetSeconds: 0 });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('0 秒')).toBeInTheDocument();
+  });
+
   it('reports Room v4 as healthy when the native schema is current', async () => {
     render(<ValidationAndDiagnostics />);
     expect(await screen.findByText('Room v4 · 正常')).toBeInTheDocument();

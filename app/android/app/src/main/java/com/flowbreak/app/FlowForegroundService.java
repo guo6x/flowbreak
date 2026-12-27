@@ -1719,11 +1719,6 @@ public class FlowForegroundService extends Service {
             usageAccumulator.queueHistory(live);
             observedTargetMs = live.historicalTargetMsRecovered;
             usageAccumulator.restoreObservationAnchor(now, foreground, isTarget);
-            for (TargetSessionGapReconciler.TimelineSegment segment : live.segments) {
-                boolean active = segment.targetActive && segment.interactionAvailable;
-                trackPullbackOutcome(active, active ? segment.endWallMs - segment.startWallMs : 0L,
-                        segment.endWallMs);
-            }
             state = machine.getState();
         } else {
             observedTargetMs = usageAccumulator.observe(isTarget, foreground, now);
@@ -1961,10 +1956,6 @@ public class FlowForegroundService extends Service {
         machine.seedCheckpoint(checkpointWallMs, checkpointTargetActive);
         applyVerifiedGap(result);
         usageAccumulator.queueHistory(result);
-        for (TargetSessionGapReconciler.TimelineSegment segment : result.segments) {
-            boolean active = segment.contributesUsage();
-            trackPullbackOutcome(active, active ? segment.durationMs() : 0L, segment.endWallMs);
-        }
         usageAccumulator.restoreObservationAnchor(
                 safeEndWallMs,
                 result.finalForegroundPackage,
@@ -1997,6 +1988,13 @@ public class FlowForegroundService extends Service {
         long limitMs = limitMinutes * 60_000L;
         for (TargetSessionGapReconciler.TimelineSegment segment : result.segments) {
             boolean segmentTarget = segment.targetActive && segment.interactionAvailable;
+            // Settle the same verified interval before the machine consumes its
+            // deadline. Both live transitions and delayed replay take this path.
+            if (machine.getGraceUntil() > 0L) {
+                if (!segmentTarget) trackPullbackOutcome(false, 0L, segment.startWallMs);
+                trackPullbackOutcome(segmentTarget, segmentTarget ? segment.durationMs() : 0L,
+                        segment.endWallMs);
+            }
             BlockStateMachine.State before = machine.getState();
             BlockStateMachine.State atStart = machine.updateVerifiedHistory(
                     segmentTarget,
@@ -3051,18 +3049,25 @@ public class FlowForegroundService extends Service {
     private void trackPullbackOutcome(boolean isTarget, long targetDeltaMs, long now) {
         synchronized (runtimeTracking) {
             if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
-                    || pullbackCoordinator == null) {
+                    || machine == null || machine.getGraceUntil() <= 0L
+                    || pullbackCoordinator == null || !pullbackCoordinator.isActive()) {
                 return;
             }
             PullbackSessionCoordinator.Snapshot previousSnapshot =
                     pullbackCoordinator.snapshot();
+            AccessWindowClock clock = machine.accessClock();
+            long deadline = machine.getGraceUntil();
+            if (previousSnapshot.resolved) return;
+            if (clock != null && clock.duration > 0L) {
+                // Never attach an older observation to a new or emergency window.
+                if (clock.restId != previousSnapshot.sessionId) return;
+                // Keep the observation on its original timeline across wall-clock edits.
+                long originalEnd = previousSnapshot.startedAt + clock.duration;
+                now += originalEnd - deadline;
+                deadline = originalEnd;
+            }
             PullbackSessionCoordinator.UpdateResult result = pullbackCoordinator.update(
-                    isTarget,
-                    targetDeltaMs,
-                    now,
-                    machine == null ? 0L : machine.getGraceUntil(),
-                    null
-            );
+                    isTarget, targetDeltaMs, now, deadline, null);
             if (!result.returnObservedNow && !result.resolvedNow) return;
 
             // Persist each edge synchronously and idempotently before committing
