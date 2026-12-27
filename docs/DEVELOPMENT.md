@@ -6,7 +6,7 @@
 
 - Node.js 22.23.1（CI 使用；`app/package.json` 中 engines 以仓库为准）
 - JDK 21（temurin 21，CI 使用；Gradle 构建文件按 `VERSION_21` 配置）
-- Android SDK（CI 使用 `android-actions/setup-android`；本地需 Android SDK Platform + Build Tools）
+- Android SDK（CI 使用 `android-actions/setup-android`；本地需 Android SDK Platform 36 + Build Tools，最低 API 24、目标 API 36）
 - 前端包管理：`npm ci`（使用 `app/package-lock.json`）
 
 > 本机环境示例（非项目要求）：`D:\environment\flowbreak-env.ps1` 提供环境变量；本机曾因用户名含中文导致 Gradle Test Worker 类路径问题，使用 ASCII junction 指向 Gradle 缓存解决（见归档 `VERIFICATION.md`）。**这些是当前设备环境实现，不是项目架构要求**，其他机器请按各自环境配置。
@@ -48,6 +48,8 @@ cd android           # 接上方的 app/ 目录；若从仓库根目录开始则
 
 测试使用隔离的浏览器上下文和本地预览配置，检查页面身份、横向溢出、图片、资源加载失败、未处理异常、外网请求与导航，并包含合成统计样本与 Web 休息流程；不读取真实设备、不清除已有用户数据，也不证明原生保护有效。视觉质量仍要逐张看截图，不能仅凭测试退出码判断。品牌调整后先执行 `npm run test:brand`；具体视觉约定见 [BRAND.md](BRAND.md)。
 
+运行隔离设备检查见 [EMULATOR_LAB.md](EMULATOR_LAB.md)。工具在仓库根目录执行。`py -3 -B -m unittest discover -s tools/tests -p 'test_*.py'` 只跑离线回归，不启动任何设备。商店图的生成方法见[品牌说明](BRAND.md)。
+
 若当前 npm registry 不支持安全审计接口，不要把 404 当作无漏洞；对公开依赖可显式执行 `npm audit --registry=https://registry.npmjs.org`。不要用 `npm audit fix --force` 做未审查的大版本升级。
 
 ### 构建产物溯源（必读）
@@ -59,6 +61,18 @@ APK 同时包含原生 dex 与前端 Web bundle（`app/dist/` 经 `cap sync` 拷
 3. 产物必须记录构建对应的 Git SHA；对 APK/AAB 计算 SHA-256 并留档。
 4. 禁止使用来源不明的旧本地产物做验收/发布（详见 `TESTING.md` 产物溯源、`RELEASE.md` GATE C）。
 5. 本地验证 provenance 链：设 `SOURCE_COMMIT_SHA`（= 当前 HEAD）、`VERSION_CODE`、`VERSION_NAME` 环境变量后，按上述「常用命令」顺序执行脚本即可；CI 中的完整校验（source identity、dist→assets、APK/AAB 内部 provenance、aapt2 badging、manifest/SHA256SUMS、upload-artifact）见 `.github/workflows/android.yml`。
+
+### 复核已交付的工程试用包
+
+从仓库根运行 `tools/verify_trial.py`，需 Python 3.10+、JDK 21、Android Build Tools 36.0.0，以及 `ANDROID_HOME` 和 `JAVA_HOME`。目录中应有两份 Debug APK、`trial-manifest.json` 和 `SHA256SUMS.txt`。从[独立交付记录](TESTING.md#本轮本地工件与可安装交付)取得预期源码、版本和证书，不能只信任收到的文件。公钥证书指纹请用 64 位小写十六进制，无冒号。命令不接触设备和私钥。
+
+```powershell
+# $folder、$source、$code、$name、$cert 是待查目录和另外取得的四个预期值
+py -3 -B tools/verify_trial.py $folder --source $source --code $code --name $name --certificate $cert --dist app/dist
+if ($LASTEXITCODE) { throw '试用包核验失败' }
+```
+
+仅在保留了原始构建的 `dist` 时传入 `--dist`，会额外比较资源清单和逐文件字节。没有时可省略，结果会注明未比对网页构建。工具核对两个 APK 的摘要、来源和本地试用版本、单一签名、渠道包名、最小和目标 SDK、清单服务与权限、备份标志及桥接配置。当前规则针对第 14 版的渠道约束和试用清单格式。它不检查任意历史发行包，不生成签名，不证明新设备可升级。转发前仍需逐包与独立记录中的 SHA-256 核对。
 
 ### 版本策略（VERSION_POLICY，GATE G）
 

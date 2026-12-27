@@ -34,9 +34,10 @@
 - Environment：上述最终报告记录 Xiaomi Redmi Note 13 Pro 5G（2312DRA50C）/ Android 16 / SDK 36 / HyperOS `OS3.0.306.0.WNRCNXM`。报告记录同证书覆盖安装及数据保留；本轮未操作设备或生产签名，也没有重新认证安装过程。
 - Observed（设备摘要）：Bilibili 前台约 33 秒后，REST 界面仍显示倒计时。摘要中没有同时保存的原生持久状态、服务 tick、前台分类器或取消判定证据，因此无法判定当时是原生休息状态未取消，还是原生状态已变化而 Web 页面显示过期。此观察保留为真实设备失败，不将其解释成已确定的 native `cancelRest` 失败。
 - Investigation（2026-10-25）：后继报告确认约 33 秒 Bilibili 前台及返回时 REST 倒计时仍在，真实失败不变。配套根因审计指出，当时 `recordTick` 位于 paused-REST 分支之后，因此既有 detector/classifier 计数不覆盖失败路径；最大 45,811ms gap 没有同时绑定测试窗和服务代际，不能据此把原因归于 OEM 调度或某一内部层。本轮设置适配/自动化不构成根因已修复或 Gate F 关闭的证据。
-- 2026-12-27 第 7 版 `9174bad` 把核对延伸到完成提交，覆盖多次短访问、数据恢复和页面重新进入。Android 36 模拟器上，暂停保护后手动休息，使用受限的时钟应用约 33 秒。约 7、16、33 秒采样都为 `IDLE`，中断标识与本次休息相符，首页显示原因。前序构建也有正常中断的样本，另测归零后未确认再次使用，以及页面进程重建时的提示。见 [模拟器记录](TESTING.md#android-36-模拟器实测)。这组数据不覆盖红米、哔哩哔哩或 HyperOS 调度。
+- 2026-12-27 第 7 版 `9174bad` 把核对延伸到完成提交，覆盖多次短访问、数据恢复和页面重新进入。Android 16（API 36）模拟器上，暂停保护后手动休息，使用受限的时钟应用约 33 秒。约 7、16、33 秒采样都为 `IDLE`，中断标识与本次休息相符，首页显示原因。前序构建也有正常中断的样本，另测归零后未确认再次使用，以及页面进程重建时的提示。见 [模拟器记录](TESTING.md#第-10-版模拟器实测)。这组数据不覆盖红米、哔哩哔哩或 HyperOS 调度。
 - 第 8 版 `12439b0` 在另一台同版本模拟器上以保护开启状态验证。休息时进入受限应用，在约 7、16、33 秒均已持久化中断，回到首页有原因，窗口和完成次数均为 0。本轮没有操作真实手机，仍需保留 #28。
 - 第 10 版 `92a469e` 重测单次持续和两次短访问。国内版模拟器在第 7、16、33 秒都已中断，跨两个应用也能累计中断。补齐了第 9 版在中断时少记的当次区间。没有复测 Redmi，未证明真实设备上的历史故障原因。
+- 第 11 版补充运行自检和服务恢复，区分有心跳但时长停滞、记录保存失败及暂时无法判断。修复同一中断后的首次重试。见[本次模拟器与自动化记录](TESTING.md#第-14-版)。这些结果不能确认原 Redmi 故障的因果关系。
 - Additional code-audit findings in Issue #28（仍须在最终候选验证，不代表设备根因已定位）：必要的 Usage Access / Overlay 缺失时，保护状态 UI 与实际运行能力可能不一致；实时 UsageEvents 查询失败可能继续沿用旧前台包名；Domestic 无障碍在监控关闭后可能依赖过期的持久 `BLOCKED` 状态继续执行。无障碍是可选能力，缺失时应如实降级，不能因它缺失而禁用所有保护。通知、电池优化豁免与 OEM 自启动不是新增硬性前置条件。
 - Expected：遵守 **UI promise ≤ actual protection capability**。缺少硬性权限或当前原生运行能力时，不显示“保护有效”，不沿用过期前台状态累计使用；停止监控后 Domestic 无障碍不得继续依靠旧状态执行强阻断。恢复能力时只能按可验证、无虚构时长的路径恢复。
 - Evidence：[Issue #28](https://github.com/guo6x/flowbreak/issues/28)；External device evidence: `D:\AI_code\flowbreak-device-evidence\pr29-fb-p1-08-device-revalidation-2026-09-13\PR29_FB_P1_08_DEVICE_REVALIDATION_FINAL_REPORT.txt`、同目录 `PR29_FB_P1_08_CUMULATIVE_CHEAT_ROOT_CAUSE_REPORT.txt` 与 `installed-after-exact-head.apk`。当前没有新的真实设备复测，也没有证据关闭该问题。
@@ -68,15 +69,13 @@
 - Next action：多 OEM 矩阵中决定：删除 `tryStartBlockActivity` / OEM 条件化 / 继续作为 best-effort compatibility path。**不要**在无真实用户可见失败证据时升级为新的 P1/P2。
 - Evidence：External device evidence: `reports/R1-R4-retest-2026-08-14.md`（R3）、`reports/T38-strong-blocking.md`（§3 历史）
 
-### FB-P2-03 Domestic strong-blocking default differs from the documented opt-in UI
+### 工程候选观察
 
-- Severity：**P2（默认设置与产品规范一致性）**
-- Status：**RESOLVED IN MASTER — merged by PR #42**。修复提交 `154a7cfab7da1c7924ae1acb53acd63a931c2626` 已进入当前 master；针对性 Domestic/Play JVM 与 API 36 AVD 证据见下方。此结论仅关闭默认值一致性缺陷，不代表 Redmi/OEM 或 Gate F 验收。
-- Affected scope：Domestic 原生偏好读取、保护状态展示、设置加载和无障碍执行门禁。未保存时按关闭处理；显式保存的用户选择不因读取缺省值而改变。
-- Observed before fix：`NativeFlowPlugin.loadSettings()` 在未存储该选项时按 Domestic 渠道返回 `strongBlockingEnabled=true`；`BlockingSettings` 成功读取后显示为开启。系统无障碍授权仍独立、可选，不能由这个布尔值推断已授权或正在执行强阻断。
-- Expected：`PRODUCT.md` 的默认 UI 关闭目标，与实际初始值和可选授权表述应一致，且不得覆盖用户已有选择。
-- Evidence：修复点为 `PreferenceUtils.isStrongBlockingEnabled()`；设置读取、`getProtectionStatus()` 与 Domestic `FlowAccessibilityService.canEnforce()` 共用关闭缺省。源码提交 `154a7cfab7da1c7924ae1acb53acd63a931c2626`；Domestic/Play JVM 分别 412/382 项通过，覆盖缺失值不写入、显式开/关保留、Play 不启用及 Accessibility 缺失值不执行。2026-10-18 在 `Medium_Phone_API_36.0`（Android 16 / API 36）以 `install -r` 覆盖安装后，`FlowBreakPrefs.xml` 仍无 `strongBlockingEnabled` 键；权限页为 0/2，系统“使用情况访问”设置返回后仍为 0/2。APK SHA-256：`41de12d1eecbcd3778d72bafca3d0824d5d8fb720d17638e5e180464ffd4c64a`。截图：`D:\temp\flowbreak-avd-evidence-20261018\flowbreak-final-154a7cf-settings-return.png`。AVD 结果不代表 Redmi/OEM 真机验收。
-- Next action：本缺陷无待合并动作。更广泛的受支持手机/OEM smoke、Gate F 稳定性及既有 Gate D/E 证据继续按各自范围执行，不随本项关闭而自动通过。
+- **旧系统网页内核**。最低安装版本 Android 7.0。API 24 默认镜像的 WebView 52 无法执行当前主界面，只能显示更新提示；API 30 的 WebView 83 适配后能完成实际流程。需区分内核和系统版本，不鼓励安装来历不明的内核或清数据。
+- **时间回拨后错计前台**。第 11 版在 Android 13 模拟器把时钟应用切到后台后，仍在 FlowBreak 和桌面累计时钟用时。第 12 版重置指向未来的 UsageEvents 游标和旧前台，重新读取系统历史，同时修正持久化心跳。第 14 版在同一模拟器复测，切出时钟后三次读取用时未再增加。无法重建的历史误差不自动改写。与 Redmi 旧问题的关系未知。见[调时回归](TESTING.md#调时与前台归属)。
+- **休息中断后首次点击失效**。第 11 版开发过程在 API 30 复现。旧休息路由拒绝新的阻断入口。现强制匹配中断会话，并在 API 30、33、36 上观察到单击产生新会话。该改动留在候选分支。
+- **启动和帧耗时**。第 12 版在 Android 13 软件渲染模拟器启动并快速回桌面，两次因丢失焦点事件超时被系统判定无响应。第 13 版在构建时生成插画，简化卡片阴影。第 14 版三次快速返回未见新的无响应记录，另一次停留前台观察到最长约 11.3 秒的慢帧，仍可能卡顿。应用窗口出现不代表首屏已可交互。仍需留意旧 WebView 和低性能机型。首屏和后台资源数据见 [TESTING](TESTING.md#第-14-版)。
+- **第 14 版两个渠道及部分旧包出现非零 UID 流量**。Android 16 全新模拟器首次打开 Play 版时，尚未授权或选择应用，已观察到接收 2,872,369 字节、发送 16,650 字节。另一台新机先打开国内版，接收 2,865,261 字节、发送 18,466 字节。两包都没有联网权限。无 FlowBreak 的本地网页对照也出现同类计数。第 11 版两渠道的 33 个零计数样本仅代表当时窗口。来源、内容和目的地未确认，不能推断发生数据上传或没有联网。见[运行时观察](TESTING.md#双渠道运行时观察)，跟进 [#40](https://github.com/guo6x/flowbreak/issues/40)。
 
 ## Platform limitations
 
@@ -104,11 +103,21 @@
 - 早期版本曾观察到首页预估倒计时与实际触发相差约 6 分钟（`progress-17-05.md`）。当前提醒与阻断阈值固定为限额的 80%、100%、120%，按原生有效使用时长判断。模拟器上已实测三阶段，厂商调度仍可能造成延迟。
 - 后台 WebView innerText 冻结：后台时界面文本不随状态更新，需前台读取（证据：`progress-17-05.md`）。
 - 微信视频号识别：实现存在，未真机专项验证。
-- 第 6 版 `df636c2` 在高负载 Android 36 模拟器上出现过一次国内版焦点事件超时。第 7 版 `9174bad` 调整了回前台的权限查询和资源变更处理。升级机重启和冷、热启动时没有再看到应用无响应。两轮的模拟器资源不同，首次启动仍有等待，未证明真机已消除这类风险。见[模拟器实测](TESTING.md#android-36-模拟器实测)。
+- 第 6 版 `df636c2` 在高负载 Android 16（API 36）模拟器上出现过一次国内版焦点事件超时。第 7 版 `9174bad` 调整了回前台的权限查询和资源变更处理。升级机重启和冷、热启动时没有再看到应用无响应。两轮的模拟器资源不同，首次启动仍有等待，未证明真机已消除这类风险。见[模拟器实测](TESTING.md#第-10-版模拟器实测)。
 
 ## Resolved（按项记录历史修复与复验）
 
 > 以下历史项均已合入 master；具体复验设备、日期和范围按项记录，包括 Redmi R1–R4 与历史 iQOO 针对性复测，不代表当前候选或该品牌全面通过。新问题按文首状态规则选择适配证据，不把某项历史设备范围机械套用到偏好默认值等非 OEM 行为。
+
+### FB-P2-03 Domestic strong-blocking default differs from the documented opt-in UI
+
+- Severity：**P2（默认设置与产品规范一致性）**
+- Status：**RESOLVED IN MASTER — merged by PR #42**。修复提交 `154a7cfab7da1c7924ae1acb53acd63a931c2626` 已进入当前 master；针对性 Domestic/Play JVM 与 API 36 AVD 证据见下方。此结论仅关闭默认值一致性缺陷，不代表 Redmi/OEM 或 Gate F 验收。
+- Affected scope：Domestic 原生偏好读取、保护状态展示、设置加载和无障碍执行门禁。未保存时按关闭处理；显式保存的用户选择不因读取缺省值而改变。
+- Observed before fix：`NativeFlowPlugin.loadSettings()` 在未存储该选项时按 Domestic 渠道返回 `strongBlockingEnabled=true`；`BlockingSettings` 成功读取后显示为开启。系统无障碍授权仍独立、可选，不能由这个布尔值推断已授权或正在执行强阻断。
+- Expected：`PRODUCT.md` 的默认 UI 关闭目标，与实际初始值和可选授权表述应一致，且不得覆盖用户已有选择。
+- Evidence：修复点为 `PreferenceUtils.isStrongBlockingEnabled()`；设置读取、`getProtectionStatus()` 与 Domestic `FlowAccessibilityService.canEnforce()` 共用关闭缺省。源码提交 `154a7cfab7da1c7924ae1acb53acd63a931c2626`；Domestic/Play JVM 分别 412/382 项通过，覆盖缺失值不写入、显式开/关保留、Play 不启用及 Accessibility 缺失值不执行。2026-10-18 在 `Medium_Phone_API_36.0`（Android 16 / API 36）以 `install -r` 覆盖安装后，`FlowBreakPrefs.xml` 仍无 `strongBlockingEnabled` 键；权限页为 0/2，系统“使用情况访问”设置返回后仍为 0/2。APK SHA-256：`41de12d1eecbcd3778d72bafca3d0824d5d8fb720d17638e5e180464ffd4c64a`。截图：`D:\temp\flowbreak-avd-evidence-20261018\flowbreak-final-154a7cf-settings-return.png`。AVD 结果不代表 Redmi/OEM 真机验收。
+- Next action：本缺陷无待合并动作。更广泛的受支持手机/OEM smoke、Gate F 稳定性及既有 Gate D/E 证据继续按各自范围执行，不随本项关闭而自动通过。
 
 ### FB-P1-04 vivo/iQOO 后台冻结导致连续使用计时停止
 

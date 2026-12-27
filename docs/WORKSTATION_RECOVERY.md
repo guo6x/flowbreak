@@ -95,7 +95,7 @@ repo-managed.
 | npm | `npm --version`; install from `app/package-lock.json` with `npm ci` | Required; machine-managed (bundled with Node) |
 | JDK / Java | JDK 21; `java -version` | Required; machine-managed |
 | `keytool` | Must be the JDK 21 `bin/keytool` | Required for public certificate/provenance verification; machine-managed |
-| Android SDK | Platform `android-36` (compile), target API 35, min API 24 | Required; machine-managed |
+| Android SDK | Platform `android-36` (compile), target API 36, min API 24 | Required; machine-managed |
 | Android Build Tools | Stable `35.0.0` or newer compatible with API 36; `aapt2`, `apksigner`, and `zipalign` must exist | Required for Android build/provenance; machine-managed |
 | Android platform-tools / `adb` | `platform-tools/adb`; presence may be recorded, but no command is run in this phase | Needed when device gates resume; machine-managed |
 | Gradle wrapper | `app/android/gradlew.bat`, `gradlew`, wrapper JAR/properties; wrapper distribution is Gradle 8.13 and AGP is 8.13.0 | Required and repo-managed; wrapper downloads only when a build is intentionally run |

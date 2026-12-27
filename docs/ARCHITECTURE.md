@@ -43,7 +43,7 @@ TargetAppClassifier（目标应用判断，channel 相关）
 BlockStateMachine.update(targetInForeground, pkg, now, limitMs)
 ```
 
-- `ForegroundUsageDetector`：封装 UsageEvents 游标（首次回看 36 小时，之后增量；bootstrap 重试窗口 60s），异常安全，喂给 `ForegroundAppTracker`。
+- `ForegroundUsageDetector` 首次回看 36 小时的 UsageEvents，后续增量查询，首次识别不到前台时用最近 60 秒重试。系统时间回拨导致游标或最后事件晚于当前时间时，丢弃旧游标、前台状态和去重缓存，从新时间重新读取历史。只恢复当前前台归属，跨越时钟跳变的时段仍不直接累计。
 - `ForegroundAppTracker`：按 **Activity 实例（package + className）** 跟踪前台；仅当前实例的 `MOVE_TO_BACKGROUND` / `ACTIVITY_PAUSED` / `ACTIVITY_STOPPED` 才清空前台，同包旧实例的 PAUSED/STOPPED 不清当前前台（`027af94`；历史缺陷 `FB-P1-01` 已 RESOLVED，见 `KNOWN_ISSUES.md`）。
 
 ### 2.1.1 异常长间隔恢复
@@ -79,7 +79,7 @@ TargetSessionGapReconciler
 - 普通会话离开目标时保存离开时刻。系统时间发生大幅跳变时，从检查点和实际经过时间折算已离开时长。重启导致单调时间回退时不额外推断已离开时长。已阻断的会话仍只能通过有效的休息或紧急解锁解除。
 - `EmergencyUnlockManager`：每日一次紧急解锁（自然日 + 单调时钟 + 60s 时钟偏移容差）。
 - `PullbackSessionCoordinator` 和 `PullbackOutcomeTracker` 负责跟踪休息后的使用。实时切换与历史重放都先按同一休息会话的实际截止时间裁切使用区间、结算观察，再由状态机清除访问窗口。再次打开只记一次，离开所有目标满 30 秒可提前结束观察。新休息和紧急解锁不替旧会话结算。
-- `HeartbeatGate`：服务心跳每 30s 落一次，供诊断/恢复判断。
+- `HeartbeatGate` 在同一时间基准上将诊断心跳写入限制为每 30 秒一次。时间回拨后，`FlowServiceStateStore` 重新开始节流，避免持久化时间停在未来。当前服务是否还在运行依照实时心跳判断。
 
 ### 2.3 干预呈现（UI Projection）
 
@@ -101,14 +101,24 @@ TargetSessionGapReconciler
 - 统计读取：`NativeFlowStatisticsService` 不在页面查询时重新扫描 UsageEvents；当日总时长取 Room `daily_usage` 汇总与 `legacyScreenSeconds` 的较大值，历史统计按日期采用相同兼容规则。UsageEvents 检测、配对与目标使用累计由前台服务链路负责。
 - 显示名称按包名读取本机应用标签。首页只查服务当前识别到的已选应用，统计页只查当日有记录的应用。读取和计时分开执行，名称不写入用时表。标签不可用时保留记录和原有展示兜底。
 
+### 换机恢复
+
+- 系统文档选择器只处理用户选中的 content URI。原生 `BackupFile` 校验字节数、字段、日期、整型范围、重复记录、结构和深度。v3 用 SHA-256 检损坏，旧 v2 完整导出不带校验。没有文件签名或加密。前端拿到摘要和单次、5 分钟有效的预览标识，不读取整个文件。
+- `BackupRestore` 确认时重新核对设备可用应用、暂停状态、未决请求和临时窗口。先记准备标志，在 Room 事务内合并用时下限、汇总、事件和进度，并写入同一标识的回执。事务回滚不应用偏好。进程中断后只按匹配回执完成偏好更新，WebView 持久化成功后才确认。原生暂停保护、关闭强阻断，不导入系统授权与访问窗口。
+- 保护数据与内部回执分开。换机备份不含运行配置快照、临时标识、原始事件元数据、崩溃日志或完整 Web 缓存。完整导出排除恢复与页面跳转临时字段。只有国内版声明可选无障碍服务。
+
 ### 2.5 生命周期与恢复
 
 - `FlowForegroundService` 的正常启动使用 `START_STICKY` 和 `specialUse`。暂停不清除进行中的手动休息与已经获得的访问窗口。暂停时仅为未完成的休息保留检查，结束后退出服务。停止指令核对当前开关与 Android startId，避免覆盖后来的启动。
-- 回到应用时，Capacitor 串行线程负责运行状态和权限查询，离开或销毁页面使迟到的任务失效。Activity 移除待执行的刷新与导航回调，原生处理 Android 36 系统资源路径变更，减少 WebView 重建。前端用路由实例和本次休息的完成标记区分新请求与旧回调。
+- 回到应用时，Capacitor 串行线程负责运行状态和权限查询，离开或销毁页面使迟到的任务失效。Activity 移除待执行的刷新与导航回调，原生处理 Android 16（API 36） 系统资源路径变更，减少 WebView 重建。前端用路由实例和本次休息的完成标记区分新请求与旧回调。
 - `BootReceiver`：`BOOT_COMPLETED` / `QUICKBOOT_POWERON`，仅在 `serviceConfigured && monitoringEnabled` 时重启服务。
 - `MainActivity` / `BlockActivity`：`launchMode="singleTask"`；`BlockActivity` `exported=false`、`excludeFromRecents=true`。
 - `MainActivity` 通过 AndroidX 返回分发器与 WebView 协作。先处理当前弹窗，再执行当前页面返回动作，未保存修改和提前退出休息都要确认。通知导航只消费一次，旧通知不会自行开启新的休息。
 - 进程重建或用户重开时按原生设置、权限、运行时能力和会话身份恢复。只有同一次开机内的时间与使用证据均可靠才可结算已到期休息。用户主动强制停止后需自行重开，应用不承诺后台自动复活。
+
+- `TimingCheck` 在监控线程观察短间隔的连续目标采样。已确认的连续样本 10 秒未推进会提示计时停滞。锁屏、非目标、间隔超过 6 秒、暂停与访问窗口不会自行产生停滞结论。只保留短时进程内线索。诊断页把服务心跳、计时推进、连续落盘失败与休息会话核对分开。读数缺失不作成功处理。
+- 休息在后台被中断时，阻断页新点击会带上进入时的中断会话号。原生仅在仍为同一阻断时交付，前端再核对页面与会话。不能凭旧通知重置活动中的休息。
+- `reportFullyDrawn` 由首个有效路由提交后请求。应用图标仅按近视区分批解码，常驻通知在显示内容变化时刷新，不变时最多每分钟补发一次。旧 WebView 使用构建时从同一份样式生成的兼容表，过旧内核显示更新方法。
 
 Android/OEM 执行调度限制的产品语义见 `PRODUCT.md` 与 `KNOWN_ISSUES.md`：当进程或 worker 没有获得执行时间时，历史 replay 不能替代实时调度，也不能产生实时覆盖层。
 
@@ -122,8 +132,10 @@ Android/OEM 执行调度限制的产品语义见 `PRODUCT.md` 与 `KNOWN_ISSUES.
 ## 4. 构建与测试链路（详见 `TESTING.md`、`DEVELOPMENT.md`）
 
 - 前端：`npm test`（Vitest）、`npm run build`、`npx cap sync android`。
+- 目标 Android 16（API 36）。首页和备用阻断页通过 AndroidX 分派返回事件。应用禁用自动备份，另用 `flowbreak_data_extraction.xml` 对系统云备份和设备间传输排除九类存储。换机由系统文件选择器触发，服务意图和访问窗口不进入可移植备份。
 - 原生：`testPlayDebugUnitTest` / `testDomesticDebugUnitTest`（JVM/Robolectric）、`lintPlayDebug` / `lintDomesticDebug`、`assemblePlayDebug` / `assembleDomesticDebug`、`assemblePlayDebugAndroidTest` / `assembleDomesticDebugAndroidTest`（仅构建 instrumentation APK）、Release（`bundlePlayRelease` / `assembleDomesticRelease`，未签名）。
 - CI：`.github/workflows/android.yml`（Node 22.23.1、JDK 21 temurin、npm audit 门禁、Room schema drift 检查、R8 mapping 检查）。
+- [模拟器工具](EMULATOR_LAB.md)用独立命名的虚拟设备，校验实装包、权限、状态时间线和 UID 采样。CI 中只运行其离线测试。
 
 ## 5. Source of Truth / Persistence / UI Projection / Fallback 汇总
 

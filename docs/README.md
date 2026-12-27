@@ -16,7 +16,7 @@
 4. [`docs/KNOWN_ISSUES.md`](KNOWN_ISSUES.md) — 当前已知缺陷与验证状态
 5. [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) — 如何构建、测试、提交
 
-准备测试时：先读 [`docs/TESTING.md`](TESTING.md)。
+准备测试时先读 [测试记录](TESTING.md)，没有真机可按[模拟器步骤](EMULATOR_LAB.md)复查。分享试用包时同时附上[试用反馈说明](TRIAL_FEEDBACK.md)。
 
 准备发布时：先读 [`docs/RELEASE.md`](RELEASE.md)；Gate F / `FB-P1-08` 的历史复验方案与当前取证限制见 [`FB-P1-08-FINAL-DEVICE-HANDOFF.md`](FB-P1-08-FINAL-DEVICE-HANDOFF.md)，它不是当前可执行的验收协议。
 
@@ -54,6 +54,8 @@
 | 技术架构、组件、数据流 | `docs/ARCHITECTURE.md` |
 | 项目当前状态、基线、阶段 | `docs/CURRENT_STATUS.md` |
 | 自动化测试层级、CI、真机证据标准 | `docs/TESTING.md` |
+| 虚拟设备启动、安装来源、自然时间与分渠道网络复查 | [EMULATOR_LAB.md](EMULATOR_LAB.md) |
+| 日常试用、退出和最少反馈 | [TRIAL_FEEDBACK.md](TRIAL_FEEDBACK.md) |
 | 未解决问题（Bug） | `docs/KNOWN_ISSUES.md` |
 | 发布门禁与发布状态 | `docs/RELEASE.md` |
 | FB-P1-08 / Gate F 历史方案与当前取证限制 | `docs/FB-P1-08-FINAL-DEVICE-HANDOFF.md`（当前诊断合同尚未就绪，不是可执行验收协议或通过证据） |

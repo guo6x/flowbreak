@@ -1,6 +1,6 @@
 # Gate H — Offline / SDK / network-source audit (2026-10-12)
 
-> **Historical evidence from October 2026.** The December candidate removes `INTERNET` from both flavors. First-party checks reject a reintroduction and CI also inspects the Android manifests. Fresh installs of different December trials produced both zero and non-zero app UID counters during setup. Attribution remains unresolved. See [runtime observations](../TESTING.md#运行时网络观察) for the exact scope and limits. The decisions below describe the original audit.
+> **Historical evidence from October 2026.** The December candidate removes `INTERNET` from both flavors. First-party checks reject a reintroduction and CI also inspects the Android manifests. Fresh installs of different December trials produced both zero and non-zero app UID counters during setup. On separate fresh emulators, Play and Domestic each had non-zero counters before permissions or app selection when opened first. A separate local WebView with no permissions or external resources produced similar counters. Attribution remains unresolved. See [runtime observations](../TESTING.md#双渠道运行时观察) for the exact scope and limits. For current checks see the [isolated emulator procedure](../EMULATOR_LAB.md) and [version 14 evidence](../TESTING.md#第-14-版). The decisions below describe the original audit.
 
 **October status** — CODE_STATIC_VERIFIED_ONLY. Runtime network behavior was untested and Data safety was unapproved.
 
