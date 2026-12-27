@@ -91,6 +91,34 @@ class LabTest(unittest.TestCase):
         self.assertEqual({"blockState": "RESTING", "sessionMs": 14000,
                           "monitoringEnabled": False, "targetAppsCount": 1}, lab.usage_snapshot(raw))
 
+    @patch("emulator_check.time.sleep")
+    def test_sample_retries_a_partial_xml_read_without_saving_the_incomplete_attempt(self, _sleep):
+        device = lab.Lab.__new__(lab.Lab)
+        device.identity = Mock()
+        device.append = Mock()
+        xml = '<map><long name="sessionMs" value="12"/><string name="private">x</string></map>'
+        device.shell = Mock(side_effect=["", "<map>", xml, "123"])
+        state = device.sample("domestic", "recovered")
+        self.assertEqual({"sessionMs": 12, "label": "recovered", "channel": "domestic",
+                          "epoch": 123}, state)
+        device.append.assert_called_once_with("state", state)
+        self.assertEqual(2, _sleep.call_count)
+
+    @patch("emulator_check.time.sleep")
+    def test_broken_preferences_and_transport_errors_cannot_produce_a_state(self, _sleep):
+        device = lab.Lab.__new__(lab.Lab)
+        device.identity = Mock()
+        device.append = Mock()
+        device.shell = Mock(return_value="<map>")
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            device.sample("play", "broken")
+        self.assertEqual(3, device.shell.call_count)
+        device.shell = Mock(side_effect=RuntimeError("transport"))
+        with self.assertRaisesRegex(RuntimeError, "transport"):
+            device.sample("play", "transport")
+        device.shell.assert_called_once()
+        device.append.assert_not_called()
+
     def test_all_three_thresholds_must_be_seen_in_order(self):
         data = [dict(blockState=name, sessionMs=ms, elapsed=ms + 2000, limitMinutes=5,
                      checkpointInteractionAvailable=True) for name, ms in
@@ -226,6 +254,23 @@ class LabTest(unittest.TestCase):
             device.shell.return_value = "package:/unknown/base.apk"
             with self.assertRaisesRegex(RuntimeError, "Unexpected installed APK path"):
                 device.installed_apk(pkg, expected)
+
+    def test_profile_distinguishes_activity_start_from_a_slow_webview_frame(self):
+        raw = ("---PROFILEDATA---\nFlags,IntendedVsync,Vsync,IssueDrawCommandsStart,SwapBuffers,FrameCompleted,\n"
+               "1,100,200,400,500,1000100,\n"
+               "0,148970392878,149487059524,149524407212,155462092336,155471154006,\n"
+               "---PROFILEDATA---")
+        self.assertEqual({"sampledFrames": 2, "maxFrameMs": 6500.8, "maxDrawToSwapMs": 5937.7},
+                         lab.frame_durations(raw))
+
+    def test_incomplete_or_unavailable_frame_timings_are_not_reported_as_zero(self):
+        empty = {"sampledFrames": 0, "maxFrameMs": None, "maxDrawToSwapMs": None}
+        self.assertEqual(empty, lab.frame_durations("Janky frames: 3"))
+        self.assertEqual(empty, lab.frame_durations(
+            "Flags,IntendedVsync,FrameCompleted,\n0,100,0,\n0,100,9223372036854775807,\n"
+            "0,120,1234\n0,300,x,\n0,200,150,\n"))
+        self.assertEqual(dict(empty, sampledFrames=1, maxFrameMs=8.0),
+                         lab.frame_durations("Flags,FrameCompleted,IntendedVsync,\n0,8000100,100,"))
 
     def test_performance_limits_the_event_read_and_rejects_app_crashes(self):
         device = Mock()

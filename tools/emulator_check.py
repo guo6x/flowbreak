@@ -181,6 +181,40 @@ def check_timeline(samples):
     return transitions
 
 
+def frame_durations(raw):
+    """Bounded gfxinfo frame history, independent of am start and aggregate jank totals."""
+    count = 0
+    max_frame = max_draw = None
+    columns = []
+    for line in raw.splitlines():
+        parts = line.strip().split(",")
+        if "IntendedVsync" in parts and "FrameCompleted" in parts:
+            columns = parts
+            continue
+        if not columns or len(parts) != len(columns) or not parts[0].isdigit():
+            continue
+        fields = dict(zip(columns, parts))
+        try:
+            start = int(fields["IntendedVsync"])
+            end = int(fields["FrameCompleted"])
+        except ValueError:
+            continue
+        if not 0 < start < end < 2**63 - 1:
+            continue
+        count += 1
+        max_frame = max(max_frame or 0, end - start)
+        try:
+            draw = int(fields["IssueDrawCommandsStart"])
+            swap = int(fields["SwapBuffers"])
+        except (KeyError, ValueError):
+            continue
+        if start <= draw < swap <= end:
+            max_draw = max(max_draw or 0, swap - draw)
+    return {"sampledFrames": count,
+            "maxFrameMs": round(max_frame / 1e6, 1) if max_frame else None,
+            "maxDrawToSwapMs": round(max_draw / 1e6, 1) if max_draw else None}
+
+
 def focused(windows, pkg):
     focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
     # System alert windows use just the owning package (no activity suffix).
@@ -407,11 +441,22 @@ class Lab:
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(api=self.api, at=int(time.time()), **data)) + "\n")
 
+    def read_state(self, pkg):
+        # A reader can catch SharedPreferences between opening and finishing
+        # its XML write. Never reuse a previous sample or retry adb failures.
+        for attempt in range(3):
+            raw = self.shell("run-as", pkg, "cat", "shared_prefs/FlowBreakPrefs.xml")
+            try:
+                return usage_snapshot(raw)
+            except ET.ParseError as exc:
+                if attempt == 2:
+                    raise RuntimeError("Preferences XML incomplete after three reads") from exc
+                print("Incomplete preferences XML, reading again", file=sys.stderr, flush=True)
+                time.sleep(0.2)
+
     def sample(self, channel, label):
         self.identity()
-        pkg = PACKAGES[channel]
-        raw = self.shell("run-as", pkg, "cat", "shared_prefs/FlowBreakPrefs.xml")
-        state = usage_snapshot(raw)
+        state = self.read_state(PACKAGES[channel])
         state.update(label=label, channel=channel, epoch=int(self.shell("date", "+%s")))
         self.append("state", state)
         print(json.dumps(state), flush=True)
@@ -459,7 +504,7 @@ class Lab:
         info = self.shell("dumpsys", "meminfo", pkg)
         pss = re.search(r"TOTAL PSS:\s*(\d+)", info) or re.search(r"(?m)^\s*TOTAL\s+(\d+)", info)
         require(pss, "No PSS data")
-        gfx = self.shell("dumpsys", "gfxinfo", pkg)
+        gfx = self.shell("dumpsys", "gfxinfo", pkg, "framestats")
         frames = re.search(r"Total frames rendered:\s*(\d+)", gfx)
         jank = re.search(r"Janky frames:\s*(\d+)", gfx)
         # Restrict at the device. Dumping unrelated system events can overrun a busy buffer.
@@ -469,7 +514,7 @@ class Lab:
                     if re.search(r"\b(?:am_anr|am_crash)\b", row) and re.search(r"(?<![\w.])" + re.escape(pkg) + r"(?![\w.])", row)]
         summary = dict(label=label, channel=channel, pssKiB=int(pss[1]),
                        frames=int(frames[1]) if frames else None, jank=int(jank[1]) if jank else None,
-                       anrCrashEvents=len(failures))
+                       anrCrashEvents=len(failures), **frame_durations(gfx))
         self.append("perf", summary)
         print(summary)
         require(not failures, "FlowBreak ANR/crash event found in emulator buffer")
@@ -614,8 +659,7 @@ class Lab:
         samples = []
         while time.monotonic() - started < 420:
             self.identity()
-            raw = self.shell("run-as", pkg, "cat", "shared_prefs/FlowBreakPrefs.xml")
-            state = usage_snapshot(raw)
+            state = self.read_state(pkg)
             elapsed = round((time.monotonic() - started) * 1000)
             name = state.get("blockState")
             require(name, "Invalid persisted state")
