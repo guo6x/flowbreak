@@ -219,6 +219,17 @@ public class BlockActivityTest {
         assertTrue(activity.isFinishing());
     }
 
+    @Test public void backGestureLeavesBlockInPlaceAndMovesTaskToBackground() {
+        TestableBlockActivity activity = launch();
+        activity.getOnBackPressedDispatcher().onBackPressed();
+
+        assertEquals(1, activity.movedToBack);
+        assertTrue(!activity.isFinishing());
+        assertEquals(0, activity.startActivityAttempts);
+        assertEquals("BLOCKED", prefs.getString("blockState", null));
+        assertTrue(!prefs.contains("graceUntil"));
+    }
+
     @Test public void healthyBlockedEntryStillNavigatesToRest() {
         TestableBlockActivity activity = launch();
         Button rest = findButton(activity.getWindow().getDecorView());
@@ -263,6 +274,13 @@ public class BlockActivityTest {
         boolean coreRuntimeHealthy = true;
         int startActivityAttempts;
         Intent startedIntent;
+        int movedToBack;
+
+        @Override public boolean moveTaskToBack(boolean nonRoot) {
+            assertTrue(nonRoot);
+            movedToBack++;
+            return true;
+        }
 
         @Override boolean currentCoreRuntimeHealthy() {
             return coreRuntimeHealthy;

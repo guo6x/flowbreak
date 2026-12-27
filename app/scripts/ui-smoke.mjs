@@ -17,7 +17,7 @@ const output = path.resolve(root, arg('--out') ?? '../.tmp/ui-smoke');
 const routes = ['/onboarding', '/permissions', '/personalize', '/dashboard', '/stats', '/profile', '/profile-preferences', '/target-apps', '/blocking-settings', '/privacy', '/backup', '/validation', '/help', '/rest'];
 const expectedHeadings = {
   '/onboarding': '刷了多久，心里有数', '/permissions': '开始保护前需要两项权限',
-  '/personalize': '设置你的保护规则', '/dashboard': '把时间，留给自己',
+  '/personalize': '设置你的保护规则', '/dashboard': /^把时间， ?留给自己$/, // Inline blocks separate the phrases in the accessibility tree.
   '/stats': '使用统计', '/profile': '我的', '/profile-preferences': '偏好设置',
   '/target-apps': '受限应用', '/blocking-settings': '阻断设置',
   '/privacy': '隐私与本地数据', '/backup': '备份与恢复', '/validation': '效果与运行诊断',
@@ -129,6 +129,7 @@ try {
         await page.evaluate(() => document.fonts.ready);
         const metrics = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth, headings: [...document.querySelectorAll('h1,h2')].map(n => n.textContent), images: [...document.images].filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src) }));
         assert.ok(metrics.scrollWidth <= metrics.width + 1, `Horizontal overflow ${metrics.scrollWidth} > ${metrics.width}`);
+        if (route === '/dashboard') assert.equal(metrics.headings[0], '把时间，留给自己');
         assert.deepEqual(metrics.images, [], 'Broken image');
         if (route === '/help' || route === '/privacy') {
           const mailLinks = page.locator('a[href^="mailto:"]');

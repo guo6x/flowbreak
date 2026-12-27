@@ -33,6 +33,7 @@ public class ApplicationIdentityInstrumentedTest {
         ProviderInfo startup = context.getPackageManager().resolveContentProvider(
                 context.getPackageName() + ".androidx-startup", PackageManager.GET_META_DATA);
         assertNotNull(startup);
+        assertFalse(startup.exported);
         assertNotNull(startup.metaData);
         assertTrue(startup.metaData.containsKey("androidx.lifecycle.ProcessLifecycleInitializer"));
         assertFalse(startup.metaData.containsKey("androidx.emoji2.text.EmojiCompatInitializer"));
@@ -46,6 +47,33 @@ public class ApplicationIdentityInstrumentedTest {
         assertEquals(expected, appContext.getPackageName());
         assertEquals(24, appContext.getApplicationInfo().minSdkVersion);
         assertEquals(36, appContext.getApplicationInfo().targetSdkVersion);
+    }
+
+    @Test
+    public void privateRuntimeFilesAreExcludedFromAutomaticCloudAndDeviceTransfer() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(0, context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_ALLOW_BACKUP);
+        java.util.Set<String> expected = new java.util.HashSet<>(java.util.Arrays.asList(
+                "root", "file", "database", "sharedpref", "external",
+                "device_root", "device_file", "device_database", "device_sharedpref"));
+        java.util.Map<String, java.util.Set<String>> rules = new java.util.HashMap<>();
+        try (android.content.res.XmlResourceParser parser = context.getResources()
+                .getXml(R.xml.flowbreak_data_extraction)) {
+            String section = null;
+            while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (parser.getEventType() != org.xmlpull.v1.XmlPullParser.START_TAG) continue;
+                if (parser.getDepth() == 2) {
+                    section = parser.getName();
+                    rules.put(section, new java.util.HashSet<>());
+                } else if (parser.getDepth() == 3) {
+                    assertEquals("exclude", parser.getName());
+                    assertEquals(".", parser.getAttributeValue(null, "path"));
+                    rules.get(section).add(parser.getAttributeValue(null, "domain"));
+                }
+            }
+        }
+        assertEquals(expected, rules.get("cloud-backup"));
+        assertEquals(expected, rules.get("device-transfer"));
     }
 
     @Test

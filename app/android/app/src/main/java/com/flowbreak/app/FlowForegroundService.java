@@ -109,7 +109,7 @@ public class FlowForegroundService extends Service {
     private static volatile boolean staticAllowEmergencyUnlock = true;
     private static volatile boolean staticMonitorLooperIsMain;
     private static volatile HandlerThread staticMonitorThreadRef;
-    private static volatile Context staticServiceContext;
+    private static volatile android.app.Application staticApplication;
     private static volatile boolean staticServiceRuntimeActive;
     private static volatile FlowForegroundService activeService;
     private static volatile MonitorHeartbeat staticMonitorHeartbeat = MonitorHeartbeat.EMPTY;
@@ -282,8 +282,7 @@ public class FlowForegroundService extends Service {
                     System.currentTimeMillis()
             );
         }
-        Context applicationContext = getApplicationContext();
-        staticServiceContext = applicationContext == null ? this : applicationContext;
+        staticApplication = getApplication();
         synchronized (runtimeTracking) {
             livenessServiceGeneration = runtimeTracking.recordServiceCreate(
                     System.currentTimeMillis(),
@@ -4061,7 +4060,7 @@ public class FlowForegroundService extends Service {
         result.put("appStandbyBucket", "UNAVAILABLE");
         result.put("powerSaveMode", "UNAVAILABLE");
 
-        Context context = staticServiceContext;
+        Context context = staticApplication;
         if (context == null) return result;
 
         PowerManager powerManager = null;

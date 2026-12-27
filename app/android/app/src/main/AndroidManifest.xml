@@ -26,6 +26,7 @@
     <application
         android:name=".FlowBreakApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/flowbreak_data_extraction"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -81,6 +82,7 @@
              provider to fetch emoji on startup. Keep the other startup entries. -->
         <provider
             android:name="androidx.startup.InitializationProvider"
+            android:exported="false"
             android:authorities="${applicationId}.androidx-startup"
             tools:node="merge">
             <meta-data

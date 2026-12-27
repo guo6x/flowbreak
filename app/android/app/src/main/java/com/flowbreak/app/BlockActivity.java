@@ -1,13 +1,14 @@
 package com.flowbreak.app;
 
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import android.content.Intent;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
 
-public class BlockActivity extends Activity {
+public class BlockActivity extends ComponentActivity {
     private BlockPromptView prompt;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -16,6 +17,13 @@ public class BlockActivity extends Activity {
             finish();
             return;
         }
+        // Gesture and button Back must have the same outcome, without granting access.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                prompt.cancelHold();
+                moveTaskToBack(true);
+            }
+        });
         androidx.core.view.WindowInsetsControllerCompat bars =
                 androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         bars.setAppearanceLightStatusBars(true);
@@ -64,10 +72,6 @@ public class BlockActivity extends Activity {
         else if (prompt != null) prompt.setEmergencyAllowed(
                 getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE)
                         .getBoolean("allowEmergencyUnlock", true));
-    }
-
-    @Override public void onBackPressed() {
-        moveTaskToBack(true);
     }
 
     @Override protected void onPause() {
