@@ -195,8 +195,50 @@ class LabTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 lab.package_uid(broken, lab.PACKAGES["play"])
 
+    def test_uid_must_have_only_one_package_even_outside_flowbreak(self):
+        pkg = lab.PACKAGES["play"]
+        rows = f"package:{pkg} uid:10345"
+        for unrelated in ("package:unrelated.app uid:10345", "package:com.flowbreak.app.test uid:10345"):
+            with self.assertRaises(RuntimeError):
+                lab.package_uid(rows + "\n" + unrelated, pkg)
+
+    def test_distinct_uid_and_consistent_time_required_for_observation(self):
+        first, last = self.evidence()
+        play = dict(first, running=["play"], foreground="play")
+        domestic = dict(first, running=["domestic"], foreground="domestic")
+        for uids, times in (({"10345": "play", "010345": "domestic"}, (1, 2, 3, 4)),
+                            (self.UID, (1, 3, 2, 4)), (self.UID, (1, 2, 3, None))):
+            rows = [dict(r, uids=uids, at=t) for r, t in zip((first, play, domestic, last), times)]
+            with self.assertRaises(RuntimeError):
+                lab.check_network(rows)
+
+    def test_foreground_with_missing_process_is_not_a_valid_extra_sample(self):
+        first, last = self.evidence()
+        play = dict(first, running=["play"], foreground="play")
+        domestic = dict(first, running=["domestic"], foreground="domestic")
+        for invalid in (dict(play, running=[]), dict(play, running=["play", "play"])):
+            with self.assertRaises(RuntimeError):
+                lab.check_network([first, play, invalid, domestic, last])
+
+    def test_network_reboot_or_counter_reset_requires_a_new_baseline(self):
+        first, last = self.evidence()
+        play = dict(first, running=["play"], foreground="play")
+        domestic = dict(first, running=["domestic"], foreground="domestic")
+        reset = copy.deepcopy(domestic)
+        reset["counters"]["other"][0] = 0
+        old = [dict(t) for t in (first, play, domestic, last)]
+        for row in old:
+            del row["bootCount"]
+        self.assertEqual(4, lab.check_network(old))
+        with self.assertRaises(RuntimeError):
+            lab.check_network([old[0], play, domestic, last])
+        for invalid in (reset, old[2], dict(domestic, bootCount=2), dict(domestic, bootCount=None)):
+            with self.assertRaises(RuntimeError):
+                lab.check_network([first, play, invalid, last])
+
     def evidence(self):
-        sample = dict(source="1" * 40, api=36, counters=lab.network_snapshot(self.STATS, self.UID), uids=self.UID,
+        sample = dict(source="1" * 40, api=36, bootCount=1, at=100, uids=self.UID,
+                      counters=lab.network_snapshot(self.STATS, self.UID),
                       packages={"play": "trial", "domestic": "trial"},
                       apks={"play": "a" * 64, "domestic": "b" * 64}, running=[], foreground=None)
         final = copy.deepcopy(sample)

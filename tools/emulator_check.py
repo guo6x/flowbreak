@@ -115,7 +115,10 @@ def network_snapshot(raw, uids):
 def package_uid(rows, pkg):
     matches = re.findall(r"^package:" + re.escape(pkg) + r"\s+uid:(\d+)\s*$", rows, re.M)
     require(len(matches) == 1 and int(matches[0]) >= 10000, "Cannot establish unique app UID")
-    return int(matches[0])
+    uid = int(matches[0])
+    require(sum(int(number) == uid for number in re.findall(r"\buid:(\d+)\s*$", rows, re.M)) == 1,
+            "Shared package UID")
+    return uid
 
 
 def check_network(samples):
@@ -124,16 +127,29 @@ def check_network(samples):
     exercised = set()
     require(not samples[0].get("running") and not samples[0].get("foreground"),
             "Establish the baseline before starting either app")
+    previous = 0
+    control = [0] * 4
+    # Older saved windows lack bootCount. Do not mix the two formats.
+    with_boot = "bootCount" in samples[0]
     for sample in samples:
+        if with_boot or "bootCount" in sample:
+            require(with_boot and type(sample.get("bootCount")) is int
+                    and sample["bootCount"] >= 0 and sample["bootCount"] == samples[0]["bootCount"],
+                    "Boot changed or missing; collect a fresh baseline")
+        require(type(sample.get("at")) is int and sample["at"] >= previous, "Missing or unordered sample time")
+        previous = sample["at"]
         require(isinstance(sample.get("source"), str) and re.fullmatch("[0-9a-f]{40}", sample["source"])
                 and sample["source"] == samples[0]["source"], "Missing or changed source")
         require(type(sample.get("api")) is int and sample["api"] == samples[0]["api"]
                 and 24 <= sample["api"] <= 36, "Missing or changed Android version")
         require(isinstance(sample.get("running"), list) and set(sample["running"]) <= set(PACKAGES)
-                and "foreground" in sample and (sample["foreground"] is None or sample["foreground"] in PACKAGES),
+                and len(sample["running"]) == len(set(sample["running"]))
+                and "foreground" in sample
+                and (sample["foreground"] is None or sample["foreground"] in sample["running"]),
                 "Invalid process inventory")
         require(len(sample["uids"]) == 2 and set(sample["uids"].values()) == set(PACKAGES)
-                and all(str(uid).isdigit() and int(uid) >= 10000 for uid in sample["uids"]),
+                and all(str(uid).isascii() and str(uid).isdigit() and int(uid) >= 10000 for uid in sample["uids"])
+                and len(set(map(int, sample["uids"]))) == 2,
                 "Missing or invalid UID binding")
         require(set(sample["packages"]) == set(PACKAGES) and all(sample["packages"].values()),
                 "Missing version binding")
@@ -147,6 +163,10 @@ def check_network(samples):
             require(isinstance(row, list) and len(row) == 5 and all(type(n) is int and n >= 0 for n in row),
                     "Missing or invalid counter")
         require(sample["counters"]["other"][4] > 0, "No control rows")
+        current_control = sample["counters"]["other"][:4]
+        require(all(now >= before for now, before in zip(current_control, control)),
+                "Control counters decreased; collect a fresh baseline")
+        control = current_control
         for key in ("domestic", "domesticTagged", "play", "playTagged"):
             require(not any(sample["counters"][key][:4]), f"{key} traffic present; investigate attribution")
         require(sample["uids"] == samples[0]["uids"] and sample["packages"] == samples[0]["packages"],
@@ -471,7 +491,9 @@ class Lab:
         if "mCurrentFocus=" not in windows:
             windows = self.shell("dumpsys", "window")
         foreground = next((key for key, pkg in PACKAGES.items() if focused(windows, pkg)), None)
-        rows = self.shell("pm", "list", "packages", "-U", "com.flowbreak.app")
+        boot = self.shell("settings", "get", "global", "boot_count")
+        require(re.fullmatch("[0-9]+", boot), "No emulator boot counter")
+        rows = self.shell("pm", "list", "packages", "-U")
         processes = self.shell("ps", "-A", "-o", "NAME").splitlines()
         for channel, pkg in PACKAGES.items():
             dump = self.shell("dumpsys", "package", pkg)
@@ -493,7 +515,10 @@ class Lab:
         require(not re.search("denied|exception|not found|unknown option", output, re.I), "Poll failed")
         raw = self.shell("dumpsys", "netstats", "detail", timeout=80)
         counters = network_snapshot(raw, uids)
-        self.append("network", dict(label=label, uids=uids, packages=packages, apks=apks, source=source,
+        require(self.shell("settings", "get", "global", "boot_count") == boot,
+                "Emulator restarted during sample")
+        self.append("network", dict(label=label, bootCount=int(boot), uids=uids, packages=packages,
+                                    apks=apks, source=source,
                                     running=running, foreground=foreground, counters=counters))
         print("UID [rxBytes, rxPackets, txBytes, txPackets, rows]", label, counters, flush=True)
 
