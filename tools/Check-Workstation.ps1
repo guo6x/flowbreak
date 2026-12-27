@@ -485,7 +485,7 @@ else {
 # the variables file is unavailable, so this check remains useful during a
 # partially copied checkout.
 $compileSdk = 36
-$targetSdk = 35
+$targetSdk = 36
 $variablesPath = Join-Path $repoRoot 'app\android\variables.gradle'
 if (Test-Path -LiteralPath $variablesPath -PathType Leaf) {
     $variablesText = Get-Content -Raw -LiteralPath $variablesPath

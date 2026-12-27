@@ -117,7 +117,7 @@ def check_timeline(samples):
         name = state["blockState"]
         ms = state["sessionMs"]
         require(ms >= last and state["limitMinutes"] == 5, "Usage reset or configuration changed")
-        require(state["checkpointInteractionAvailable"], "Device became noninteractive")
+        require(name == "BLOCKED" or state["checkpointInteractionAvailable"], "Device became noninteractive")
         if ms:
             require(ms <= state["elapsed"] + 4000, "Usage exceeded observed time")
         if name not in transitions:
@@ -129,6 +129,12 @@ def check_timeline(samples):
         last = ms
     require(list(transitions) == list(thresholds), "Missing or out-of-order phases")
     return transitions
+
+
+def focused(windows, pkg):
+    focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
+    # System alert windows use just the owning package (no activity suffix).
+    return bool(re.search(r"\bu\d+\s+" + re.escape(pkg) + r"(?=[/}\s])", focus))
 
 
 def controls(raw):
@@ -453,10 +459,10 @@ class Lab:
                 "Complete the 5 minute trial before checking interruptions")
         clock = self.clock()
         time.sleep(3)
-        self.tap(clock, "长按", hold=1750)
+        self.tap(pkg, "长按", hold=1750)
         state = self.sample(channel, label + "-short")
         require(state.get("blockState") == "BLOCKED" and not state.get("graceUntil"), "Granted too early")
-        self.tap(clock, "开始休息")
+        self.tap(pkg, "开始休息")
         time.sleep(4)
         first = self.sample(channel, label + "-first")
         require(first.get("blockState") == "RESTING" and first.get("restSessionId"), "Rest did not begin")
@@ -468,7 +474,7 @@ class Lab:
                 and ended.get("interruptedRestSessionId") == first["restSessionId"],
                 "Missing interruption of this rest")
         self.screen(label + "-interrupted", clock, pkg)
-        self.tap(clock, "开始休息")
+        self.tap(pkg, "开始休息")
         time.sleep(5)
         second = self.sample(channel, label + "-retry")
         require(second.get("blockState") == "RESTING" and second.get("restSessionId")
@@ -537,8 +543,7 @@ class Lab:
         windows = self.shell("dumpsys", "window", "windows")
         if "mCurrentFocus=" not in windows:
             windows = self.shell("dumpsys", "window")
-        focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
-        require(" " + pkg + "/" in focus or (overlay and " " + overlay + "/" in focus),
+        require(focused(windows, pkg) or (overlay and focused(windows, overlay)),
                 "Not in expected app " + pkg)
 
     def screen(self, label, pkg, overlay=None):

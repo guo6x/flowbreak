@@ -44,6 +44,8 @@ public class ApplicationIdentityInstrumentedTest {
         String expected = "domestic".equals(BuildConfig.CHANNEL)
                 ? "com.flowbreak.app.cn" : "com.flowbreak.app";
         assertEquals(expected, appContext.getPackageName());
+        assertEquals(24, appContext.getApplicationInfo().minSdkVersion);
+        assertEquals(36, appContext.getApplicationInfo().targetSdkVersion);
     }
 
     @Test

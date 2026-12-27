@@ -12,6 +12,14 @@ import emulator_check as lab
 
 
 class LabTest(unittest.TestCase):
+    def test_only_the_exact_activity_or_overlay_owner_counts(self):
+        window = "mCurrentFocus=Window{aaa u0 com.flowbreak.app.cn}"
+        self.assertTrue(lab.focused(window, "com.flowbreak.app.cn"))
+        self.assertFalse(lab.focused(window, "com.flowbreak.app"))
+        self.assertFalse(lab.focused("mFocusedApp=Window{bbb u0 com.flowbreak.app}", "com.flowbreak.app"))
+        self.assertTrue(lab.focused("mCurrentFocus=Window{x u0 com.flowbreak.app/.MainActivity}",
+                                    "com.flowbreak.app"))
+
     def test_wrong_device_is_not_stopped_and_only_named_emulator_is_queried(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(lab, "ROOT", Path(temporary).resolve()), \
                 patch.dict(os.environ, {"ANDROID_HOME": temporary}):
