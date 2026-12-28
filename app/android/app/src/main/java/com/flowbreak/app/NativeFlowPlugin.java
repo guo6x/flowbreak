@@ -456,6 +456,23 @@ public class NativeFlowPlugin extends Plugin {
         }
     }
 
+    @PluginMethod public void acknowledgeRestInterruption(PluginCall call) {
+        Object raw = call.getData().opt("sessionId");
+        if (!(raw instanceof Number)) {
+            call.reject("无效的休息记录。");
+            return;
+        }
+        long sessionId = ((Number) raw).longValue();
+        if (sessionId <= 0L || sessionId > 9007199254740991L || ((Number) raw).doubleValue() != sessionId) {
+            call.reject("无效的休息记录。");
+            return;
+        }
+        execute(call, "未能保存休息提示状态。", () -> {
+            NativeFlowServiceController.acknowledgeRestInterruption(prefs(), sessionId);
+            return new JSObject();
+        });
+    }
+
     @PluginMethod public void getBlockState(PluginCall call) {
         call.resolve(serviceController.blockState(prefs()));
     }

@@ -187,6 +187,7 @@ export interface NativeFlowPlugin {
     completedRestSessionId?: number;
     interruptedRestSessionId?: number;
     interruptedRestAt?: number;
+    interruptionNoticeSeen?: boolean;
     restClockValid?: boolean;
     restRemainingMs?: number;
     restRemainingSeconds?: number;
@@ -195,6 +196,7 @@ export interface NativeFlowPlugin {
     restBeginRequestStatus?: 'PENDING' | 'ACCEPTED' | 'REJECTED' | '';
     restBeginRequestErrorCode?: string;
   }>;
+  acknowledgeRestInterruption(options: { sessionId: number }): Promise<void>;
   completeRestAndUnlock(options: {
     activity: 'eye' | 'stretch' | 'breathe';
     duration: number;

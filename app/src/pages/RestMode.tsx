@@ -17,6 +17,7 @@ import { useStore } from '../hooks/useStore';
 import { NativeFlow } from '../backend/nativeFlow';
 import { nativeRead } from '../backend/nativeRead';
 import { markRestInterruptionSeen, REST_INTERRUPTED_NOTICE } from '../backend/storage';
+import { acknowledgeRestInterruption } from '../backend/nativeStateSync';
 
 import { activities, getActivityByIndex } from './rest-mode/activities';
 import { themedParticles, calmColor } from './rest-mode/themeData';
@@ -49,6 +50,7 @@ function clockIssue(state: NativeRestState) {
 function restEndNotice(state: NativeRestState, sessionId: number | null) {
   if (sessionId && state.interruptedRestSessionId === sessionId) {
     markRestInterruptionSeen(sessionId);
+    if (!state.interruptionNoticeSeen) void acknowledgeRestInterruption(sessionId);
     return REST_INTERRUPTED_NOTICE;
   }
   if (sessionId && state.completedRestSessionId === sessionId) {

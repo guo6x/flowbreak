@@ -19,6 +19,7 @@ vi.mock('../../backend/nativeFlow', () => ({
   NativeFlow: {
     beginRest: vi.fn(),
     getBlockState: vi.fn(),
+    acknowledgeRestInterruption: vi.fn().mockResolvedValue(undefined),
     cancelRest: vi.fn(),
     completeRestAndUnlock: vi.fn(),
   },
@@ -468,6 +469,7 @@ describe('RestMode native state reconciliation', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true, state: { interruptedFrom: 'default' } });
     expect(useStore.getState().blockState).toBe('IDLE');
     expect(useStore.getState().restNotice).toMatch(/累计使用受限应用满 5 秒/);
+    expect(NativeFlow.acknowledgeRestInterruption).toHaveBeenCalledWith({ sessionId: resting.restSessionId });
     cleanup();
     expect(NativeFlow.cancelRest).not.toHaveBeenCalled();
   });

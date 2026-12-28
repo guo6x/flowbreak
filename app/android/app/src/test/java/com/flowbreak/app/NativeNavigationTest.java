@@ -52,6 +52,33 @@ public class NativeNavigationTest {
         assertEquals("", manager.consumePendingNavigation(prefs).optString("path"));
     }
 
+    @Test public void noticeAcknowledgementIsBoundToOneInterruptionWithoutConsumingTheReceipt() {
+        NativeFlowServiceController controller = new NativeFlowServiceController(
+                ApplicationProvider.getApplicationContext());
+        String ended = FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID;
+        prefs.edit().putLong(ended, 77L).putString("blockState", "BLOCKED")
+                .putLong("sessionMs", 360000L).putLong("graceUntil", 0L).commit();
+        assertFalse(controller.blockState(prefs).optBoolean("interruptionNoticeSeen", true));
+        NativeFlowServiceController.acknowledgeRestInterruption(prefs, 0);
+        NativeFlowServiceController.acknowledgeRestInterruption(prefs, 76);
+        assertEquals(4, prefs.getAll().size());
+        NativeFlowServiceController.acknowledgeRestInterruption(prefs, 77);
+        NativeFlowServiceController.acknowledgeRestInterruption(prefs, 77);
+        assertTrue(controller.blockState(prefs).optBoolean("interruptionNoticeSeen"));
+        assertEquals(77L, controller.blockState(prefs).optLong("interruptedRestSessionId"));
+        assertEquals("BLOCKED", prefs.getString("blockState", ""));
+        assertEquals(360000L, prefs.getLong("sessionMs", -1L));
+        assertEquals(0L, prefs.getLong("graceUntil", -1L));
+
+        prefs.edit().putLong(ended, 78L).commit();
+        assertFalse(controller.blockState(prefs).optBoolean("interruptionNoticeSeen", true));
+        NativeFlowServiceController.acknowledgeRestInterruption(prefs, 78);
+        NativeFlowServiceController.acknowledgeRestInterruption(prefs, 77);
+        assertTrue(controller.blockState(prefs).optBoolean("interruptionNoticeSeen"));
+        prefs.edit().clear().commit();
+        assertFalse(controller.blockState(prefs).optBoolean("interruptionNoticeSeen", true));
+    }
+
     @Test public void onlyANewBlockTapAfterThatSameInterruptionMayRestart() {
         String ended = FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID;
         prefs.edit().putString("blockState", "RESTING").apply();

@@ -24,6 +24,7 @@ import java.util.Set;
  */
 public final class FlowServiceStateStore {
     public static final String PREFS = "FlowBreakPrefs";
+    static final String PREF_INTERRUPTION_NOTICE_SEEN = "interruptionNoticeSeenId";
     public static final long GRACE_MS = 10 * 60_000L;
     public static final long EMERGENCY_GRACE_MS = 5 * 60_000L;
 
@@ -986,6 +987,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
                     .remove(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID)
                     .remove(FlowForegroundService.PREF_INTERRUPTED_REST_AT)
+                    .remove(PREF_INTERRUPTION_NOTICE_SEEN)
                     .putString("blockState", BlockStateMachine.State.RESTING.name())
                     .putLong(FlowForegroundService.PREF_REST_STARTED_AT, startedAt)
                     .putLong(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT, startedAtElapsed)

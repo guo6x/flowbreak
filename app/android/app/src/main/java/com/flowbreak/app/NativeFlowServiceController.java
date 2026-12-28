@@ -85,6 +85,16 @@ public final class NativeFlowServiceController {
         }
     }
 
+    // This is a UI receipt, never a cancellation, completion or access grant.
+    static void acknowledgeRestInterruption(SharedPreferences prefs, long sessionId) {
+        synchronized (RestSessionClock.LOCK) {
+            if (sessionId <= 0L || sessionId != prefs.getLong(
+                    FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L)
+                    || sessionId == prefs.getLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, 0L)) return;
+            prefs.edit().putLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, sessionId).apply();
+        }
+    }
+
     private JSObject readBlockState(SharedPreferences prefs) {
         JSObject result = new JSObject();
         String state = prefs.getString(
@@ -155,8 +165,10 @@ public final class NativeFlowServiceController {
                 FlowServiceStateStore.isAutomaticRestCancellationPending(prefs, restSessionId));
         result.put("completedRestSessionId", prefs.getLong(
                 FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
-        result.put("interruptedRestSessionId", prefs.getLong(
-                FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        long interruptedId = prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L);
+        result.put("interruptedRestSessionId", interruptedId);
+        result.put("interruptionNoticeSeen", interruptedId > 0L
+                && interruptedId == prefs.getLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, 0L));
         result.put("interruptedRestAt", prefs.getLong(
                 FlowForegroundService.PREF_INTERRUPTED_REST_AT, 0L));
         result.put("restClockValid", restClockValid);

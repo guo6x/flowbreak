@@ -9,6 +9,7 @@ vi.mock('../nativeFlow', () => ({
     getCurrentApp: vi.fn(),
     getUsageStats: vi.fn(),
     getBlockState: vi.fn(),
+    acknowledgeRestInterruption: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -97,6 +98,31 @@ describe('native state polling', () => {
     expect(useStore.getState().restNotice).toBe('');
     clearAllLocalData();
     expect(localStorage.getItem('fb_last_rest_interruption')).toBeNull();
+  });
+
+  it('respects the native receipt after losing WebView storage and still announces the next interruption', async () => {
+    const block = { ...interrupted, interruptedRestAt: Date.now(), interruptionNoticeSeen: true };
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue(block);
+    const stop = startNativeStatePolling(15, 1000, true);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useStore.getState().restNotice).toBe('');
+      expect(NativeFlow.acknowledgeRestInterruption).not.toHaveBeenCalled();
+      vi.mocked(NativeFlow.acknowledgeRestInterruption).mockRejectedValueOnce(new Error('unavailable'));
+      vi.mocked(NativeFlow.getBlockState).mockResolvedValue({
+        ...block, interruptedRestSessionId: 78, interruptionNoticeSeen: false, sessionSeconds: 24,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(useStore.getState().restNotice).toMatch(/本次休息已中断/);
+      expect(useStore.getState().continuousSessionSeconds).toBe(24);
+      expect(NativeFlow.acknowledgeRestInterruption).toHaveBeenCalledWith({ sessionId: 78 });
+      resetStore();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(useStore.getState().restNotice).toBe('');
+      expect(NativeFlow.acknowledgeRestInterruption).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
   });
 
   it('ignores stale, future, unbound, active and superseded interruption receipts', async () => {

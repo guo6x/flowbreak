@@ -7,6 +7,17 @@ import { markRestInterruptionSeen, REST_INTERRUPTED_NOTICE } from './storage';
 
 const INTERRUPTION_NOTICE_LIFETIME_MS = 10 * 60_000;
 
+// WebView may lose its marker on process death. A failed or delayed native
+// write must not hold up routing or the live counter.
+export async function acknowledgeRestInterruption(sessionId: number) {
+  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) return;
+  try {
+    await NativeFlow.acknowledgeRestInterruption({ sessionId });
+  } catch {
+    // Keep the local marker as the fallback.
+  }
+}
+
 /** The protection counter has a separate lifetime from the statistics query. */
 function applyBlock(
   block: Awaited<ReturnType<typeof NativeFlow.getBlockState>>,
@@ -30,7 +41,7 @@ function applyBlock(
   const notify = onDashboard && block.state !== 'RESTING' && block.state !== 'GRACE'
     && !block.restSessionId && id > (block.completedRestSessionId ?? 0)
     && at > 0 && age >= 0 && age <= INTERRUPTION_NOTICE_LIFETIME_MS
-    && !useStore.getState().restNotice && markRestInterruptionSeen(id);
+    && !block.interruptionNoticeSeen && !useStore.getState().restNotice && markRestInterruptionSeen(id);
   useStore.setState({
     ...(notify ? { restNotice: REST_INTERRUPTED_NOTICE } : {}),
     fatigueScore: normalizedScore,
@@ -40,6 +51,7 @@ function applyBlock(
     graceUntil: block.graceUntil,
     blockedPackage: block.blockedPackage,
   });
+  if (notify) void acknowledgeRestInterruption(id);
 }
 
 // One current read per lane. A slow statistics query must not delay a
