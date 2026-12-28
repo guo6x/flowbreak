@@ -499,6 +499,9 @@ function RestSession({ onSettled, onSession }: RestProps) {
     };
     const refresh = () => {
       readVersion.current++;
+      // A previously confirmed zero is stale as soon as we resume. Withdraw
+      // the button in the same update so the UI agrees with the submit guard.
+      if (latestZero.current && canRead()) setNativeRemainingMs(null);
       latestZero.current = false;
       if (!canRead()) {
         if (document.visibilityState === 'hidden') suspend('');

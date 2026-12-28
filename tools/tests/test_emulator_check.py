@@ -90,6 +90,36 @@ class LabTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 lab.Lab(33, 5569, None)
 
+    @patch("emulator_check.time.sleep")
+    def test_transient_dump_failures_never_replay_a_tap_or_use_an_old_tree(self, _sleep):
+        pkg = lab.PACKAGES["domestic"]
+        valid = '<hierarchy><node text="完成休息" enabled="true" bounds="[42,1351][679,1448]"/></hierarchy>'
+        device = lab.Lab.__new__(lab.Lab)
+        device.foreground = Mock()
+        device.shell = Mock(side_effect=[
+            RuntimeError("adb.exe exit 137: Killed"), "",
+            "", RuntimeError("cat: FlowBreakLab.xml: No such file or directory"), "",
+            "", valid, "", "",
+        ])
+        device.tap(pkg, "完成休息")
+        calls = [call.args for call in device.shell.call_args_list]
+        paths = [row[2] for row in calls if row[:2] == ("uiautomator", "dump")]
+        self.assertEqual(3, len(set(paths)))
+        self.assertEqual(paths, [row[2] for row in calls if row[:2] == ("rm", "-f")])
+        self.assertEqual([("input", "tap", 360, 1399)], [row for row in calls if row[0] == "input"])
+        self.assertGreaterEqual(device.foreground.call_count, 4)
+
+    @patch("emulator_check.time.sleep")
+    def test_dump_retry_fails_closed_on_focus_change_or_permanent_failure(self, _sleep):
+        for changed in (True, False):
+            device = lab.Lab.__new__(lab.Lab)
+            device.foreground = Mock(side_effect=[None, RuntimeError("focus")] if changed else None)
+            device.shell = Mock(side_effect=[RuntimeError("adb.exe exit 137: Killed"), ""] * 3)
+            with self.assertRaisesRegex(RuntimeError, "focus" if changed else "exit 137"):
+                device.tap(lab.PACKAGES["play"], "完成休息")
+            self.assertEqual(device.shell.call_count, 2 if changed else 6)
+            self.assertFalse(any(call.args[0] == "input" for call in device.shell.call_args_list))
+
     def test_avoid_taps_on_hidden_or_disabled_controls(self):
         tree = """<hierarchy>
             <node enabled="true" text="Clock" bounds="[0,0][0,0]"/>

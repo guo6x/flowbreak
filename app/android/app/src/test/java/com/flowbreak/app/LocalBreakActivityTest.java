@@ -179,6 +179,28 @@ public class LocalBreakActivityTest {
         assertTrue(prefs.getAll().isEmpty());
     }
 
+    @Test public void systemBackLeavesOnlyTheCurrentToolAndPreservesTheRunningTimer() {
+        ShadowBuild.setManufacturer("vivo");
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            assertFalse(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            for (String tool : new String[]{"检查后台计时", "如何设置系统应用限额"}) {
+                find(root, tool).performClick();
+                assertTrue(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
+                host.getOnBackPressedDispatcher().onBackPressed();
+                assertNotNull(find(root, "休息 2 分钟"));
+                assertFalse(host.isFinishing());
+                assertFalse(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            }
+            find(root, "休息 2 分钟").performClick();
+            assertFalse(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
+            assertNotNull(find(root, "结束计时"));
+            assertNull(Shadows.shadowOf(host).getNextStartedService());
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+        }
+    }
+
     @Test public void localToolsNeverRedirectEvenForAnExistingAccount() {
         prefs.edit().putInt("migrationVersion", 1).apply();
         try (var activity = Robolectric.buildActivity(LocalBreakActivity.class).setup()) {

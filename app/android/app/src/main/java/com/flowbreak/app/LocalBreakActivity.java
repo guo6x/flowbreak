@@ -1,6 +1,5 @@
 package com.flowbreak.app;
 
-import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -29,6 +28,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -40,7 +41,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /** A real first screen without Capacitor, browser initialization or protected-session side effects. */
-public class LocalBreakActivity extends Activity {
+public class LocalBreakActivity extends ComponentActivity {
     static final String FULL_MODE = "fullModeChosen";
     static final String LOCAL_FIRST = "preferLocalStart";
     static final String NO_WEBVIEW = "rendererUnavailable";
@@ -51,6 +52,11 @@ public class LocalBreakActivity extends Activity {
     private static final int PAPER = 0xfff4f7f3;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::updateTimer;
+    private final OnBackPressedCallback toolBack = new OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() {
+            if (!checking) showHome();
+        }
+    };
     private LocalBreakTimer timer;
     private ScrollView scroll;
     private LinearLayout page;
@@ -110,6 +116,7 @@ public class LocalBreakActivity extends Activity {
         page.setPadding(dp(22), dp(20), dp(22), dp(20));
         scroll.addView(page);
         setContentView(root);
+        getOnBackPressedDispatcher().addCallback(this, toolBack);
         if (timer.active()) showTimer();
         else showHome();
         root.post(() -> FirstFrame.reportAfterDraw(this, root));
@@ -134,6 +141,7 @@ public class LocalBreakActivity extends Activity {
     }
 
     private void resetPage() {
+        toolBack.setEnabled(false);
         main.removeCallbacks(refresh);
         page.removeAllViews();
         scroll.scrollTo(0, 0);
@@ -252,12 +260,14 @@ public class LocalBreakActivity extends Activity {
 
     private void showSystemLimits() {
         resetPage();
+        toolBack.setEnabled(true);
         text(page, "用手机自带的应用限额", 23, INK, 0, true);
         text(page, "部分 vivo 和 iQOO 手机可以限制每天使用某个应用的总时长。", 16, MUTED, 12, false);
         text(page, "1　打开系统设置，搜索「健康使用设备」。", 16, INK, 20, false);
         text(page, "2　进入「应用限额」，点「添加限额」，选择想少用的应用。", 16, INK, 12, false);
         text(page, "3　设置每天可用的时长并保存。", 16, INK, 12, false);
-        TextView note = text(page, "菜单名称因系统版本而异。限额由手机管理，和 FlowBreak 的连续使用提醒分开。无需向 FlowBreak 授权。", 14, MUTED, 20, false);
+        text(page, "只想定时休息？部分版本可在「健康守护」里找「使用时长提醒」。", 15, INK, 16, false);
+        TextView note = text(page, "菜单因系统版本而异。限额和提醒由手机管理，无需向 FlowBreak 授权。", 14, MUTED, 12, false);
         action(page, "打开系统设置", true, 24, v -> {
             try {
                 startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
@@ -270,6 +280,7 @@ public class LocalBreakActivity extends Activity {
 
     private void showCheck() {
         resetPage();
+        toolBack.setEnabled(true);
         text(page, "检查后台计时", 25, INK, 0, true);
         text(page, "开始后会回到桌面。保持亮屏，等 1 到 3 分钟再打开 FlowBreak。", 17, INK, 16, false);
         text(page, "每 2 秒检查一次进程能否运行。只测调度间隔，不查看你打开的应用，不申请权限，也不会开启自动保护。", 15, MUTED, 12, false);

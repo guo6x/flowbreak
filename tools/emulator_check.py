@@ -570,13 +570,20 @@ class Lab:
         require(not failures, "FlowBreak ANR/crash event found in emulator buffer")
 
     def controls(self, pkg):
-        self.foreground(pkg)
-        path = "/sdcard/FlowBreakLab.xml"
-        try:
-            self.shell("uiautomator", "dump", path, timeout=25)
-            return controls(self.shell("cat", path))
-        finally:
-            self.shell("rm", "-f", path)
+        # A busy WebView can kill uiautomator (137) or leave no XML even when
+        # the command exits successfully. Only retry reads, never the input.
+        for attempt in range(3):
+            self.foreground(pkg)
+            path = f"/sdcard/FlowBreakLab-{os.getpid()}-{time.monotonic_ns()}.xml"
+            try:
+                self.shell("uiautomator", "dump", path, timeout=25)
+                return controls(self.shell("cat", path))
+            except RuntimeError as error:
+                if attempt == 2 or not re.search(r"exit 137:|No such file or directory", str(error)):
+                    raise
+            finally:
+                self.shell("rm", "-f", path)
+            time.sleep(1)
 
     def tap(self, pkg, label, scroll=False, hold=0):
         for attempt in range(5):

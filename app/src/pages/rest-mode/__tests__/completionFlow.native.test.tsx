@@ -108,7 +108,7 @@ function withRouter(node: ReactNode) {
 // a rest window that has already elapsed so the timer reads zero.
 function seedNativeRest(now: number) {
   mockBeginRest.mockResolvedValue({ beginRequestToken: 'begin-request-101' });
-  mockGetBlockState.mockResolvedValue({
+  const checked = {
     state: 'RESTING',
     sessionSeconds: 0,
     graceUntil: 0,
@@ -118,7 +118,9 @@ function seedNativeRest(now: number) {
     restSessionId: 101,
     restClockValid: true,
     restRemainingMs: 0,
-  });
+  };
+  mockGetBlockState.mockResolvedValue(checked);
+  return checked;
 }
 
 function nonRestingBeginState(status: 'ACCEPTED' | 'REJECTED' = 'ACCEPTED') {
@@ -463,6 +465,49 @@ describe('RestMode completion flow (native concurrency)', () => {
     expect(mockCancelRest).toHaveBeenCalledWith({ beginRequestToken: 'begin-request-101' });
   });
 
+  it('withdraws a confirmed zero while regaining focus, then accepts one tap after the new reading', async () => {
+    const checked = seedNativeRest(Date.now());
+    render(<RestMode />);
+    await act(flushMicrotasks);
+    expect(screen.getByRole('button', { name: '完成休息' })).toBeEnabled();
+
+    let finishRead!: () => void;
+    mockGetBlockState.mockReturnValueOnce(new Promise(resolve => {
+      finishRead = () => resolve(checked);
+    }));
+    fireEvent.focus(window);
+    expect(screen.queryByRole('button', { name: '完成休息' })).toBeNull();
+    expect(screen.getByText('休息计时正在重新核验，请稍候。')).toBeInTheDocument();
+    expect(mockCompleteRestAndUnlock).not.toHaveBeenCalled();
+
+    await act(async () => { finishRead(); await flushMicrotasks(); });
+    expect(mockCompleteRestAndUnlock).not.toHaveBeenCalled();
+    mockCompleteRestAndUnlock.mockResolvedValue({
+      graceUntil: Date.now() + 600_000, points: 1, streak: 1, achievement: '',
+    });
+    fireEvent.click(screen.getByRole('button', { name: '完成休息' }));
+    await act(flushMicrotasks);
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(1);
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledWith({
+      activity: 'eye', duration: 2, restSessionId: 101,
+    });
+  });
+
+  it('does not restore an old completion button on an interrupted resume', async () => {
+    seedNativeRest(Date.now());
+    render(<RestMode />);
+    await act(flushMicrotasks);
+    expect(screen.getByRole('button', { name: '完成休息' })).toBeEnabled();
+    mockGetBlockState.mockResolvedValueOnce({
+      ...nonRestingBeginState(), interruptedRestSessionId: 101,
+    });
+    fireEvent.focus(window);
+    expect(screen.queryByRole('button', { name: '完成休息' })).toBeNull();
+    await act(flushMicrotasks);
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', expect.objectContaining({ replace: true }));
+    expect(mockCompleteRestAndUnlock).not.toHaveBeenCalled();
+  });
+
   it('fires completeRestAndUnlock exactly once even if the button is clicked twice while pending', async () => {
     const now = Date.now();
     seedNativeRest(now);
@@ -496,6 +541,8 @@ describe('RestMode completion flow (native concurrency)', () => {
 
     // First click — enters the async path, native call pending.
     fireEvent.click(completeButton);
+    fireEvent.focus(window);
+    expect(screen.getByRole('button', { name: '正在解锁...' })).toBeDisabled();
     // Second click while the first native call is still pending. The
     // synchronous `completionInFlightRef` must block this from issuing a
     // second completeRestAndUnlock.
