@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Only check whether first-time WebView startup may use metered data. -->
+    <!-- Only check whether an explicit WebView request may use metered data. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
@@ -38,7 +38,7 @@
         <!-- Opt out of WebView usage metrics. Keep Safe Browsing enabled. -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
 
-        <!-- Only the launcher is public. Fresh installs can use it without loading WebView. -->
+        <!-- Only the native launcher is public. Never forward extras to the WebView. -->
         <activity
             android:name=".MainActivity"
             android:theme="@style/LocalBreakTheme"
@@ -51,6 +51,25 @@
         </activity>
         <activity
             android:name=".LocalBreakActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+
+        <activity
+            android:name=".SetupActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+        <activity
+            android:name=".AppPickerActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+        <activity
+            android:name=".HistoryActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+        <activity
+            android:name=".RestEntryActivity"
             android:theme="@style/LocalBreakTheme"
             android:exported="false" />
 
@@ -77,6 +96,14 @@
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="健康提醒：监控连续使用时长" />
+        </service>
+
+        <service
+            android:name="com.flowbreak.app.ReminderService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="用户主动开启的本机使用时长提醒，仅在所选应用达到时长时发通知" />
         </service>
 
         <receiver android:name=".BootReceiver" android:exported="false">

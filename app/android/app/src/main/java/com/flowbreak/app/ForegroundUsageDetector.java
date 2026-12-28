@@ -160,6 +160,11 @@ public final class ForegroundUsageDetector {
         usageEventsCursor = cursor;
     }
 
+    /** Only resumed activities count here. Notification/interaction events do not prove a foreground. */
+    long foregroundSince() {
+        return tracker.getForegroundPackage().isEmpty() ? 0L : tracker.getLastEventAt();
+    }
+
     public long getLastUsageEventAt() {
         return lastUsageEventAt;
     }

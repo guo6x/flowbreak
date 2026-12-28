@@ -31,9 +31,9 @@ public final class NativeFlowPermissionManager {
             "UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING";
     public static final String UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING_MESSAGE =
             UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING
-                    + "：当前版本暂不支持在此设备上开启保护。"
+                    + "：当前版本暂不支持在此设备上开启拦截。"
                     + "系统后台限制可能导致连续计时停止。"
-                    + "为避免显示已保护但实际失效，FlowBreak 暂时不会在此设备上启动保护。";
+                    + "为避免显示已保护但实际失效，FlowBreak 暂时不会在此设备上启动拦截。";
     public static final String BACKGROUND_STABILITY_REQUIRED_MESSAGE =
             "请先开启电池优化豁免，否则 vivo/iQOO 可能冻结后台保护服务";
 

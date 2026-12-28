@@ -169,7 +169,7 @@ public class NativeFlowSettingsNavigationTest {
                 assertTrue(context.attempts.isEmpty());
                 assertEquals(0, call.resolutions);
                 assertEquals(1, call.rejections);
-                assertEquals("这台设备暂不支持自动保护，无需额外授权。", call.message);
+                assertEquals("这台设备暂不支持自动拦截，可在首页设置自动提醒。", call.message);
             }
         }
     }

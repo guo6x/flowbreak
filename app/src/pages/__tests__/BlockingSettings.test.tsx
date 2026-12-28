@@ -208,7 +208,7 @@ describe("BlockingSettings", () => {
     mockPermissions(true, true, true);
     renderBlockingSettings();
     expect(screen.queryByRole("switch", { name: "无障碍强阻断" })).toBeNull();
-    expect(screen.getByText("当前版本暂不支持在此设备上开启保护")).toBeInTheDocument();
+    expect(screen.getByText("这台设备暂不支持自动拦截")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "前往授权无障碍服务" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(NativeFlow.requestAccessibilityPermission).not.toHaveBeenCalled();
@@ -224,7 +224,7 @@ describe("BlockingSettings", () => {
     } as Awaited<ReturnType<typeof NativeFlow.loadSettings>>);
     renderBlockingSettings();
 
-    await waitFor(() => expect(screen.getByText("当前版本暂不支持在此设备上开启保护")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("这台设备暂不支持自动拦截")).toBeInTheDocument());
     expect(screen.queryByRole("switch", { name: "无障碍强阻断" })).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "允许每日一次紧急使用" }));
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
@@ -302,7 +302,7 @@ describe("BlockingSettings", () => {
     permissionOverrides = { isDomestic: true, unsupportedDevice: true, protectionRuntimeAvailable: false };
     renderBlockingSettings();
     await waitFor(() => expect(screen.getByRole("slider")).not.toBeDisabled());
-    expect(screen.getByText("当前版本暂不支持在此设备上开启保护")).toBeInTheDocument();
+    expect(screen.getByText("这台设备暂不支持自动拦截")).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "无障碍强阻断" })).toBeNull();
     expect(screen.queryByRole("button", { name: "前往授权无障碍服务" })).toBeNull();
     expect(NativeFlow.requestAccessibilityPermission).not.toHaveBeenCalled();

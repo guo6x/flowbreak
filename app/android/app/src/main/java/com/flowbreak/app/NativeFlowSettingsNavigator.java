@@ -20,8 +20,17 @@ public final class NativeFlowSettingsNavigator {
     }
 
     public void open(PluginCall call, List<Intent> candidates, String failureMessage) {
+        RuntimeException error = tryOpen(candidates);
+        if (error == null) call.resolve();
+        else call.reject(failureMessage, error);
+    }
+
+    // Keep callbacks outside the launch try/catch. A callback failure must never
+    // open a second page or produce a second settlement.
+    RuntimeException tryOpen(List<Intent> candidates) {
         RuntimeException lastError = null;
         for (Intent candidate : candidates) {
+            if (candidate == null) continue;
             try {
                 candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 launcher.open(candidate);
@@ -30,11 +39,8 @@ public final class NativeFlowSettingsNavigator {
                 lastError = error;
                 continue;
             }
-            // Settle outside the launch try/catch so callback failures never
-            // launch another page or produce a second settlement.
-            call.resolve();
-            return;
+            return null;
         }
-        call.reject(failureMessage, lastError);
+        return lastError != null ? lastError : new IllegalArgumentException("No settings page available");
     }
 }

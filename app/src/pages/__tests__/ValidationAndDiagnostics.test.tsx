@@ -241,7 +241,7 @@ describe('ValidationAndDiagnostics', () => {
     mocks.diagnostics.mockResolvedValueOnce({ ...diagnostics, protectionRuntimeAvailable: false });
     render(<ValidationAndDiagnostics />);
     expect(await screen.findByText('设备暂不支持')).toBeInTheDocument();
-    expect(screen.getByText('当前版本暂不支持在此设备上开启保护')).toBeInTheDocument();
+    expect(screen.getByText('这台设备暂不支持自动拦截')).toBeInTheDocument();
     expect(screen.queryByText('关键权限')).toBeNull();
     expect(screen.queryByText('监控配置')).toBeNull();
     expect(screen.queryByText('检测到服务心跳')).toBeNull();

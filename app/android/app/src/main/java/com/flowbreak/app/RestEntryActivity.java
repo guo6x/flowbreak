@@ -1,0 +1,371 @@
+package com.flowbreak.app;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.View;
+import android.widget.Button;
+import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
+import com.getcapacitor.JSObject;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** A native view of the existing service-owned REST protocol. Never grants access locally. */
+public final class RestEntryActivity extends NativePage {
+    private static final String BLOCKER = "fromBlocker";
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable poll = this::read;
+    private NativeFlowServiceController controller;
+    private TextView heading;
+    private TextView clock;
+    private TextView hint;
+    private TextView message;
+    private Button confirm;
+    private Button cancel;
+    private Button home;
+    private Button repair;
+    private View exercises;
+    private boolean checkService;
+    private boolean missingUsage;
+    private long id;
+    private String token = "";
+    private long requestedAt;
+    private boolean visible;
+    private boolean busy;
+    private boolean ready;
+    private boolean done;
+    private int visit;
+    private String exercise = "eye";
+
+    static Intent intent(Context context) {
+        return new Intent(context, RestEntryActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(BLOCKER, true);
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        createPage();
+        controller = new NativeFlowServiceController(this);
+        brand();
+        artwork();
+        heading = text(page, "正在核对休息", 23, INK, 22, true);
+        clock = text(page, "", 52, GREEN, 6, true);
+        clock.setFontFeatureSettings("tnum");
+        hint = text(page, "暂时离开所选应用。锁屏也能计时，结束后请回来确认。", 15, MUTED, 8, false);
+        if (state != null) {
+            id = state.getLong("id");
+            token = state.getString("token", "");
+            requestedAt = state.getLong("at");
+            exercise = state.getString("exercise", "eye");
+        }
+        Button eye = option("看远处", "eye".equals(exercise), v -> {});
+        Button breath = option("深呼吸", "breathe".equals(exercise), v -> {});
+        pair(page, eye, breath, 16);
+        exercises = (View) eye.getParent();
+        exercises.setVisibility(View.GONE);
+        clock.setVisibility(View.GONE);
+        eye.setOnClickListener(v -> {
+            exercise = "eye";
+            style(eye, true);
+            style(breath, false);
+            if (!done && !ready) update(heading, "放松眼睛，看看远处");
+        });
+        breath.setOnClickListener(v -> {
+            exercise = "breathe";
+            style(eye, false);
+            style(breath, true);
+            if (!done && !ready) update(heading, "慢慢吸气，再慢慢呼气");
+        });
+        message = text(page, "", 15, INK, 10, true);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        message.setVisibility(View.GONE);
+        repair = action(page, "检查权限", true, 12, v -> {
+            NativeFlowPermissionManager access = new NativeFlowPermissionManager(this);
+            boolean opened = missingUsage ? navigate(access, usageDetails(), access.usageStatsSettingsIntent())
+                    : navigate(access, access.overlaySettingsIntent());
+            notice(opened ? "" : "无法打开设置，请从手机设置中手动检查权限。");
+        });
+        repair.setVisibility(View.GONE);
+        confirm = action(page, "完成休息", true, 12, v -> complete());
+        cancel = action(page, "结束本次休息", false, 10, v -> askToCancel());
+        home = action(page, "返回首页", false, 10, v -> goHome());
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { goHome(); }
+        });
+        buttons(false, false);
+        if (state != null && state.containsKey("result")) {
+            showResult(state.getString("result", ""), state.getString("note", ""));
+        } else if (state == null) {
+            // Only the non-exported accessibility route may already own a BEGIN command.
+            String existingRequest = getIntent().getStringExtra("requestToken");
+            if (existingRequest != null && !existingRequest.isEmpty()) {
+                token = existingRequest;
+                requestedAt = SystemClock.elapsedRealtime();
+                return;
+            }
+            token = UUID.randomUUID().toString();
+            requestedAt = SystemClock.elapsedRealtime();
+            busy = true;
+            boolean fromBlocker = getIntent().getBooleanExtra(BLOCKER, false);
+            worker.execute(() -> enter(fromBlocker));
+        }
+    }
+
+    private void goHome() {
+        startActivity(MainActivity.home(this));
+        finish();
+    }
+
+    private void notice(String value) {
+        update(message, value);
+        message.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void enter(boolean fromBlocker) {
+        SharedPreferences p = prefs();
+        String request = token;
+        try {
+            NativeFlowPermissionManager access = new NativeFlowPermissionManager(this);
+            if (MainActivity.pendingRestore(p) || ReminderService.enabled(p) || ReminderService.running()
+                    || !access.isProtectionRuntimeAvailable()) {
+                end("暂时无法开始引导休息", "请回到首页核对当前模式。独立计时仍可使用。");
+                return;
+            }
+            if (MainActivity.hasRest(p)) {
+                long existing = p.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L);
+                String existingToken = p.getString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, "");
+                main.post(() -> {
+                    id = existing;
+                    token = existingToken;
+                    resumeReading();
+                });
+                return;
+            }
+            String state = controller.blockState(p).optString("state", "IDLE");
+            if ((fromBlocker && !"BLOCKED".equals(state))
+                    || !FlowForegroundService.isRestEntryAllowedForState(state)
+                    || "GRACE".equals(state) || !access.hasUsageStats()
+                    || (MainActivity.wantsProtection(p) && !access.hasOverlay())) {
+                end("休息还没有开始", "请核对使用情况访问和保护状态，或使用独立计时。");
+                return;
+            }
+            synchronized (RestBeginRequestTokenStore.LOCK) {
+                if (MainActivity.hasRest(p) || RestBeginRequestTokenStore.STATUS_PENDING.equals(
+                        p.getString(RestBeginRequestTokenStore.PREF_STATUS, ""))) {
+                    end("休息正在核对", "请稍后从首页继续。");
+                    return;
+                }
+                if (!RestBeginRequestTokenStore.persistLatestRequest(p, request)) {
+                    end("休息未能保存", "请检查手机剩余空间后重试。");
+                    return;
+                }
+            }
+            controller.sendAction(FlowForegroundService.ACTION_BEGIN_REST, null, request);
+            main.post(this::resumeReading);
+        } catch (RuntimeException error) {
+            RestBeginRequestTokenStore.recordRejectedIfCurrent(p, request, "SERVICE_COMMAND_FAILED");
+            end("还未确认休息", "请回到首页核对当前状态。");
+        }
+    }
+
+    private void resumeReading() {
+        busy = false;
+        if (visible && alive()) read();
+    }
+
+    private void read() {
+        main.removeCallbacks(poll);
+        if (!visible || busy || done || !alive()) return;
+        int version = visit;
+        boolean check = checkService;
+        checkService = false;
+        worker.execute(() -> {
+            try {
+                SharedPreferences p = prefs();
+                JSObject value = controller.blockState(p);
+                NativeFlowPermissionManager access = new NativeFlowPermissionManager(this);
+                boolean usage = access.hasUsageStats();
+                boolean overlay = !MainActivity.wantsProtection(p) || access.hasOverlay();
+                boolean active = FlowForegroundService.isProtectionServiceRuntimeActive();
+                if (check && usage && overlay && !active && MainActivity.hasRest(p)
+                        && !MainActivity.pendingRestore(p) && !ReminderService.enabled(p) && !ReminderService.running()
+                        && access.isProtectionRuntimeAvailable()) {
+                    controller.sendAction(FlowForegroundService.ACTION_RELOAD);
+                }
+                main.post(() -> {
+                    if (!visible || !alive() || done || busy || version != visit) return;
+                    render(value, active, usage, overlay);
+                    if (!done) main.postDelayed(poll, 500L);
+                });
+            } catch (RuntimeException unavailable) {
+                end("暂时无法核对", "请回到首页检查休息状态。");
+            }
+        });
+    }
+
+    private static void update(TextView view, String value) {
+        if (!value.contentEquals(view.getText())) view.setText(value);
+    }
+
+    void render(JSObject value, boolean active, boolean usage, boolean overlay) {
+        if (done) return;
+        long current = value.optLong("restSessionId");
+        boolean matches = current > 0 && !token.isEmpty() && "RESTING".equals(value.optString("state"))
+                && token.equals(value.optString("restBeginRequestToken"));
+        if (id == 0 && matches) id = current;
+        if (id == 0) {
+            boolean rejected = token.equals(value.optString("restBeginRequestStatusToken"))
+                    && "REJECTED".equals(value.optString("restBeginRequestStatus"));
+            long age = SystemClock.elapsedRealtime() - requestedAt;
+            if (rejected || age < 0L || age > 12_000L) {
+                end("休息还未确认", "请返回首页，核对是否已经开始。");
+            }
+            return;
+        }
+        if (!matches || current != id) {
+            if (id == value.optLong("completedRestSessionId")) {
+                end("休息完成", "已保存这次休息。可在首页查看剩余访问时间。");
+            } else if (id == value.optLong("interruptedRestSessionId")) {
+                end("本次休息中断了", "休息期间使用了所选应用，未获得访问时间。");
+            } else {
+                end("休息状态已变化", "请返回首页查看当前状态。");
+            }
+            return;
+        }
+        boolean valid = value.optBoolean("restClockValid") && !value.optBoolean("restCancellationPending")
+                && value.optLong("restRequiredSeconds") > 0L;
+        long seconds = value.optLong("restRemainingSeconds", -1L);
+        valid &= seconds >= 0L && seconds <= value.optLong("restRequiredSeconds");
+        missingUsage = !usage;
+        boolean permitted = usage && overlay;
+        repair.setVisibility(permitted ? View.GONE : View.VISIBLE);
+        if (!permitted) update(repair, !usage ? "检查使用情况访问" : "检查悬浮窗权限");
+        ready = valid && seconds == 0L && active && permitted;
+        clock.setVisibility(View.VISIBLE);
+        exercises.setVisibility(valid && active && permitted && !ready ? View.VISIBLE : View.GONE);
+        update(heading, !permitted ? "请先恢复权限" : !valid || !active ? "需要核对休息状态" : ready ? "准备好了吗？"
+                : "eye".equals(exercise) ? "放松眼睛，看看远处" : "慢慢吸气，再慢慢呼气");
+        update(clock, valid ? MainActivity.time(seconds) : "—");
+        update(hint, !permitted ? "回来后会重新核对本次休息。记录不完整时不会放行。"
+                : !valid || !active ? "计时尚未确认，请返回首页检查。不会自动放行。"
+                : ready ? "确认后会核对这段时间的使用记录。完成休息可获得 10 分钟访问时间。"
+                : "锁屏也能计时。使用所选应用累计满 5 秒，本次休息就会中断。");
+        buttons(ready, active && !token.isEmpty() && !value.optBoolean("restCancellationPending"));
+    }
+
+    private void buttons(boolean finish, boolean quit) {
+        confirm.setVisibility(finish ? View.VISIBLE : View.GONE);
+        cancel.setVisibility(quit ? View.VISIBLE : View.GONE);
+    }
+
+    private void complete() {
+        if (busy || !visible || !ready || done || id <= 0L) return;
+        busy = true;
+        buttons(false, false);
+        notice("正在核对休息记录…");
+        boolean queued = FlowForegroundService.requestRestCompletion(id, exercise,
+                new NativeFlowRestCoordinator(this), new FlowForegroundService.RestCompletionCallback() {
+                    @Override public void onSuccess(NativeFlowRestCoordinator.Result result) {
+                        end("休息完成", "这次休息已保存。可在首页查看剩余访问时间。");
+                    }
+                    @Override public void onRejected(String reason, Exception error) { retry(reason); }
+                    @Override public void onDeferred() { retry(RestCompletionIntegrityGate.RETRYABLE_MESSAGE); }
+                });
+        if (!queued) retry(RestCompletionIntegrityGate.RETRYABLE_MESSAGE);
+    }
+
+    private void askToCancel() {
+        if (busy || done || !visible || id <= 0 || token.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle("结束本次休息？")
+                .setMessage("提前结束不会获得访问时间。")
+                .setNegativeButton("继续休息", null)
+                .setPositiveButton("确认结束", (dialog, which) -> cancelSession()).show();
+    }
+
+    private void cancelSession() {
+        if (busy || done || !visible || id <= 0 || token.isEmpty()) return;
+        busy = true;
+        buttons(false, false);
+        notice("正在确认…");
+        boolean queued = FlowForegroundService.requestRestCancellation(id, token,
+                new FlowForegroundService.RestCancellationCallback() {
+                    @Override public void onCancelled() {
+                        end("已结束本次休息", "未获得额外访问时间。");
+                    }
+                    @Override public void onRejected(String reason) { retry(reason); }
+                    @Override public void onDeferred() { retry("还未确认退出，请稍后重试。"); }
+                });
+        if (!queued) retry("服务暂不可用，请回到首页核对。");
+    }
+
+    private void retry(String reason) {
+        main.post(() -> {
+            if (!alive()) return;
+            notice(reason);
+            resumeReading();
+        });
+    }
+
+    private void end(String title, String note) {
+        main.post(() -> {
+            if (alive()) showResult(title, note);
+        });
+    }
+
+    private void showResult(String title, String note) {
+        done = true;
+        ready = busy = false;
+        main.removeCallbacks(poll);
+        buttons(false, false);
+        repair.setVisibility(View.GONE);
+        exercises.setVisibility(View.GONE);
+        clock.setVisibility(View.GONE);
+        update(heading, title);
+        update(hint, note);
+        notice("");
+        style(home, true);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        checkService = true;
+        visible = true;
+        read();
+    }
+
+    @Override protected void onPause() {
+        visible = false;
+        ready = false;
+        visit++;
+        buttons(false, false);
+        main.removeCallbacks(poll);
+        super.onPause();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        if (done) {
+            state.putString("result", heading.getText().toString());
+            state.putString("note", hint.getText().toString());
+        }
+        state.putLong("id", id);
+        state.putString("token", token);
+        state.putLong("at", requestedAt);
+        state.putString("exercise", exercise);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onDestroy() {
+        worker.shutdown();
+        main.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+}

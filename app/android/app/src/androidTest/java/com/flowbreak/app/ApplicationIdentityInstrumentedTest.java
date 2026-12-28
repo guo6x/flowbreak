@@ -36,10 +36,20 @@ public class ApplicationIdentityInstrumentedTest {
         ComponentName launcher = new ComponentName(context, MainActivity.class);
         assertEquals(launcher, pm.getLaunchIntentForPackage(context.getPackageName()).getComponent());
         assertTrue(pm.getActivityInfo(launcher, 0).exported);
-        for (Class<?> type : new Class<?>[]{LocalBreakActivity.class, FlowActivity.class}) {
+        for (Class<?> type : new Class<?>[]{LocalBreakActivity.class, FlowActivity.class,
+                AppPickerActivity.class, HistoryActivity.class, RestEntryActivity.class, SetupActivity.class}) {
             assertFalse(pm.getActivityInfo(new ComponentName(context, type), 0).exported);
         }
-        assertFalse(com.getcapacitor.BridgeActivity.class.isAssignableFrom(MainActivity.class));
+        ServiceInfo reminder = pm.getServiceInfo(new ComponentName(context, ReminderService.class), 0);
+        assertFalse(reminder.exported);
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, reminder.getForegroundServiceType());
+        }
+        for (Class<?> page : new Class<?>[]{MainActivity.class, RestEntryActivity.class,
+                AppPickerActivity.class, HistoryActivity.class, SetupActivity.class}) {
+            assertTrue(NativePage.class.isAssignableFrom(page));
+            assertFalse(com.getcapacitor.BridgeActivity.class.isAssignableFrom(page));
+        }
     }
 
     @Test

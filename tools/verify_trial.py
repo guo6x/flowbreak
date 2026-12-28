@@ -21,22 +21,31 @@ def check_signer(report, certificate):
             "Expected one previously trusted Debug certificate and a valid v2 signature")
 
 
-def check_local_manifest(tree):
+def check_local_manifest(tree, *, native_flow=False):
     """Read only attributes of the specified aapt2 node, never a sibling's flags."""
     nodes = re.split(r"(?m)^\s*E:\s+", tree)
     require(sum(bool(re.match(r"uses-permission\s", node)
                      and re.search(r'android:name\(\w+\)="android\.permission\.ACCESS_NETWORK_STATE"', node))
                 for node in nodes) == 1, "Expected metered network state check")
-    for kind, name, attr, enabled in (
+    components = [
             ("meta-data", "android.webkit.WebView.MetricsOptOut", "value", True),
             ("activity", "com.flowbreak.app.MainActivity", "exported", True),
             ("activity", "com.flowbreak.app.FlowActivity", "exported", False),
-            ("activity", "com.flowbreak.app.LocalBreakActivity", "exported", False)):
+            ("activity", "com.flowbreak.app.LocalBreakActivity", "exported", False)]
+    if native_flow:
+        components.extend(("activity", "com.flowbreak.app." + page, "exported", False)
+                          for page in ("SetupActivity", "AppPickerActivity", "HistoryActivity", "RestEntryActivity"))
+        components.extend(("service", "com.flowbreak.app." + service, "exported", False)
+                          for service in ("FlowForegroundService", "ReminderService"))
+    for kind, name, attr, enabled in components:
         matches = [node for node in nodes if re.match(re.escape(kind) + r"\s", node)
                    and re.search(r'android:name\(\w+\)="' + re.escape(name) + '"', node)]
         expected = r"(?:true|0xffffffff)" if enabled else r"(?:false|0x0)"
         require(len(matches) == 1 and re.search(r"android:" + attr + r"\(\w+\)=" + expected + r"\b",
                                                matches[0]), "Unexpected launcher or metric setting: " + name)
+        if kind == "service":
+            require(re.search(r"android:foregroundServiceType\(\w+\)=(?:0x40000000|1073741824)\b", matches[0]),
+                    "Expected only specialUse on " + name)
 
 
 def check_local_policy(source):
@@ -63,7 +72,7 @@ def check_local_policy(source):
 def check_manifest(channel, metadata, badging, tree):
     package = PACKAGES[channel]
     if int(metadata["versionCode"]) >= 15:
-        check_local_manifest(tree)
+        check_local_manifest(tree, native_flow=int(metadata["versionCode"]) >= 16)
     prefix = (f"package: name='{package}' versionCode='{metadata['versionCode']}' "
               f"versionName='{metadata['versionName']}'")
     require(badging.startswith(prefix) and "minSdkVersion:'24'" in badging.splitlines()

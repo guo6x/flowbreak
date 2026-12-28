@@ -12,8 +12,34 @@ import emulator_check as lab
 
 
 class LabTest(unittest.TestCase):
+    def test_reminder_evidence_never_retains_package_names_or_tokens(self):
+        self.assertEqual({"nativeSetup": True, "reminderTargetsCount": 1, "reminderEnabled": True,
+                          "reminderMinutes": 1}, lab.usage_snapshot(
+            '<map><set name="reminderTargets"><string>hidden.pkg</string></set>'
+            '<boolean name="reminderEnabled" value="true"/><string name="token">private</string>'
+            '<int name="reminderMinutes" value="1"/><boolean name="nativeSetup" value="true"/></map>'))
+
     @patch("emulator_check.time.sleep")
-    def test_setup_waits_for_onboarding_before_any_permission_change(self, _sleep):
+    def test_native_setup_never_grants_overlay_for_a_reminder_or_anything_to_an_unknown_screen(self, _sleep):
+        device = Mock(api=33)
+        device.shell.return_value = "Physical size: 720x1520"
+        device.controls.side_effect = [[("设置自动提醒",)], [], [("设置自动提醒",)], [("开启自动提醒",)]]
+        device.sample.return_value = dict(reminderEnabled=True, reminderTargetsCount=1,
+                                          reminderMinutes=1, monitoringEnabled=False)
+        with patch.object(lab, "focused_screen", return_value="MainActivity"):
+            for reminder in (False, True):
+                with self.assertRaises(RuntimeError):
+                    lab.Lab.native_setup(device, "domestic", "test", reminder=reminder)
+        self.assertFalse(device.tap.called)
+        self.assertNotIn("appops", str(device.shell.call_args_list))
+        with patch.object(lab, "focused_screen", side_effect=["MainActivity", "SetupActivity",
+                                                            "SetupActivity", "MainActivity"]):
+            lab.Lab.native_setup(device, "domestic", "test", reminder=True)
+        self.assertIn("GET_USAGE_STATS", str(device.shell.call_args_list))
+        self.assertNotIn("SYSTEM_ALERT_WINDOW", str(device.shell.call_args_list))
+
+    @patch("emulator_check.time.sleep")
+    def test_web_setup_waits_for_onboarding_before_any_permission_change(self, _sleep):
         skip = ("跳过", 1, 2, 40, 60)
         for inventories in ([[]] * 5, [[skip, skip]]):
             device = Mock(api=36)
@@ -36,7 +62,7 @@ class LabTest(unittest.TestCase):
 
     def test_activity_binding_keeps_fresh_launch_separate_from_webview(self):
         pkg = lab.PACKAGES["domestic"]
-        for name in ("MainActivity", "FlowActivity", "LocalBreakActivity"):
+        for name in ("MainActivity", "FlowActivity", "LocalBreakActivity", "SetupActivity", "AppPickerActivity", "HistoryActivity", "RestEntryActivity"):
             window = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.{name}}}"
             self.assertEqual(lab.focused_screen(window, pkg), name)
             self.assertIsNone(lab.focused_screen(window, lab.PACKAGES["play"]))
@@ -51,7 +77,7 @@ class LabTest(unittest.TestCase):
         native = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.MainActivity}}"
         full = native.replace("MainActivity", "FlowActivity")
         accept = ("仍然打开", 1, 2, 3, 4)
-        cancel = ("先用独立计时", 1, 4, 3, 6)
+        cancel = ("留在首页", 1, 4, 3, 6)
         for opt_in, controls, screen in ((False, [accept, cancel], native),
                                          (True, [accept], native), (True, [accept, cancel], full)):
             device = Mock()
@@ -59,12 +85,34 @@ class LabTest(unittest.TestCase):
             device.controls.return_value = controls
             with self.assertRaisesRegex(RuntimeError, "metered|Metered"):
                 lab.Lab.full(device, "play", "test", accept_metered=opt_in)
-            device.tap.assert_called_once_with(pkg, "打开完整功能")
+            device.tap.assert_called_once_with(pkg, "更多功能与备份", scroll=True)
         device = Mock()
         device.controls.return_value = [accept, cancel]
         device.shell.side_effect = [native, native, native, native, full]
         lab.Lab.full(device, "play", "test", accept_metered=True)
-        self.assertEqual([(pkg, "打开完整功能"), (pkg, "仍然打开")],
+        self.assertEqual([(pkg, "更多功能与备份"), (pkg, "仍然打开")],
+                         [call.args for call in device.tap.call_args_list])
+        device.screen.assert_called_once_with("test", pkg)
+
+    @patch("emulator_check.time.sleep")
+    def test_full_entry_checks_the_unmetered_choice_before_opening(self, _sleep):
+        pkg = lab.PACKAGES["play"]
+        native = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.MainActivity}}"
+        full = native.replace("MainActivity", "FlowActivity")
+        open_button = ("打开扩展功能", 1, 2, 3, 4)
+        cancel = ("留在首页", 1, 4, 3, 6)
+        for items in ([open_button], [open_button, cancel, ("仍然打开", 5, 6, 7, 8)]):
+            device = Mock()
+            device.shell.return_value = native
+            device.controls.return_value = items
+            with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
+                lab.Lab.full(device, "play", "test")
+            device.tap.assert_called_once_with(pkg, "更多功能与备份", scroll=True)
+        device = Mock()
+        device.shell.side_effect = [native, native, native, full]
+        device.controls.return_value = [open_button, cancel]
+        lab.Lab.full(device, "play", "test")
+        self.assertEqual([(pkg, "更多功能与备份"), (pkg, "打开扩展功能")],
                          [call.args for call in device.tap.call_args_list])
         device.screen.assert_called_once_with("test", pkg)
 
@@ -81,7 +129,7 @@ class LabTest(unittest.TestCase):
         device.controls.return_value = [("返回独立计时", 1, 2, 3, 4)]
         device.shell.side_effect = [native, native, full]
         lab.Lab.full(device, "domestic", "check")
-        device.tap.assert_called_once_with(pkg, "打开完整功能")
+        device.tap.assert_called_once_with(pkg, "更多功能与备份", scroll=True)
         device.screen.assert_called_once_with("check", pkg)
         self.assertTrue(all(c.args == ("dumpsys", "window") for c in device.shell.call_args_list))
 
@@ -332,7 +380,13 @@ class LabTest(unittest.TestCase):
         domestic = dict(first, running=["domestic"], foreground="domestic", activity="MainActivity")
         rows = [first, play, domestic, last]
         self.assertEqual(4, lab.check_network(rows, local_entry_only=True))
-        for activity in ("FlowActivity", "LocalBreakActivity", "BlockActivity", None):
+        for activity in ("SetupActivity", "AppPickerActivity", "HistoryActivity", "RestEntryActivity", "BlockActivity"):
+            self.assertEqual(4, lab.check_network([first, play, dict(domestic, activity=activity), last],
+                                                  native_flow_only=True))
+        for activity in ("FlowActivity", "UnknownActivity", None):
+            with self.subTest(activity=activity), self.assertRaises(RuntimeError):
+                lab.check_network([first, play, dict(domestic, activity=activity), last], native_flow_only=True)
+        for activity in ("FlowActivity", "LocalBreakActivity", "BlockActivity", "RestEntryActivity", None):
             with self.subTest(activity=activity), self.assertRaises(RuntimeError):
                 lab.check_network([first, play, dict(domestic, activity=activity), last],
                                   local_entry_only=True)

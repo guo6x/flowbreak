@@ -84,6 +84,23 @@ class TrialAudit(unittest.TestCase):
             tree += (f'E: activity\n A: android:name(0x01)="com.flowbreak.app.{activity}Activity"\n'
                      f' A: android:exported(0x03)={exported}\n')
         trial.check_local_manifest(tree)
+        with self.assertRaises(RuntimeError):
+            trial.check_local_manifest(tree, native_flow=True)
+        native = tree
+        for name in ("SetupActivity", "AppPickerActivity", "HistoryActivity", "RestEntryActivity", "FlowForegroundService", "ReminderService"):
+            kind = "activity" if name.endswith("Activity") else "service"
+            native += (f'E: {kind}\n A: android:name(0x01)="com.flowbreak.app.{name}"\n'
+                       f' A: android:exported(0x03)=false\n')
+            if kind == "service":
+                native += ' A: android:foregroundServiceType(0x07)=0x40000000\n'
+        trial.check_local_manifest(native, native_flow=True)
+        for bad in (native.replace("ReminderService", "WrongService"),
+                    native.replace("0x40000000", "0x8", 1),
+                    native.replace("0x40000000", "0x8"),
+                    native.replace("AppPickerActivity", "RestEntryActivity"),
+                    native.replace("false", "true")):
+            with self.assertRaises(RuntimeError):
+                trial.check_local_manifest(bad, native_flow=True)
         for invalid in (tree.replace("uses-permission", "activity"), tree.replace("ACCESS_NETWORK_STATE", "INTERNET"),
                         tree.replace("=true", "=false"), tree.replace("FlowActivity", "MainActivity"),
                         tree.replace("=false", "=true"), tree.replace("LocalBreakActivity", "Other")):

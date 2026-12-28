@@ -150,7 +150,7 @@ export default function BlockingSettings() {
       {leave.confirming && <UnsavedChanges onSave={save} onDiscard={goBack} onCancel={leave.dismiss}
         cannotSave={cannotSave} />}
 
-      {unsupportedDevice && <div role="status" className="mb-5 p-4 rounded-2xl bg-warning/10 border border-warning/20 text-[13px] text-gray-700 leading-relaxed"><p className="font-semibold mb-1">{UNSUPPORTED_DEVICE_MESSAGE}</p>你仍可保存规则，已有配置与历史记录不会被删除。这里不会引导你继续开启权限。</div>}
+      {unsupportedDevice && <div role="status" className="mb-5 p-4 rounded-2xl bg-warning/10 border border-warning/20 text-[13px] text-gray-700 leading-relaxed"><p className="font-semibold mb-1">{UNSUPPORTED_DEVICE_MESSAGE}</p>这里保存的拦截规则与首页的自动提醒分开。历史记录仍在本机。</div>}
 
       <fieldset disabled={loading || loadFailed || saving} aria-busy={loading} className={`space-y-4 border-0 p-0 min-w-0 ${loading || loadFailed ? 'opacity-60' : ''}`}>
         <section className="card p-4 min-[360px]:p-5" aria-labelledby="blocking-limit-label">

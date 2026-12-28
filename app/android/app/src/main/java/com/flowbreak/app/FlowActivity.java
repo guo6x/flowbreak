@@ -11,7 +11,30 @@ import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class FlowActivity extends BridgeActivity {
+    // A task Intent can survive process death. A previous opt-in may not open a
+    // fresh WebView after a restart, on what may be a different network.
+    private static final String EXTRA_PROCESS = "flowbreak.extensionProcess";
+    private static final String PROCESS = java.util.UUID.randomUUID().toString();
+    private boolean requestedHere;
     private boolean routeCommitted;
+
+    static Intent requested(Context context) {
+        return new Intent(context, FlowActivity.class).putExtra(EXTRA_PROCESS, PROCESS);
+    }
+
+    static boolean requestedHere(Intent intent) {
+        return intent != null && PROCESS.equals(intent.getStringExtra(EXTRA_PROCESS));
+    }
+
+    // Capacitor's BridgeActivity inflates a layout containing the WebView before
+    // invoking load(). Gate both hooks while still calling super.onCreate once.
+    @Override public void setContentView(int layout) {
+        if (requestedHere) super.setContentView(layout);
+    }
+
+    @Override protected void load() {
+        if (requestedHere) super.load();
+    }
     private ImageView opening;
     private final Runnable reveal = () -> {
         if (opening == null || isDestroyed() || isFinishing()) return;
@@ -26,8 +49,14 @@ public class FlowActivity extends BridgeActivity {
         // CrashLogger 已在 FlowBreakApplication.onCreate 中安装，覆盖所有进程（含服务进程）
         // 必须在 super.onCreate() 之前注册, BridgeActivity 在 onCreate 中通过 bridgeBuilder.create() 创建 Bridge,
         // super.onCreate() 之后再往 builder 加 plugin 不会被包含进去
-        registerPlugin(NativeFlowPlugin.class);
-        super.onCreate(savedInstanceState);
+        requestedHere = requestedHere(getIntent());
+        if (requestedHere) registerPlugin(NativeFlowPlugin.class);
+        super.onCreate(requestedHere ? savedInstanceState : null);
+        if (!requestedHere) {
+            startActivity(MainActivity.home(this));
+            finish();
+            return;
+        }
         if (getBridge() == null || getBridge().getWebView() == null) {
             // BridgeActivity can fall back to its no-WebView layout. The timer
             // still works on devices where the system renderer is disabled.

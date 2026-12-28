@@ -33,6 +33,8 @@ export type NativeProtectionStatusName =
 
 export interface NativeProtectionStatus {
   status: NativeProtectionStatusName;
+  reminderEnabled?: boolean;
+  reminderChosen?: boolean;
   reason: string;
   coreProtectionOperational: boolean;
   strongBlockingRequested: boolean;
@@ -73,6 +75,8 @@ export interface BackupPreview {
 
 export interface NativeSettings {
   migrated?: boolean;
+  nativeSetup?: boolean;
+  reminderEnabled?: boolean;
   restored?: RestoreResult;
   limitMinutes: number;
   restDuration: number;
@@ -306,6 +310,7 @@ export interface NativeFlowPlugin {
   acknowledgeBackup(options: { id: string }): Promise<void>;
   reportReady(): Promise<void>;
   openLocalBreak(): Promise<void>;
+  openNativeHome(): Promise<void>;
   clearLocalData(): Promise<void>;
   getBuildInfo(): Promise<{
     versionName: string;

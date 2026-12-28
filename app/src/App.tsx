@@ -23,8 +23,7 @@ const Personalize = lazy(() => import('./pages/Personalize'));
 const ProfilePreferences = lazy(() => import('./pages/ProfilePreferences'));
 const Statistics = lazy(() => import('./pages/Statistics'));
 const Profile = lazy(() => import('./pages/Profile'));
-const loadRestMode = () => import('./pages/RestMode');
-const RestMode = lazy(loadRestMode);
+const RestMode = lazy(() => import('./pages/RestMode'));
 const TargetApps = lazy(() => import('./pages/TargetApps'));
 const BlockingSettings = lazy(() => import('./pages/BlockingSettings'));
 const PrivacyAndData = lazy(() => import('./pages/PrivacyAndData'));
@@ -323,14 +322,18 @@ export function AppRouter() {
           }
         } else {
           updateProfile({
+            ...(settings.nativeSetup ? { onboardingDone: true } : {}),
             sessionLimit: settings.limitMinutes,
             restDuration: settings.restDuration,
             targetApps: settings.targetApps,
             allowEmergencyUnlock: settings.allowEmergencyUnlock,
             strongBlockingEnabled: settings.strongBlockingEnabled,
           });
-          current.setMonitoring(current.profile.onboardingDone && settings.monitoringEnabled
-            && settings.targetApps.length > 0);
+          current.setMonitoring((current.profile.onboardingDone || settings.nativeSetup === true)
+            && !settings.reminderEnabled && settings.monitoringEnabled && settings.targetApps.length > 0);
+          if (settings.nativeSetup && currentRoute.current.pathname === '/onboarding') {
+            currentRoute.current.navigate('/dashboard', { replace: true });
+          }
         }
       }
       if (settings && !settings.migrated) {
@@ -350,14 +353,6 @@ export function AppRouter() {
     void hydrate();
     return () => { active = false; };
   }, [updateProfile]);
-
-  // Load the rest screen from the APK before the first tap on a blocker.
-  // This only fetches the module. The native timer starts on an explicit visit.
-  useEffect(() => {
-    if (!done || !Capacitor.isNativePlatform()) return;
-    const timer = window.setTimeout(() => { void loadRestMode().catch(() => {}); }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [done]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;

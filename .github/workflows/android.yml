@@ -304,9 +304,22 @@ jobs:
 
           for manifest in "$play_manifest" "$domestic_manifest"; do
             echo "Checking $manifest"
-            grep -q 'com.flowbreak.app.FlowForegroundService' "$manifest"
-            grep -q 'android:foregroundServiceType="specialUse"' "$manifest"
-            grep -q 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE' "$manifest"
+            python3 - "$manifest" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          android = "{http://schemas.android.com/apk/res/android}"
+          services = ET.parse(sys.argv[1]).findall("application/service")
+          for name in ("com.flowbreak.app.FlowForegroundService", "com.flowbreak.app.ReminderService"):
+              matched = [node for node in services if node.get(android + "name") == name]
+              if len(matched) != 1:
+                  sys.exit(f"Missing or duplicated service {name}")
+              node = matched[0]
+              if node.get(android + "exported") != "false" or node.get(android + "foregroundServiceType") != "specialUse":
+                  sys.exit(f"Incorrect export or service type for {name}")
+              if not any(prop.get(android + "name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                         and prop.get(android + "value", "").strip() for prop in node.findall("property")):
+                  sys.exit(f"Missing specialUse explanation for {name}")
+          PY
             grep -q 'android.permission.FOREGROUND_SERVICE"' "$manifest"
             grep -q 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE' "$manifest"
             if grep -Fq 'android.permission.INTERNET' "$manifest"; then

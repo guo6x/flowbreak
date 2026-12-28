@@ -29,6 +29,14 @@ public class BootReceiver extends BroadcastReceiver {
                     "FlowBreakPrefs",
                     Context.MODE_PRIVATE
             );
+            if (ReminderService.enabled(prefs)) {
+                try {
+                    ReminderService.launch(context);
+                } catch (RuntimeException unavailable) {
+                    Log.w("BootReceiver", "Reminder unavailable after restart");
+                }
+                return;
+            }
             boolean configured = prefs.getBoolean("serviceConfigured", false);
             boolean monitoringEnabled = prefs.getBoolean("monitoringEnabled", true);
             if (!configured || !monitoringEnabled) {

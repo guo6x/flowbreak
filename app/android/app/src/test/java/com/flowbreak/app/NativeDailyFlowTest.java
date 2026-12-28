@@ -1,0 +1,237 @@
+package com.flowbreak.app;
+
+import static org.junit.Assert.*;
+
+import android.app.AppOpsManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.TextView;
+import androidx.test.core.app.ApplicationProvider;
+import com.getcapacitor.JSObject;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBuild;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public class NativeDailyFlowTest {
+    private Context context;
+    private SharedPreferences prefs;
+
+    @Before public void reset() {
+        context = ApplicationProvider.getApplicationContext();
+        prefs = context.getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+    }
+
+    private TextView find(View view, String label) {
+        assertFalse(view instanceof WebView);
+        if (view.getVisibility() != View.VISIBLE) return null;
+        if (view instanceof TextView && label.contentEquals(((TextView) view).getText())) return (TextView) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                TextView match = find(group.getChildAt(i), label);
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
+
+    private void tap(NativePage page, String label) {
+        TextView found = find(page.page, label);
+        assertTrue(label, found instanceof Button && found.isEnabled());
+        assertTrue(found.performClick());
+    }
+
+    @Test public void setupAndHistoryStayNativeWithoutStartingMonitoringOrTheBrowser() {
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity home = host.get();
+            tap(home, "设置使用限额");
+            assertEquals(SetupActivity.class.getName(),
+                    Shadows.shadowOf(home).getNextStartedActivity().getComponent().getClassName());
+            tap(home, "本机记录");
+            assertEquals(HistoryActivity.class.getName(),
+                    Shadows.shadowOf(home).getNextStartedActivity().getComponent().getClassName());
+            assertNull(Shadows.shadowOf(home).getNextStartedService());
+        }
+        assertFalse(prefs.getBoolean("serviceConfigured", false));
+        assertFalse(ReminderService.enabled(prefs));
+    }
+
+    @Test public void iqooCanConfigureRemindersButCannotPickBlockingOrRequestOverlay() {
+        ShadowBuild.setBrand("iQOO");
+        Shadows.shadowOf(context.getSystemService(AppOpsManager.class)).setMode(
+                AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
+                context.getPackageName(), AppOpsManager.MODE_IGNORED);
+        prefs.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).apply();
+        try (var host = Robolectric.buildActivity(SetupActivity.class).setup()) {
+            SetupActivity setup = host.get();
+            assertNotNull(find(setup.page, "允许提醒通知"));
+            assertNotNull(find(setup.page, "允许使用情况访问"));
+            assertNull(find(setup.page, "允许悬浮窗"));
+            assertNull(find(setup.page, "提醒与拦截"));
+            assertNull(find(setup.page, "开启保护"));
+            tap(setup, "开启自动提醒");
+            assertNotNull(find(setup.page, "请选择 1 到 30 个应用。"));
+            assertNull(Shadows.shadowOf(setup).getNextStartedService());
+            tap(setup, "选择应用");
+            Intent next = Shadows.shadowOf(setup).getNextStartedActivity();
+            assertEquals(AppPickerActivity.class.getName(), next.getComponent().getClassName());
+            assertTrue(next.getBooleanExtra("reminder", false));
+        }
+        assertFalse(ReminderService.enabled(prefs));
+    }
+
+    @Test public void draftsSurviveRotationButDoNotEnableEitherMode() {
+        try (var activity = Robolectric.buildActivity(SetupActivity.class).setup()) {
+            SetupActivity setup = activity.get();
+            tap(setup, "只提醒");
+            tap(setup, "1 分");
+            assertNull(find(setup.page, "允许悬浮窗"));
+            activity.recreate();
+            setup = activity.get();
+            assertTrue(find(setup.page, "1 分").isSelected());
+            assertNotNull(find(setup.page, "开启自动提醒"));
+            tap(setup, "提醒与拦截");
+            assertNotNull(find(setup.page, "允许悬浮窗"));
+            assertNull(find(setup.page, "1 分"));
+            assertTrue(find(setup.page, "25 分").isSelected());
+            tap(setup, "5 分");
+            assertTrue(find(setup.page, "3 分钟").isSelected());
+            tap(setup, "5 分钟");
+            assertTrue(find(setup.page, "5 分").isSelected());
+            assertTrue(find(setup.page, "5 分钟").isSelected());
+            assertNull(Shadows.shadowOf(setup).getNextStartedService());
+        }
+        assertTrue(prefs.getAll().isEmpty());
+    }
+
+    @Test public void systemBackAndReturnKeepEditsUntilAnExplicitDiscard() {
+        try (var activity = Robolectric.buildActivity(SetupActivity.class).setup()) {
+            tap(activity.get(), "10 分");
+            activity.recreate();
+            SetupActivity setup = activity.get();
+            setup.getOnBackPressedDispatcher().onBackPressed();
+            android.app.AlertDialog prompt = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(prompt.isShowing());
+            prompt.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(setup.isFinishing());
+            assertTrue(find(setup.page, "10 分").isSelected());
+            tap(setup, "返回");
+            prompt = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(setup.isFinishing());
+        }
+        assertTrue(prefs.getAll().isEmpty());
+    }
+
+    @Test public void changingAnEnabledModeRequiresAnExplicitPause() {
+        prefs.edit().putBoolean(ReminderService.ENABLED, true).apply();
+        try (var host = Robolectric.buildActivity(SetupActivity.class).setup()) {
+            SetupActivity setup = host.get();
+            tap(setup, "提醒与拦截");
+            assertNotNull(find(setup.page, "如需切换，请先回首页暂停当前模式。"));
+            assertNull(find(setup.page, "允许悬浮窗"));
+            assertNull(find(setup.page, "只保存，暂不开启"));
+        }
+        assertTrue(ReminderService.enabled(prefs));
+        assertFalse(prefs.getBoolean("serviceConfigured", false));
+    }
+
+    private Intent request() {
+        return RestEntryActivity.intent(context).putExtra("requestToken", "pending");
+    }
+
+    private JSObject sample(long seconds) {
+        return new JSObject().put("state", "RESTING").put("restSessionId", 71L)
+                .put("restBeginRequestToken", "pending").put("restRequiredSeconds", 120)
+                .put("restRemainingSeconds", seconds).put("restClockValid", true);
+    }
+
+    @Test public void restWaitsForTheMatchingTokenALiveOwnerAndCompleteTime() {
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(0).put("restBeginRequestToken", "old"), true, true, true);
+            assertNull(find(rest.page, "完成休息"));
+            rest.render(sample(91), true, true, true);
+            assertNotNull(find(rest.page, "1:31"));
+            assertNull(find(rest.page, "完成休息"));
+            tap(rest, "深呼吸");
+            rest.render(sample(58), true, true, true);
+            assertNotNull(find(rest.page, "0:58"));
+            assertNotNull(find(rest.page, "慢慢吸气，再慢慢呼气"));
+            rest.render(sample(0), false, true, true);
+            assertNull(find(rest.page, "完成休息"));
+            rest.render(sample(0), true, false, true);
+            assertNotNull(find(rest.page, "检查使用情况访问"));
+            assertNull(find(rest.page, "完成休息"));
+            rest.render(sample(0), true, true, false);
+            assertNotNull(find(rest.page, "检查悬浮窗权限"));
+            assertNull(find(rest.page, "完成休息"));
+            rest.render(sample(0).put("restClockValid", false), true, true, true);
+            assertNull(find(rest.page, "完成休息"));
+            rest.render(sample(0).put("restCancellationPending", true), true, true, true);
+            assertNull(find(rest.page, "完成休息"));
+            rest.render(sample(0), true, true, true);
+            assertNotNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "深呼吸"));
+            assertFalse(prefs.contains("graceUntil"));
+        }
+    }
+
+    @Test public void staleConfirmationCannotConsumeANewerSessionAndResultSurvivesRecreation() {
+        Bundle saved = new Bundle();
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(1), true, true, true);
+            rest.render(sample(0).put("restSessionId", 72L)
+                    .put("interruptedRestSessionId", 71L), true, true, true);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertNotNull(find(rest.page, "本次休息中断了"));
+            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "结束本次休息"));
+            assertNull(find(rest.page, "看远处"));
+            rest.onSaveInstanceState(saved);
+        }
+        try (var next = Robolectric.buildActivity(RestEntryActivity.class, request()).create(saved)) {
+            assertNotNull(find(next.get().page, "本次休息中断了"));
+            assertNull(Shadows.shadowOf(next.get()).getNextStartedService());
+        }
+        assertFalse(prefs.contains("graceUntil"));
+    }
+
+    @Test public void restBackGoesHomeWithoutIssuingAnAccessOrCancellationRequest() {
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(16), true, true, true);
+            tap(rest, "返回首页");
+            assertEquals(MainActivity.class.getName(),
+                    Shadows.shadowOf(rest).getNextStartedActivity().getComponent().getClassName());
+            assertNull(Shadows.shadowOf(rest).getNextStartedService());
+        }
+        assertFalse(prefs.contains("graceUntil"));
+    }
+
+    @Test public void dailyHistoryUsesSecondsBeforeRoundingAndDoesNotOverstateSmallAmounts() {
+        assertEquals("0 秒", HistoryActivity.duration(0));
+        assertEquals("59 秒", HistoryActivity.duration(59));
+        assertEquals("1 分钟", HistoryActivity.duration(61));
+        assertEquals("1 小时", HistoryActivity.duration(3600));
+        assertEquals("2 小时 5 分", HistoryActivity.duration(7500));
+    }
+}

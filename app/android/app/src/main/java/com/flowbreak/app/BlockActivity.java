@@ -42,9 +42,7 @@ public class BlockActivity extends ComponentActivity {
                 finish();
                 return;
             }
-            Intent intent = new Intent(this, FlowActivity.class);
-            intent.putExtra("navigateTo", "rest");
-            startActivity(intent);
+            startActivity(RestEntryActivity.intent(this));
             finish();
         });
         prompt.onEmergencyHold(() -> {

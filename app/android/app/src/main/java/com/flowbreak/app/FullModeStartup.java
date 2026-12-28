@@ -14,7 +14,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-/** Called only after choosing the web UI or reopening an existing session. */
+/** Called only after choosing to open the extended interface. */
 final class FullModeStartup {
     private FullModeStartup() {}
 

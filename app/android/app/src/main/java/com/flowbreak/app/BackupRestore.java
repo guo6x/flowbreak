@@ -49,6 +49,9 @@ final class BackupRestore {
 
     static void requirePaused(SharedPreferences prefs) {
         boolean configured = prefs.getBoolean("serviceConfigured", false);
+        if (ReminderService.enabled(prefs) || ReminderService.running()) {
+            throw new BackupFile.Problem("请先在原生首页暂停自动提醒，再恢复备份。");
+        }
         if (prefs.getBoolean("dataErasing", false) || FlowForegroundService.isProtectionServiceRuntimeActive()
                 || (configured && prefs.getBoolean("monitoringEnabled", true))
                 || prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0) > 0
@@ -118,6 +121,7 @@ final class BackupRestore {
                 JSONArray names = profile.getJSONArray("targetApps");
                 for (int i = 0; i < names.length(); i++) apps.add(names.getString(i));
                 edit.putBoolean("monitoringEnabled", false).putBoolean("serviceConfigured", false)
+                        .remove(ReminderService.CHOICE).remove(ReminderService.ENABLED)
                         .putBoolean(PreferenceUtils.PREF_STRONG_BLOCKING_ENABLED, false)
                         .putInt("limitMinutes", profile.getInt("sessionLimit"))
                         .putInt("restDuration", profile.getInt("restDuration"))

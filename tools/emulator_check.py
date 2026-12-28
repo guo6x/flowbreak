@@ -61,7 +61,7 @@ def usage_snapshot(raw):
             "checkpointInteractionAvailable", "restCheatCancellationPending", "restBeginRequestStatus",
             "strongBlockingEnabled", "migrationVersion", "graceElapsedEnd", "graceBootCount",
             "graceDurationMs", "graceRestSessionId", "emergencyUnlockWallAt",
-            "emergencyUnlockMonotonicAt", "emergencyUnlockBoot"}
+            "emergencyUnlockMonotonicAt", "emergencyUnlockBoot", "reminderEnabled", "reminderMinutes", "nativeSetup"}
     data = {}
     for element in ET.fromstring(raw):
         key = element.get("name")
@@ -74,7 +74,7 @@ def usage_snapshot(raw):
             elif value in {"IDLE", "PERCEPTION", "COGNITION", "BLOCKED", "RESTING", "GRACE",
                            "ACCEPTED", "PENDING", "REJECTED"}:
                 data[key] = value
-        if key in ("targetApps", "restTargetApps") and element.tag == "set":
+        if key in ("targetApps", "restTargetApps", "reminderTargets") and element.tag == "set":
             data[key + "Count"] = len(element)
     return data
 
@@ -121,8 +121,11 @@ def package_uid(rows, pkg):
     return uid
 
 
-def check_network(samples, *, local_entry_only=False):
+def check_network(samples, *, local_entry_only=False, native_flow_only=False):
     require(len(samples) >= 2, "Need a baseline and at least one later sample")
+    require(not (local_entry_only and native_flow_only), "Choose one observation scope")
+    native_screens = {"MainActivity", "LocalBreakActivity", "SetupActivity", "AppPickerActivity",
+                      "HistoryActivity", "RestEntryActivity", "BlockActivity"} if native_flow_only else {"MainActivity"}
     changed = False
     exercised = set()
     require(not samples[0].get("running") and not samples[0].get("foreground"),
@@ -132,11 +135,11 @@ def check_network(samples, *, local_entry_only=False):
     # Older saved windows lack bootCount. Do not mix the two formats.
     with_boot = "bootCount" in samples[0]
     for sample in samples:
-        if local_entry_only:
+        if local_entry_only or native_flow_only:
             require(with_boot, "Local entry comparison requires a boot counter")
             if sample.get("foreground"):
-                require(sample.get("activity") == "MainActivity",
-                        "Expected only the local launcher in foreground samples")
+                require(sample.get("activity") in native_screens,
+                        "Unexpected foreground activity in local samples")
             else:
                 require(sample.get("activity") is None, "Unexpected activity without foreground app")
         if with_boot or "bootCount" in sample:
@@ -261,7 +264,7 @@ def focused_screen(windows, pkg):
     """Only report known FlowBreak activities. Never record unrelated window titles."""
     focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
     match = re.search(r"\bu\d+\s+" + re.escape(pkg)
-                      + r"/(?:com\.flowbreak\.app)?\.(Main|LocalBreak|Flow|Block)Activity(?=[}\s])", focus)
+                      + r"/(?:com\.flowbreak\.app)?\.(Main|LocalBreak|Flow|Block|AppPicker|Setup|History|RestEntry)Activity(?=[}\s])", focus)
     return match[1] + "Activity" if match else None
 
 
@@ -354,9 +357,11 @@ class Lab:
             "--device", "pixel_2", stdin=b"no\n", env=self.env, timeout=100)
         self.assert_local()
         cfg = self.avd / "config.ini"
-        values = {"hw.lcd.width": 720, "hw.lcd.height": 1520, "hw.lcd.density": 293,
+        # The SDK defaults to 10 GiB even for the stripped-down lab. Only
+        # shrink NEW disposable data images, never resize an existing AVD.
+        values = {"disk.dataPartition.size": "4G", "hw.lcd.width": 720, "hw.lcd.height": 1520, "hw.lcd.density": 293,
                   "showDeviceFrame": "no", "hw.keyboard": "yes", "hw.camera.back": "none",
-                  "hw.camera.front": "none"}
+                  "hw.camera.front": "none", "hw.audioInput": "no"}
         lines = [s for s in cfg.read_text().splitlines() if s.partition("=")[0].strip() not in values]
         cfg.write_text("\n".join(lines + [f"{k}={v}" for k, v in values.items()]) + "\n")
 
@@ -626,12 +631,12 @@ class Lab:
         raise RuntimeError(f"Could not identify one visible button: {label}")
 
     def full(self, channel, label, *, accept_metered=False):
-        """Deliberately opt in to the WebView on a fresh, disposable image."""
+        """Open the extension on a lab image. A metered prompt needs explicit opt-in."""
         self.identity()
         pkg = PACKAGES[channel]
         require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
                 "Start on the local first screen")
-        self.tap(pkg, "打开完整功能")
+        self.tap(pkg, "更多功能与备份", scroll=True)
         checked_prompt = False
         for _ in range(24):
             current = focused_screen(self.shell("dumpsys", "window"), pkg)
@@ -640,8 +645,14 @@ class Lab:
             if current == "MainActivity" and not checked_prompt:
                 checked_prompt = True
                 buttons = [row[0] for row in self.controls(pkg)]
-                if "仍然打开" in buttons:
-                    require(buttons.count("仍然打开") == buttons.count("先用独立计时") == 1,
+                if "打开扩展功能" in buttons:
+                    require(buttons.count("打开扩展功能") == buttons.count("留在首页") == 1
+                            and "仍然打开" not in buttons, "Ambiguous native extension choice")
+                    require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                            "No longer on the native extension choice")
+                    self.tap(pkg, "打开扩展功能")
+                elif "仍然打开" in buttons:
+                    require(buttons.count("仍然打开") == buttons.count("留在首页") == 1,
                             "Ambiguous metered data confirmation")
                     require(accept_metered, "Metered data confirmation required on this emulator")
                     require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
@@ -652,6 +663,61 @@ class Lab:
             raise RuntimeError("Full activity did not appear")
         time.sleep(5)
         self.screen(label, pkg)
+
+    def native_setup(self, channel, label, *, reminder):
+        """Choose the system Clock on a fresh lab image. Never grant overlay in reminder mode."""
+        self.identity()
+        pkg = PACKAGES[channel]
+        require(self.shell("wm", "size").splitlines()[-1].endswith("720x1520"), "Use lab display size")
+        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                "Expected the native launcher")
+        buttons = [row[0] for row in self.controls(pkg)]
+        restricted = "设置自动提醒" in buttons
+        entry = "设置自动提醒" if restricted else "设置使用限额"
+        require(buttons.count(entry) == 1 and not (restricted and "设置使用限额" in buttons)
+                and not any(key in buttons for key in ("继续休息", "调整设置", "暂停提醒", "暂停保护")),
+                "Expected an unconfigured native launcher")
+        require(reminder or not restricted, "Blocking is not offered on this image")
+        self.tap(pkg, entry)
+        if reminder and not restricted:
+            self.tap(pkg, "只提醒")
+        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "SetupActivity",
+                "Setup not focused")
+        self.tap(pkg, "选择应用", scroll=True)
+        self.tap(pkg, "Clock", scroll=True)
+        self.tap(pkg, "选好了 · 1", scroll=True)
+        self.tap(pkg, "1 分" if reminder else "5 分", scroll=True)
+        if not reminder:
+            self.tap(pkg, "2 分钟", scroll=True)
+        self.foreground(pkg)
+        self.shell("input", "swipe", "511", "1180", "511", "365", "390")
+        time.sleep(0.8)
+        start = "开启自动提醒" if reminder else "开启保护"
+        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "SetupActivity",
+                "Unexpected foreground, no lab permissions granted")
+        require([row[0] for row in self.controls(pkg)].count(start) == 1,
+                "Expected the activation button for the chosen mode before AppOps")
+        self.foreground(pkg)
+        self.shell("appops", "set", pkg, "GET_USAGE_STATS", "allow")
+        if not reminder:
+            self.shell("appops", "set", pkg, "SYSTEM_ALERT_WINDOW", "allow")
+        if self.api >= 33:
+            self.shell("pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS")
+        self.tap(pkg, start, scroll=True)
+        time.sleep(2)
+        state = self.sample(channel, label)
+        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                "Activation did not return home")
+        if reminder:
+            require(state.get("reminderEnabled") and state.get("reminderTargetsCount") == 1
+                    and state.get("reminderMinutes") == 1 and state.get("monitoringEnabled") is False,
+                    "Incorrect reminder selection")
+        else:
+            require(not state.get("reminderEnabled") and state.get("monitoringEnabled")
+                    and state.get("serviceConfigured") and state.get("targetAppsCount") == 1
+                    and state.get("limitMinutes") == 5 and state.get("restDuration") == 120,
+                    "Incorrect protection selection")
+        print("Native setup saved via lab AppOps. Check actual service and delivery separately.")
 
     def setup(self, channel, label):
         """For an isolated, English SDK image with no preexisting setup, no system-wide edits."""
@@ -781,14 +847,14 @@ class Lab:
         print("Observed stage times (ms)", check_timeline(samples))
         print("Check presence and legibility of the two alerts and blocker in the three screenshots.")
 
-    def verify_network(self, label, *, local_entry_only=False):
+    def verify_network(self, label, *, local_entry_only=False, native_flow_only=False):
         data = (self.receipts / "network.jsonl").read_text(encoding="utf-8").splitlines()
         samples = [row for row in map(json.loads, data) if row["label"].startswith(label + "-")]
         require(samples and samples[0]["label"] == label + "-baseline"
                 and samples[-1]["label"] == label + "-end", "Missing baseline or end sample")
         require(len({s["label"] for s in samples}) == len(samples), "Use a fresh observation label")
         require(all(s.get("api") == self.api for s in samples), "Evidence for a different emulator API")
-        count = check_network(samples, local_entry_only=local_entry_only)
+        count = check_network(samples, local_entry_only=local_entry_only, native_flow_only=native_flow_only)
         print("No app UID bytes or packets observed in", count, "samples with positive control")
 
     def foreground(self, pkg, overlay=None):
@@ -830,7 +896,7 @@ class Lab:
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("command", choices=["start", "boot", "stop", "remove", "install", "launch", "full", "instrument", "sample", "network", "performance", "clock", "setup", "observe", "interrupt", "verify-network", "status"])
+    cli.add_argument("command", choices=["start", "boot", "stop", "remove", "install", "launch", "full", "instrument", "sample", "network", "performance", "clock", "setup", "native-setup", "reminder-setup", "observe", "interrupt", "verify-network", "status"])
     cli.add_argument("--api", type=int, required=True, choices=range(24, 37))
     cli.add_argument("--port", type=int, default=5574)
     cli.add_argument("--tag", choices=["default", "google_apis", "google_apis_playstore"])
@@ -842,11 +908,15 @@ def main():
     cli.add_argument("--label", default="launch")
     cli.add_argument("--local-entry-only", action="store_true",
                      help="Require both channels at the native launcher during verify-network")
+    cli.add_argument("--native-flow-only", action="store_true",
+                     help="Require known native screens during verify-network, including setup and guided rest")
     cli.add_argument("--accept-metered", action="store_true",
                      help="Confirm potential system downloads on this disposable emulator only")
     args = cli.parse_args()
     if args.accept_metered and args.command != "full":
         cli.error("--accept-metered only applies to full")
+    if args.native_flow_only and (args.local_entry_only or args.command != "verify-network"):
+        cli.error("--native-flow-only requires verify-network without --local-entry-only")
     if args.local_entry_only and args.command != "verify-network":
         cli.error("--local-entry-only only applies to verify-network")
     lab = Lab(args.api, args.port, args.tag)
@@ -867,6 +937,8 @@ def main():
         lab.instrument(args.channel, args.source)
     elif args.command == "clock":
         lab.clock()
+    elif args.command in ("native-setup", "reminder-setup"):
+        lab.native_setup(args.channel, args.label, reminder=args.command == "reminder-setup")
     elif args.command == "setup":
         lab.setup(args.channel, args.label)
     elif args.command == "full":
@@ -876,7 +948,7 @@ def main():
     elif args.command == "observe":
         lab.observe(args.channel, args.label)
     elif args.command == "verify-network":
-        lab.verify_network(args.label, local_entry_only=args.local_entry_only)
+        lab.verify_network(args.label, local_entry_only=args.local_entry_only, native_flow_only=args.native_flow_only)
     elif args.command == "sample":
         lab.sample(args.channel, args.label)
     elif args.command == "network":

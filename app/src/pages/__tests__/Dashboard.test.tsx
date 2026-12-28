@@ -23,6 +23,7 @@ vi.mock("../../backend/nativeFlow", () => ({
     getUsageStats: vi.fn().mockResolvedValue({ screenTimeSeconds: 0 }),
     saveDailyReflection: vi.fn(),
     openLocalBreak: vi.fn().mockResolvedValue(undefined),
+    openNativeHome: vi.fn().mockResolvedValue(undefined),
     getProtectionStatus: vi.fn(),
     saveSettings: vi.fn().mockResolvedValue(undefined),
     startService: vi.fn().mockResolvedValue(undefined),
@@ -146,6 +147,36 @@ describe("Dashboard", () => {
     vi.mocked(NativeFlow.saveSettings).mockReset().mockResolvedValue(undefined);
     vi.mocked(NativeFlow.startService).mockReset().mockResolvedValue(undefined);
     vi.mocked(NativeFlow.stopService).mockReset().mockResolvedValue(undefined);
+  });
+
+  it("自动提醒独立显示，不把开启意图当作保护正常，也不触发拦截或正式休息", async () => {
+    mockIsNative = true;
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      reminderEnabled: true, status: "PAUSED", monitoringEnabled: false, coreProtectionOperational: false,
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText("已选择自动提醒")).toBeInTheDocument();
+    expect(screen.queryByText("开启保护")).toBeNull();
+    expect(screen.queryByText("开始休息")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "回到首页管理提醒" }));
+    expect(NativeFlow.openNativeHome).toHaveBeenCalledTimes(1);
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
+  });
+
+  it("提醒暂停后仍回首页管理，不引导开启悬浮窗", async () => {
+    mockIsNative = true;
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      reminderEnabled: false, reminderChosen: true, monitoringEnabled: false,
+      status: "UNCONFIGURED", coreProtectionOperational: false,
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText("自动提醒已暂停")).toBeInTheDocument();
+    expect(screen.queryByText("去授权")).toBeNull();
+    expect(screen.queryByText("开启保护")).toBeNull();
+    expect(screen.queryByText("开始休息")).toBeNull();
+    expect(screen.getByRole("button", { name: "回到首页管理提醒" })).toBeInTheDocument();
   });
 
   it("渲染暂停按钮", () => {
@@ -326,8 +357,8 @@ describe("Dashboard", () => {
     mockUnsupported = true;
     renderDashboard({ isMonitoring: true, blockState: "IDLE" });
     expect(screen.getAllByText("设备不支持").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("当前版本暂不支持在此设备上开启保护").length).toBeGreaterThanOrEqual(1);
-    const button = screen.getByRole("button", { name: "当前版本暂不支持在此设备上开启保护" });
+    expect(screen.getAllByText("这台设备暂不支持自动拦截").length).toBeGreaterThanOrEqual(1);
+    const button = screen.getByRole("button", { name: "这台设备暂不支持自动拦截" });
     expect(button).toBeDisabled();
     expect(screen.queryByText("开始休息")).toBeNull();
     const local = screen.getByRole("button", { name: /独立计时与后台检查/ });
@@ -641,7 +672,7 @@ describe("Dashboard", () => {
       }));
       renderDashboard();
 
-      expect(await screen.findByRole("button", { name: "当前版本暂不支持在此设备上开启保护" })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: "这台设备暂不支持自动拦截" })).toBeDisabled();
       expect(screen.queryByRole("button", { name: "去授权" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "检查权限" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "恢复保护" })).not.toBeInTheDocument();

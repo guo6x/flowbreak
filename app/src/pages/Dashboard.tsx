@@ -332,6 +332,10 @@ export default function Dashboard() {
   const { isNative, permissions, checking: checkingPermissions, error: permissionError } = useNativePermissions();
   const [nativeProtectionStatus, setNativeProtectionStatus] = useState<NativeProtectionStatus | null>(null);
   const noTargetApps = profile.targetApps.length === 0;
+  const reminders = isNative && nativeProtectionStatus?.reminderEnabled === true;
+  const remindersPaused = isNative && !reminders && nativeProtectionStatus?.reminderChosen === true;
+  const reminderMode = reminders || remindersPaused;
+  const [homeError, setHomeError] = useState(false);
   const unsupportedDevice = isNative && (
     permissions.unsupportedDevice === true
     || nativeProtectionStatus?.status === 'UNSUPPORTED'
@@ -690,7 +694,22 @@ export default function Dashboard() {
 
       {summaryError ? <p className="-mt-2 mb-4 text-[12px] text-gray-500" role="status">今日计数暂未读取成功，稍后会自动重试。</p> : null}
 
-      <div className="card p-4 min-[360px]:p-5 mb-4">
+      {isNative && (unsupportedDevice || reminderMode) && (
+        <div className="card p-4 mb-4">
+          <h2 className="text-[16px] font-semibold">{reminders ? '已选择自动提醒' : remindersPaused ? '自动提醒已暂停' : '可以试用自动提醒'}</h2>
+          <p className="text-[14px] leading-relaxed mt-1 text-gray-600">
+            {reminders ? '只提醒模式不拦截应用，也不计入上方统计。请在首页查看运行状态。'
+              : remindersPaused ? '只提醒无需悬浮窗。回到首页即可调整时长、选择应用或重新开启。'
+              : '按所选应用的使用时长发通知。后台受限时，提醒可能延迟。'}
+          </p>
+          <button type="button" className="btn-primary w-full mt-3"
+            onClick={() => { void NativeFlow.openNativeHome().catch(() => setHomeError(true)); }}>
+            回到首页管理提醒
+          </button>
+          {homeError && <p role="alert" className="text-sm text-error mt-2">请通过系统返回键回到首页。</p>}
+        </div>
+      )}
+      {!reminderMode && <div className="card p-4 min-[360px]:p-5 mb-4">
         <ProtectionStatusCard
           now={now}
           isNative={isNative}
@@ -721,12 +740,12 @@ export default function Dashboard() {
             aria-busy={operationBusy}
           >
             {!unsupportedDevice && (monitoringIntent ? <Pause size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />)}
-            {unsupportedDevice ? '设备暂不支持保护' : toggling ? (monitoringIntent ? '正在暂停…' : '正在开启…') : (monitoringIntent ? '暂停保护' : '开启保护')}
+            {unsupportedDevice ? '自动拦截暂不可用' : toggling ? (monitoringIntent ? '正在暂停…' : '正在开启…') : (monitoringIntent ? '暂停保护' : '开启保护')}
           </button>
         )}
-      </div>
+      </div>}
 
-      {unsupportedDevice ? <LocalBreakLink /> : (
+      {unsupportedDevice || reminderMode ? <LocalBreakLink /> : (
         <button
           onClick={() => navigate('/rest')}
           className="rest-action w-full rounded-[20px] bg-[#dcefe3] text-primary-dark flex items-center gap-3 px-4 py-4 text-left mb-4"

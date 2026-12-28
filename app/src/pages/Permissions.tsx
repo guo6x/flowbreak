@@ -170,7 +170,7 @@ export default function Permissions() {
           <div className="card mb-6 overflow-hidden">
             <div className="px-5 pt-5 pb-1 text-[15px] font-semibold">已有设置会保留</div>
             <p className="px-5 pt-1 pb-4 text-[14px] leading-relaxed text-gray-600" role="alert">
-              保护不会在这台设备上启动。已有的应用列表、限额和历史记录都保存在本机，无需继续开启权限。
+              已有拦截规则和历史记录仍在本机。自动提醒只需使用情况访问和通知，请在本机首页设置。
             </p>
             <button type="button" className="w-full border-t border-gray-100 min-h-12 text-primary font-semibold"
               onClick={() => navigate('/help', { state: { fromPermissions: true } })}>查看使用指南和支持范围</button>
@@ -303,7 +303,7 @@ export default function Permissions() {
         {/* Bottom buttons */}
         <div className="mt-auto flex flex-col gap-3 pt-3">
           {unsupportedDevice ? (
-            <button disabled aria-label={UNSUPPORTED_DEVICE_MESSAGE} className="btn-primary w-full disabled:opacity-50">此设备暂不支持保护</button>
+            <button disabled aria-label={UNSUPPORTED_DEVICE_MESSAGE} className="btn-primary w-full disabled:opacity-50">自动拦截暂不可用</button>
           ) : (
             <button onClick={() => returning ? navigate('/dashboard', { replace: true }) : navigate('/personalize')}
               disabled={!canProceed} className="btn-primary w-full disabled:opacity-50">

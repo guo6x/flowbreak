@@ -73,6 +73,8 @@ public class NativeFlowPlugin extends Plugin {
         result.put("monitoringEnabled", preferences.getBoolean("monitoringEnabled", true));
         result.put("targetApps", apps);
         result.put("channel", BuildConfig.CHANNEL);
+        result.put("nativeSetup", preferences.getBoolean("nativeSetup", false));
+        result.put("reminderEnabled", ReminderService.enabled(preferences));
         return result;
     }
 
@@ -144,6 +146,7 @@ public class NativeFlowPlugin extends Plugin {
      */
     private boolean rejectMonitoringActivation(PluginCall call, boolean requested, int targetCount) {
         if (!requested) return false;
+        if (usesReminders(call)) return true;
         ProtectionPrerequisiteGate.Result prerequisites = permissions.evaluateCorePrerequisites(
                 true,
                 targetCount
@@ -216,7 +219,7 @@ public class NativeFlowPlugin extends Plugin {
         if (launchChecked) return;
         try {
             SharedPreferences current = prefs();
-            if (current.contains(BackupRestore.PREPARED) || BackupRestore.BUSY.get()) {
+            if (ReminderService.enabled(current) || current.contains(BackupRestore.PREPARED) || BackupRestore.BUSY.get()) {
                 // A subsequent foreground visit may complete the recovery.
                 return;
             }
@@ -256,6 +259,22 @@ public class NativeFlowPlugin extends Plugin {
 
     @PluginMethod public void checkPermissions(PluginCall call) {
         call.resolve(permissions.permissionState());
+    }
+
+    @PluginMethod public void openNativeHome(PluginCall call) {
+        dispatchRestResult(() -> {
+            android.app.Activity host = getActivity();
+            if (host == null || host.isFinishing() || host.isDestroyed()) {
+                call.reject("请回到 FlowBreak 后重试。");
+                return;
+            }
+            try {
+                host.startActivity(MainActivity.home(host));
+                call.resolve();
+            } catch (RuntimeException unavailable) {
+                call.reject("暂时无法打开首页。", unavailable);
+            }
+        });
     }
 
     @PluginMethod public void openLocalBreak(PluginCall call) {
@@ -311,9 +330,9 @@ public class NativeFlowPlugin extends Plugin {
     // ==================== Service Control ====================
 
     @PluginMethod public void startService(PluginCall call) {
-        if (restoring(call)) return;
+        if (restoring(call) || usesReminders(call)) return;
         if (!permissions.isProtectionRuntimeAvailable()) {
-            call.reject("PROTECTION_PREREQUISITE_UNSUPPORTED_DEVICE: 当前设备暂不支持自动保护。");
+            call.reject("PROTECTION_PREREQUISITE_UNSUPPORTED_DEVICE: 当前设备暂不支持自动拦截，可在首页设置自动提醒。");
             return;
         }
         try {
@@ -336,6 +355,7 @@ public class NativeFlowPlugin extends Plugin {
             SharedPreferences.Editor editor = prefs().edit()
                     .putBoolean("serviceConfigured", true)
                     .putBoolean("monitoringEnabled", monitoringEnabled);
+            if (monitoringEnabled) editor.remove(ReminderService.CHOICE);
             if (call.getData().has("limitMinutes")) {
                 editor.putInt("limitMinutes", Math.max(1, call.getInt("limitMinutes", 25)));
             }
@@ -360,10 +380,16 @@ public class NativeFlowPlugin extends Plugin {
         }
     }
 
+    private boolean usesReminders(PluginCall call) {
+        if (!ReminderService.enabled(prefs()) && !ReminderService.running()) return false;
+        call.reject("请先在首页暂停自动提醒，再使用拦截保护或引导休息。");
+        return true;
+    }
+
     @PluginMethod public void beginRest(PluginCall call) {
-        if (restoring(call)) return;
+        if (restoring(call) || usesReminders(call)) return;
         if (!permissions.isProtectionRuntimeAvailable()) {
-            call.reject("UNSUPPORTED_DEVICE: 当前设备仅支持独立休息计时。");
+            call.reject("UNSUPPORTED_DEVICE: 当前设备可在首页设置自动提醒或使用独立计时。");
             return;
         }
         String beginRequestToken = null;
@@ -487,82 +513,7 @@ public class NativeFlowPlugin extends Plugin {
 
     @PluginMethod public void getProtectionStatus(PluginCall call) {
         try {
-            SharedPreferences preferences = prefs();
-            Set<String> targets = PreferenceUtils.getMigratedTargetApps(preferences);
-            boolean monitoringEnabled = preferences.getBoolean("monitoringEnabled", true);
-            int limitMinutes = Math.max(1, preferences.getInt("limitMinutes", 25));
-            FlowForegroundService.RuntimeConfigurationMatch runtimeConfigurationMatch =
-                    FlowForegroundService.compareRuntimeConfiguration(
-                            targets,
-                            monitoringEnabled,
-                            limitMinutes
-                    );
-            ProtectionRuntimeHealthEvaluator.Result runtimeHealth =
-                    FlowForegroundService.getCurrentProtectionRuntimeHealth();
-            long currentHeartbeatWall = FlowForegroundService.getLastCompletedMonitorTickWallMs();
-            long currentHeartbeatElapsed = runtimeHealth.lastCompletedMonitorTickElapsedMs;
-            long nowElapsed = runtimeHealth.nowElapsedMs;
-            JSObject permissionState = permissions.permissionState();
-            boolean supportedRuntime = permissionState.optBoolean("protectionRuntimeAvailable", false);
-            boolean hasUsageStats = permissionState.optBoolean("hasUsageStats");
-            boolean hasOverlay = permissionState.optBoolean("hasOverlay");
-            boolean serviceRuntimeActive = runtimeHealth.serviceRuntimeActive;
-            boolean monitorThreadAlive = runtimeHealth.monitorThreadAlive;
-            boolean strongRequested = PreferenceUtils.isStrongBlockingEnabled(
-                    preferences, "domestic".equals(BuildConfig.CHANNEL)
-            );
-            boolean accessibilityEnabledInSettings = permissionState.optBoolean("hasAccessibility");
-            boolean accessibilityRuntimeConnected = AccessibilityRuntimeState.isConnected();
-            ProtectionStatusEvaluator.Result status = ProtectionStatusEvaluator.evaluate(
-                    new ProtectionStatusEvaluator.Input(
-                            preferences.getBoolean("serviceConfigured", false),
-                            monitoringEnabled,
-                            supportedRuntime,
-                            !targets.isEmpty(),
-                            runtimeConfigurationMatch.targetSetMatchesPersisted,
-                            runtimeConfigurationMatch.monitoringEnabledMatchesPersisted,
-                            runtimeConfigurationMatch.runtimeLimitMinutesMatchesPersisted,
-                            hasUsageStats,
-                            hasOverlay,
-                            serviceRuntimeActive,
-                            monitorThreadAlive,
-                            currentHeartbeatElapsed,
-                            nowElapsed,
-                            strongRequested,
-                            accessibilityEnabledInSettings,
-                            accessibilityRuntimeConnected,
-                            runtimeHealth.integrityFailureReason
-                    ),
-                    runtimeHealth
-            );
-            JSObject result = new JSObject();
-            result.put("status", status.status.name());
-            result.put("reason", status.reason);
-            result.put("coreProtectionOperational", status.coreProtectionOperational);
-            result.put("strongBlockingRequested", status.strongBlockingRequested);
-            result.put("strongBlockingOperational", status.strongBlockingOperational);
-            result.put("strongBlockingDegradedReason", status.strongBlockingDegradedReason);
-            result.put("monitoringConfigured", preferences.getBoolean("serviceConfigured", false));
-            result.put("monitoringEnabled", monitoringEnabled);
-            result.put("targetCount", targets.size());
-            result.put("runtimeTargetsMatchPersisted",
-                    runtimeConfigurationMatch.targetSetMatchesPersisted);
-            result.put("runtimeMonitoringEnabledMatchesPersisted",
-                    runtimeConfigurationMatch.monitoringEnabledMatchesPersisted);
-            result.put("runtimeLimitMinutesMatchesPersisted",
-                    runtimeConfigurationMatch.runtimeLimitMinutesMatchesPersisted);
-            result.put("serviceRuntimeActive", serviceRuntimeActive);
-            result.put("monitorThreadAlive", monitorThreadAlive);
-            result.put("heartbeatFresh", status.runtimeHealth.heartbeatFresh);
-            result.put("currentServiceHeartbeatAt", currentHeartbeatWall);
-            result.put("currentServiceHeartbeatElapsedMs", currentHeartbeatElapsed);
-            result.put("coreRuntimeHealthReason", status.runtimeHealth.reason);
-            result.put("coreRuntimeHealthCheckedAtElapsedMs", status.runtimeHealth.nowElapsedMs);
-            result.put("accessibilityEnabledInSettings", accessibilityEnabledInSettings);
-            result.put("accessibilityRuntimeConnected", accessibilityRuntimeConnected);
-            result.put("protectionRuntimeAvailable", supportedRuntime);
-            result.put("permissions", permissionState);
-            call.resolve(result);
+            call.resolve(NativeFlowServiceController.protectionStatus(prefs(), permissions));
         } catch (Exception error) {
             call.reject("读取保护状态失败", error);
         }
@@ -1004,7 +955,7 @@ public class NativeFlowPlugin extends Plugin {
 
     private boolean rejectUnsupportedPermissionRequest(PluginCall call) {
         if (permissions.isProtectionRuntimeAvailable()) return false;
-        call.reject("这台设备暂不支持自动保护，无需额外授权。");
+        call.reject("这台设备暂不支持自动拦截，可在首页设置自动提醒。");
         return true;
     }
 

@@ -1,12 +1,10 @@
 package com.flowbreak.app;
 
-import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.KeyguardManager;
 import android.app.Service;
 import android.app.usage.UsageStatsManager;
-import android.content.pm.ServiceInfo;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -25,7 +23,6 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.Log;
 import androidx.annotation.Nullable;
-import androidx.core.app.ServiceCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import java.util.ArrayList;
@@ -397,7 +394,8 @@ public class FlowForegroundService extends Service {
             return keepRest ? START_STICKY : START_NOT_STICKY;
         }
 
-        if (NativeFlowPermissionManager.isUnsupportedDevice()) {
+        if (NativeFlowPermissionManager.isUnsupportedDevice()
+                || ReminderService.enabled(stateStore.preferences()) || ReminderService.running()) {
             Log.w("FlowForegroundService",
                     NativeFlowPermissionManager.UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING);
             if (ACTION_BEGIN_REST.equals(action)) {
@@ -988,35 +986,12 @@ public class FlowForegroundService extends Service {
                 && currentState == BlockStateMachine.State.RESTING;
     }
 
-    /**
-     * Promote this service to foreground with the explicit special-use type.
-     *
-     * Android 14 (API 34) requires the foreground service type to be passed
-     * at runtime; older versions keep the original two-argument behaviour.
-     * The merged manifests for both Play and Domestic channels declare
-     * foregroundServiceType="specialUse" and the matching
-     * FOREGROUND_SERVICE_TYPE_SPECIAL_USE permission, which CI verifies
-     * after every build.
-     */
-    // Android Lint may associate this call with the wrong service declaration
-    // when services are split across source-set manifests. The merged manifests
-    // are verified in CI to contain foregroundServiceType="specialUse".
-    @SuppressLint("ForegroundServiceType")
     private void promoteToForeground() {
         notificationController.invalidateNotification();
         Notification notification = notificationController.buildServiceNotification(
                 new FlowNotificationController.State(null, 0L, 0L, 0, true, false, false));
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                    this,
-                    FlowNotificationController.SERVICE_NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            );
-        } else {
-            startForeground(FlowNotificationController.SERVICE_NOTIFICATION_ID, notification);
-        }
+        FlowNotificationController.promote(this, FlowNotificationController.SERVICE_NOTIFICATION_ID, notification);
     }
 
     private FlowNotificationController.State snapshot() {
@@ -4766,10 +4741,11 @@ public class FlowForegroundService extends Service {
             overlayController.dismissAll();
             return;
         }
-        Intent intent = new Intent(this, FlowActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        intent.putExtra("navigateTo", "rest");
-        startActivity(intent);
+        try {
+            startActivity(RestEntryActivity.intent(this));
+        } catch (RuntimeException unavailable) {
+            alert("该休息了", "请回到 FlowBreak 开始休息。");
+        }
     }
 
     @Nullable @Override public IBinder onBind(Intent intent) { return null; }

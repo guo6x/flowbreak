@@ -186,6 +186,7 @@ public final class NativeFlowDataManager {
             if (BackupRestore.PREPARED.equals(entry.getKey()) || BackupRestore.PROFILE.equals(entry.getKey())
                     || FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN.equals(entry.getKey())
                     || LocalBreakTimer.isTimerKey(entry.getKey())
+                    || entry.getKey().startsWith("reminder") || "nativeSetup".equals(entry.getKey())
                     || LocalBreakActivity.LOCAL_FIRST.equals(entry.getKey())
                     || LocalBreakActivity.FULL_MODE.equals(entry.getKey())
                     || "pendingInterruptedRest".equals(entry.getKey()) || "pendingNavigation".equals(entry.getKey())) continue;
@@ -351,19 +352,22 @@ public final class NativeFlowDataManager {
      */
     public void clearLocalData(SharedPreferences prefs, NativeFlowServiceController serviceController) throws Exception {
         if (!prefs.edit()
-                .putBoolean("dataErasing", true)
+                .putBoolean("dataErasing", true).putBoolean(ReminderService.ENABLED, false)
                 .putBoolean("monitoringEnabled", false)
                 .putBoolean("serviceConfigured", false)
                 .commit()) {
             throw new IllegalStateException("无法准备本地数据清除");
         }
         try {
+            ReminderService.stop(context);
             FlowForegroundService.invalidateForDataClear();
             serviceController.stopService();
+            LocalTraffic.remember(null);
             FlowRepository.get(context).clearAllBlocking();
             deleteRecursively(new File(context.getCacheDir(), "exports"));
             deleteRecursively(new File(context.getCacheDir(), "crashes"));
-            if (!prefs.edit().clear().commit()) {
+            boolean cleared = prefs.edit().clear().commit();
+            if (!cleared) {
                 throw new IllegalStateException("无法完成本地数据清除");
             }
         } catch (Exception error) {

@@ -9,7 +9,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.widget.Button;
-import android.widget.CheckBox;
 import androidx.test.core.app.ApplicationProvider;
 import org.junit.Before;
 import org.junit.Test;
@@ -76,18 +75,51 @@ public class LocalBreakActivityTest {
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity host = activity.get();
             View root = host.findViewById(android.R.id.content);
-            find(root, "打开完整功能").performClick();
+            find(root, "更多功能与备份").performClick();
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
             assertNotNull(find(root, "仍然打开"));
-            find(root, "先用独立计时").performClick();
+            find(root, "留在首页").performClick();
             assertNotNull(find(root, "休息 2 分钟"));
-            find(root, "打开完整功能").performClick();
+            find(root, "更多功能与备份").performClick();
             host.getOnBackPressedDispatcher().onBackPressed();
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
-            assertNotNull(find(root, "打开完整功能"));
+            assertNotNull(find(root, "更多功能与备份"));
             assertFalse(prefs.contains(LocalBreakActivity.FULL_MODE));
             assertEquals(0, Startup.calls);
         }
+    }
+
+    @Test public void wifiPreviewAndRefreshNeverStartTheProviderEvenAfterAnEarlierOptIn() {
+        prefs.edit().putBoolean(LocalBreakActivity.FULL_MODE, true).apply();
+        setMetered(false);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            find(root, "更多功能与备份").performClick();
+            find(root, "刷新读数").performClick();
+            assertEquals(0, Startup.calls);
+            setMetered(true);
+            find(root, "打开扩展功能").performClick();
+            assertNotNull(find(root, "仍然打开"));
+            assertEquals(0, Startup.calls);
+            find(root, "留在首页").performClick();
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+        }
+    }
+
+    @Test public void counterDecreaseOrMissingSamplesNeverBecomeAZeroTrafficClaim() {
+        try {
+            LocalTraffic.remember(null);
+            assertTrue(new LocalTraffic(20, 0).display().contains("暂无"));
+            LocalTraffic.remember(new LocalTraffic(890, 120));
+            String values = new LocalTraffic(2865952, 19097).display();
+            assertTrue(values.contains("2.87 MB"));
+            assertTrue(values.contains("19.0 KB"));
+            assertTrue(new LocalTraffic(900, 100).display().contains("无法"));
+            assertTrue(new LocalTraffic(-1, 90).display().contains("暂未提供"));
+            LocalTraffic.remember(new LocalTraffic(1, -1));
+            assertTrue(new LocalTraffic(300, 400).display().contains("暂无"));
+        } finally { LocalTraffic.remember(null); }
     }
 
     @Test public void firstTapDoesNotSwitchWindowDuringWebViewStartup() {
@@ -95,14 +127,15 @@ public class LocalBreakActivityTest {
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity host = activity.get();
             View root = host.findViewById(android.R.id.content);
-            find(root, "打开完整功能").performClick();
+            find(root, "更多功能与备份").performClick();
+            find(root, "打开扩展功能").performClick();
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
-            assertNotNull(find(root, "返回独立计时"));
+            assertNotNull(find(root, "返回首页"));
             assertFalse(host.isFinishing());
         }
     }
 
-    @Test public void freshInstallWaitsForExplicitChoiceAndIgnoresExternalNavigation() {
+    @Test public void freshInstallWaitsForTwoExplicitChoicesAndIgnoresExternalNavigation() {
         setMetered(false);
         Intent incoming = new Intent(context, MainActivity.class).putExtra("navigateTo", "rest");
         try (var activity = Robolectric.buildActivity(MainActivity.class, incoming).setup()) {
@@ -113,19 +146,25 @@ public class LocalBreakActivityTest {
             assertFalse(prefs.contains("pendingNavigation"));
             assertEquals(0, Startup.calls);
             assertNull(find(root, "如何设置系统应用限额"));
-            find(root, "打开完整功能").performClick();
+            find(root, "更多功能与备份").performClick();
+            find(root, "打开扩展功能").performClick();
             assertEquals(1, Startup.calls);
             Startup.complete.accept(true);
             Intent next = Shadows.shadowOf(launcher).getNextStartedActivity();
             assertEquals(FlowActivity.class.getName(), next.getComponent().getClassName());
             assertFalse(next.hasExtra("navigateTo"));
-            assertTrue(launcher.isFinishing());
-            // A broken or obsolete WebView may never reach the first usable route.
-            assertFalse(launcher.openExistingSession(prefs));
+            assertTrue(FlowActivity.requestedHere(next));
+            assertFalse(launcher.isFinishing());
         }
         prefs.edit().putBoolean(LocalBreakActivity.FULL_MODE, true).apply();
         setMetered(true);
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            assertEquals(1, Startup.calls);
+            assertNull(Shadows.shadowOf(activity.get()).getNextStartedActivity());
+            View root = activity.get().findViewById(android.R.id.content);
+            find(root, "更多功能与备份").performClick();
+            assertEquals(1, Startup.calls);
+            find(root, "仍然打开").performClick();
             assertEquals(2, Startup.calls);
             Startup.complete.accept(true);
             assertEquals(FlowActivity.class.getName(),
@@ -138,19 +177,22 @@ public class LocalBreakActivityTest {
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity host = activity.get();
             View root = host.findViewById(android.R.id.content);
-            Button open = find(root, "打开完整功能");
+            find(root, "更多功能与备份").performClick();
+            Button open = find(root, "打开扩展功能");
             open.performClick();
             open.performClick();
             assertEquals(1, Startup.calls);
             Consumer<Boolean> stale = Startup.complete;
-            find(root, "返回独立计时").performClick();
-            find(root, "打开完整功能").performClick();
+            find(root, "返回首页").performClick();
+            find(root, "更多功能与备份").performClick();
+            find(root, "打开扩展功能").performClick();
             assertEquals(2, Startup.calls);
             stale.accept(true);
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
             Startup.complete.accept(false);
             assertNotNull(find(root, "检查后台计时"));
-            find(root, "打开完整功能").performClick();
+            find(root, "更多功能与备份").performClick();
+            find(root, "打开扩展功能").performClick();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(21));
             find(root, "休息 2 分钟").performClick();
             Startup.complete.accept(true);
@@ -160,12 +202,47 @@ public class LocalBreakActivityTest {
         }
     }
 
+    @Test public void meteredHandoverWhilePreparingRequiresAnotherChoiceBeforeShowingWeb() {
+        setMetered(false);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            find(root, "更多功能与备份").performClick();
+            find(root, "打开扩展功能").performClick();
+            activity.pause();
+            Startup.complete.accept(true);
+            setMetered(true);
+            activity.resume();
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            find(root, "留在首页").performClick();
+            assertNotNull(find(root, "设置使用限额"));
+        }
+    }
+
+    @Test public void recreationInNewProcessSkipsCapacitorAndReturnsToLauncher() {
+        Intent stale = new Intent(context, FlowActivity.class).putExtra("navigateTo", "rest")
+                .putExtra("flowbreak.extensionProcess", "old");
+        assertFalse(FlowActivity.requestedHere(stale));
+        assertFalse(FlowActivity.requestedHere(null));
+        try (var activity = Robolectric.buildActivity(FlowActivity.class, stale).create()) {
+            FlowActivity host = activity.get();
+            assertTrue(host.isFinishing());
+            assertNull(host.getBridge());
+            assertNull(find(host.getWindow().getDecorView(), "not a button"));
+            Intent next = Shadows.shadowOf(host).getNextStartedActivity();
+            assertEquals(MainActivity.class.getName(), next.getComponent().getClassName());
+            assertFalse(next.hasExtra("navigateTo"));
+            assertFalse(prefs.contains("pendingNavigation"));
+        }
+    }
+
     @Test public void readyInBackgroundWaitsForResumeAndOpensOnlyOnce() {
         setMetered(false);
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity host = activity.get();
             View root = host.findViewById(android.R.id.content);
-            find(root, "打开完整功能").performClick();
+            find(root, "更多功能与备份").performClick();
+            find(root, "打开扩展功能").performClick();
             activity.pause().stop();
             Startup.complete.accept(true);
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
@@ -180,12 +257,12 @@ public class LocalBreakActivityTest {
         setMetered(true);
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity host = activity.get();
-            find(host.findViewById(android.R.id.content), "打开完整功能").performClick();
+            find(host.findViewById(android.R.id.content), "更多功能与备份").performClick();
             activity.recreate();
             MainActivity recreated = activity.get();
             assertEquals(0, Startup.calls);
             View root = recreated.findViewById(android.R.id.content);
-            assertNotNull(find(root, "先用独立计时"));
+            assertNotNull(find(root, "留在首页"));
             find(root, "仍然打开").performClick();
             Consumer<Boolean> original = Startup.complete;
             activity.recreate();
@@ -193,45 +270,55 @@ public class LocalBreakActivityTest {
             assertNull(Shadows.shadowOf(recreated).getNextStartedActivity());
             assertFalse(prefs.getBoolean(LocalBreakActivity.FULL_MODE, false));
             assertEquals(1, Startup.calls);
-            assertNotNull(find(activity.get().findViewById(android.R.id.content), "先用独立计时"));
+            assertNotNull(find(activity.get().findViewById(android.R.id.content), "留在首页"));
         }
     }
 
-    @Test public void existingUsersKeepSettingsAndRecoveryRoutesOnUpgrade() {
-        MainActivity launcher = new MainActivity();
-        assertFalse(launcher.openExistingSession(prefs));
-        prefs.edit().putInt("migrationVersion", 1).apply();
-        assertTrue(launcher.openExistingSession(prefs));
-        prefs.edit().clear().putBoolean("serviceConfigured", true)
-                .putBoolean("monitoringEnabled", false).apply();
-        assertTrue(launcher.openExistingSession(prefs));
-        prefs.edit().clear().putLong(FlowForegroundService.PREF_REST_SESSION_ID, 19L).apply();
-        assertTrue(launcher.openExistingSession(prefs));
-        prefs.edit().clear().putString(BackupRestore.PREPARED, "pending").apply();
-        assertTrue(launcher.openExistingSession(prefs));
+    @Test public void upgradeUsesNativeControlsEvenAfterOfflineWebChoiceAndKeepsSettings() {
+        prefs.edit().putBoolean(LocalBreakActivity.FULL_MODE, true)
+                .putInt("migrationVersion", 1).putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", false).putInt("limitMinutes", 18)
+                .putStringSet("targetApps", java.util.Set.of("test.example")).apply();
+        java.util.Map<String, ?> saved = prefs.getAll();
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            assertNull(Shadows.shadowOf(host).getNextStartedService());
+            View root = host.findViewById(android.R.id.content);
+            find(root, "设置使用限额").performClick();
+            assertEquals(SetupActivity.class.getName(),
+                    Shadows.shadowOf(host).getNextStartedActivity().getComponent().getClassName());
+            assertEquals(saved, prefs.getAll());
+            assertEquals(0, Startup.calls);
+        }
     }
 
-    @Test public void lighterEntryIsOptInAndCannotSuppressAnActiveServiceOrRestRecovery() {
-        prefs.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", false)
-                .putInt("migrationVersion", 1).apply();
-        MainActivity launcher = new MainActivity();
-        try (var activity = Robolectric.buildActivity(LocalBreakActivity.class).setup()) {
-            CheckBox prefer = (CheckBox) find(activity.get().findViewById(android.R.id.content), "优先打开独立计时");
-            assertFalse(prefer.isChecked());
-            prefer.performClick();
-            assertFalse(launcher.openExistingSession(prefs));
-            prefs.edit().putBoolean("monitoringEnabled", true).apply();
-            assertTrue(launcher.openExistingSession(prefs));
-            prefs.edit().putBoolean("monitoringEnabled", false)
-                    .putLong(FlowForegroundService.PREF_REST_SESSION_ID, 23L).apply();
-            assertTrue(launcher.openExistingSession(prefs));
-            prefs.edit().remove(FlowForegroundService.PREF_REST_SESSION_ID).putString(BackupRestore.PROFILE, "pending").apply();
-            assertTrue(launcher.openExistingSession(prefs));
-            prefs.edit().remove(BackupRestore.PROFILE).apply();
-            assertFalse(launcher.openExistingSession(prefs));
-            prefer.performClick();
-            assertTrue(launcher.openExistingSession(prefs));
+    @Test public void restoreAndRestTakePriorityWithoutStartingTheBrowser() {
+        prefs.edit().putBoolean(LocalBreakActivity.FULL_MODE, true)
+                .putBoolean(LocalBreakActivity.LOCAL_FIRST, true).putInt("migrationVersion", 1)
+                .putLong(FlowForegroundService.PREF_REST_SESSION_ID, 23L)
+                .putString("blockState", "RESTING").putBoolean("monitoringEnabled", false).apply();
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            assertNotNull(find(root, "继续休息"));
+            assertNull(find(root, "设置使用限额"));
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
         }
+        assertEquals(0, Startup.calls);
+    }
+
+    @Test public void pendingRestoreNeitherStartsTheServiceNorOpensWebViewOnItsOwn() {
+        prefs.edit().clear().putString(BackupRestore.PROFILE, "pending").apply();
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            assertNull(find(root, "设置使用限额"));
+            assertNotNull(find(root, "更多功能与备份"));
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            assertNull(Shadows.shadowOf(host).getNextStartedService());
+        }
+        assertEquals(0, Startup.calls);
     }
 
     @Test public void unsupportedUpgradeCanUseAndStopTimerWithoutActivatingProtection() {
@@ -242,17 +329,18 @@ public class LocalBreakActivityTest {
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity launcher = activity.get();
             View root = launcher.findViewById(android.R.id.content);
-            assertNull(find(root, "打开完整功能"));
+            assertNotNull(find(root, "设置自动提醒"));
+            assertNull(find(root, "设置使用限额"));
             find(root, "5 分钟").performClick();
             find(root, "休息 5 分钟").performClick();
-            assertNull(find(root, "查看设置和历史"));
+            assertNull(find(root, "更多功能与备份"));
             find(root, "结束计时").performClick();
             assertNotNull(find(root, "检查后台计时"));
             assertEquals(before, prefs.getAll());
             assertNull(Shadows.shadowOf(launcher).getNextStartedService());
             assertNull(Shadows.shadowOf(launcher).getNextStartedActivity());
             setMetered(true);
-            find(root, "查看设置和历史").performClick();
+            find(root, "更多功能与备份").performClick();
             assertEquals(0, Startup.calls);
             find(root, "仍然打开").performClick();
             assertEquals(1, Startup.calls);
@@ -288,7 +376,7 @@ public class LocalBreakActivityTest {
             LocalBreakActivity host = activity.get();
             View root = host.findViewById(android.R.id.content);
             assertNotNull(find(root, "关闭"));
-            assertNull(find(root, "打开完整功能"));
+            assertNull(find(root, "更多功能与备份"));
             assertNotNull(find(root, "休息 2 分钟"));
             assertNull(Shadows.shadowOf(host).getNextStartedService());
         }
@@ -338,7 +426,7 @@ public class LocalBreakActivityTest {
         prefs.edit().putInt("migrationVersion", 1).apply();
         try (var activity = Robolectric.buildActivity(LocalBreakActivity.class).setup()) {
             View root = activity.get().findViewById(android.R.id.content);
-            assertNull(find(root, "打开完整功能"));
+            assertNull(find(root, "更多功能与备份"));
             find(root, "检查后台计时").performClick();
             assertNotNull(find(root, "开始并回到桌面"));
             find(root, "返回").performClick();

@@ -1,5 +1,9 @@
 package com.flowbreak.app;
 
+import android.annotation.SuppressLint;
+import android.app.Service;
+import android.content.pm.ServiceInfo;
+import androidx.core.app.ServiceCompat;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -34,12 +38,25 @@ public final class FlowNotificationController {
     private volatile String lastPosted;
     private long lastPostElapsed;
 
+    // Domestic also has an accessibility-only source-set manifest. Lint 31.13
+    // inspects that fragment separately. CI checks the merged entries by name,
+    // and the APK and installed-package checks verify each service independently.
+    @SuppressLint("ForegroundServiceType")
+    static void promote(Service service, int id, Notification note) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            ServiceCompat.startForeground(service, id, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            service.startForeground(id, note);
+        }
+    }
+
     public FlowNotificationController(Context context) {
         this.context = context.getApplicationContext();
     }
 
     /** 创建两个 channel，只在不存在时创建。 */
     public void createChannels() {
+        // Both modes use the same user-controlled channels.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
@@ -57,7 +74,7 @@ public final class FlowNotificationController {
 
     /** 构建常驻前台通知。 */
     public Notification buildServiceNotification(State snapshot) {
-        Intent open = new Intent(context, FlowActivity.class);
+        Intent open = MainActivity.home(context);
         PendingIntent pending = PendingIntent.getActivity(
                 context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
@@ -120,8 +137,7 @@ public final class FlowNotificationController {
     /** Keep a tray entry, but don't put a second banner over the active overlay. */
     void alert(String title, String body, boolean blocked, boolean overlayVisible) {
         if (!canPostNotifications()) return;
-        Intent open = new Intent(context, FlowActivity.class);
-        open.putExtra("navigateTo", blocked ? "rest" : "dashboard");
+        Intent open = MainActivity.home(context);
         PendingIntent pending = PendingIntent.getActivity(
                 context, 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );

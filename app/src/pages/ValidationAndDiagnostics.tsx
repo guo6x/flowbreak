@@ -138,7 +138,7 @@ export default function ValidationAndDiagnostics() {
         ? '检测到服务心跳' : diagnostics.heartbeatFresh ? '有心跳，运行异常' : '未检测到心跳' },
       { label: '监控线程', good: monitorThreadHealthy, detail: monitorThreadHealthy ? '独立线程运行中' : '线程状态需检查' },
     ] : []),
-    { label: '保护能力', good: supported, detail: supported ? '设备支持运行' : '设备暂不支持' },
+    { label: '拦截能力', good: supported, detail: supported ? '设备支持运行' : '设备暂不支持' },
     ...(supported ? [
       { label: '监控配置', good: diagnostics.monitoringConfigured,
         detail: diagnostics.monitoringConfigured ? '已配置'

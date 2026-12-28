@@ -150,11 +150,10 @@ public class FlowAccessibilityService extends AccessibilityService {
         try {
             ContextCompat.startForegroundService(this, service);
         } catch (Exception e) {
+            RestBeginRequestTokenStore.recordRejectedIfCurrent(prefs, beginRequestToken, "SERVICE_COMMAND_FAILED");
             Log.w(TAG, "startForegroundService(BEGIN_REST) failed", e);
         }
-        Intent rest = new Intent(this, FlowActivity.class);
-        rest.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        rest.putExtra("navigateTo", "rest");
+        Intent rest = RestEntryActivity.intent(this).putExtra("requestToken", beginRequestToken);
         try {
             startActivity(rest);
         } catch (Exception e) {

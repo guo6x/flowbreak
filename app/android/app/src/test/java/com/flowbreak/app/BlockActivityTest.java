@@ -239,7 +239,8 @@ public class BlockActivityTest {
 
         assertEquals(1, activity.startActivityAttempts);
         assertNotNull(activity.startedIntent);
-        assertEquals("rest", activity.startedIntent.getStringExtra("navigateTo"));
+        assertEquals(RestEntryActivity.class.getName(), activity.startedIntent.getComponent().getClassName());
+        assertTrue(activity.startedIntent.getBooleanExtra("fromBlocker", false));
     }
 
     @Test public void resolvedBlockedStateDoesNotRenderFallbackActivity() {

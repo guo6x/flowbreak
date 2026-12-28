@@ -6,36 +6,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.net.ConnectivityManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
-import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,16 +25,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** A real first screen without Capacitor, browser initialization or protected-session side effects. */
-public class LocalBreakActivity extends ComponentActivity {
-    static final String FULL_MODE = "fullModeChosen";
+public class LocalBreakActivity extends NativePage {
+    // Legacy preferences remain local on upgrade. Neither bypasses the native launcher.
     static final String LOCAL_FIRST = "preferLocalStart";
+    static final String FULL_MODE = "fullModeChosen";
     static final String NO_WEBVIEW = "rendererUnavailable";
-    private static final int INK = 0xff1e3328;
-    private static final int MUTED = 0xff465b51;
-    private static final int GREEN = 0xff1a704f;
-    private static final int TINT = 0xffdfefe6;
-    private static final int PAPER = 0xfff4f7f3;
-    private final Handler main = new Handler(Looper.getMainLooper());
+    final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::updateTimer;
     private final OnBackPressedCallback toolBack = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
@@ -60,18 +38,16 @@ public class LocalBreakActivity extends ComponentActivity {
         }
     };
     private LocalBreakTimer timer;
-    private ScrollView scroll;
-    private LinearLayout page;
     private TextView clock;
     private TextView heading;
     private TextView description;
     private Button end;
-    private Bitmap landscape;
     private int selected = 2;
     private boolean leaving;
     private boolean resumed;
     private boolean webReady;
     private boolean confirmingData;
+    private boolean meteredAccepted;
     private Consumer<Boolean> opening;
     private final Runnable openingTimeout = this::openingFailed;
     private boolean checking;
@@ -86,12 +62,6 @@ public class LocalBreakActivity extends ComponentActivity {
         }
     };
 
-    boolean openExistingSession(SharedPreferences prefs) { return false; }
-
-    private SharedPreferences prefs() {
-        return getSharedPreferences(FlowServiceStateStore.PREFS, MODE_PRIVATE);
-    }
-
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) {
@@ -102,59 +72,36 @@ public class LocalBreakActivity extends ComponentActivity {
         }
         int boot = RestSessionClock.currentBootCount(this);
         timer = new LocalBreakTimer(prefs(), boot, SystemClock.elapsedRealtime());
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(PAPER);
-        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
-            androidx.core.graphics.Insets bars = insets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            return insets;
-        });
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        int width = Math.min(getResources().getDisplayMetrics().widthPixels, dp(520));
-        root.addView(scroll, new FrameLayout.LayoutParams(width, -1, Gravity.CENTER_HORIZONTAL));
-        page = column();
-        page.setGravity(Gravity.CENTER_VERTICAL);
-        page.setPadding(dp(22), dp(20), dp(22), dp(20));
-        scroll.addView(page);
-        setContentView(root);
+        createPage();
         getOnBackPressedDispatcher().addCallback(this, toolBack);
-        if (state == null && openExistingSession(prefs())) {
-            prepareFullMode();
-            return;
-        }
         if (state != null && state.getBoolean("opening")) {
-            // Do not carry a first-run decision across recreation on another network.
-            if (openExistingSession(prefs())) prepareFullMode();
-            else requestFullMode();
+            // A recreation can land on a different network.
+            showDataConfirmation();
             return;
         }
         if (state != null && state.getBoolean("confirmingData")) {
             showDataConfirmation();
             return;
         }
-        if (timer.active()) showTimer();
+        if (timer.active() && !showProtectionFirst()) showTimer();
         else showHome();
-        root.post(() -> FirstFrame.reportAfterDraw(this, root));
     }
 
+    boolean showProtectionFirst() { return false; }
+    void dailyControls() {}
+    void leavingHome() {}
+
     private boolean needsDataConfirmation() {
-        if (prefs().getBoolean(FULL_MODE, false)) return false;
         try {
             ConnectivityManager network = getSystemService(ConnectivityManager.class);
-            return network == null || network.isActiveNetworkMetered();
+            return network == null || network.getActiveNetwork() == null || network.isActiveNetworkMetered();
         } catch (RuntimeException unavailable) {
             return true;
         }
     }
 
-    private void requestFullMode() {
-        if (leaving || opening != null) return;
-        if (!needsDataConfirmation()) {
-            prepareFullMode();
-            return;
-        }
+    void requestFullMode() {
+        if (leaving || opening != null || confirmingData) return;
         showDataConfirmation();
     }
 
@@ -162,23 +109,41 @@ public class LocalBreakActivity extends ComponentActivity {
         resetPage();
         confirmingData = true;
         toolBack.setEnabled(true);
-        artwork();
-        text(page, "要用当前网络打开吗？", 24, INK, 22, true);
-        text(page, "当前网络可能按流量计费。首次打开完整功能时，系统组件可能下载资源。"
-                + "测试中曾记录约 3 MB，实际用量因设备而异。", 16, MUTED, 12, false);
-        text(page, "你可以先用独立计时，连上不计费的 Wi-Fi 后再打开。", 15, MUTED, 8, false);
-        action(page, "先用独立计时", true, 24, v -> showHome());
-        action(page, "仍然打开", false, 10, v -> prepareFullMode());
+        boolean metered = needsDataConfirmation();
+        text(page, "更多功能与备份", 24, INK, 0, true);
+        text(page, "可使用备份与恢复、详细统计、个性设置和运行诊断。日常限额、提醒和休息留在首页就能用。", 15, MUTED, 10, false);
+        LinearLayout panel = card(16);
+        text(panel, metered ? "当前网络可能计费" : "打开前了解流量", 18, INK, 0, true);
+        text(panel, "扩展功能会加载系统网页内核。手机可能下载资源，测试中曾记录约 3 MB。离线打开后重新联网也可能发生。"
+                + (metered ? "建议等连上不计费的 Wi-Fi 再打开。" : ""), 15, MUTED, 6, false);
+        action(page, "留在首页", true, 16, v -> showHome());
+        action(page, metered ? "仍然打开" : "打开扩展功能", false, 8, v -> {
+            if (!confirmingData || !resumed) return;
+            if (!metered && needsDataConfirmation()) {
+                showDataConfirmation();
+                return;
+            }
+            prepareFullMode(metered);
+        });
+        LinearLayout usage = card(16);
+        text(usage, "本次开机以来 · FlowBreak 流量", 16, INK, 0, true);
+        TextView totals = text(usage, "", 15, GREEN, 8, true);
+        totals.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Runnable update = () -> totals.setText(LocalTraffic.read().display());
+        update.run();
+        text(usage, "来自系统，含所有网络，更新可能延迟。只能看到计入本应用的字节数，不能判断来源、内容或费用。", 13, MUTED, 8, false);
+        action(usage, "刷新读数", false, 10, v -> update.run());
     }
 
-    private void prepareFullMode() {
+    private void prepareFullMode(boolean accepted) {
         if (leaving || opening != null) return;
         resetPage();
+        meteredAccepted = accepted;
         toolBack.setEnabled(true);
         TextView label = text(page, "正在打开 FlowBreak", 23, INK, 0, true);
         label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        text(page, "正在准备完整功能，首次打开可能需要几秒。", 15, MUTED, 10, false);
-        action(page, "返回独立计时", false, 24, v -> showHome());
+        text(page, "正在准备扩展功能，首次打开可能需要几秒。", 15, MUTED, 10, false);
+        action(page, "返回首页", false, 24, v -> showHome());
 
         opening = new Consumer<Boolean>() {
             @Override public void accept(Boolean ready) {
@@ -194,6 +159,7 @@ public class LocalBreakActivity extends ComponentActivity {
         };
         // A broken provider must not strand people on the loading screen.
         main.postDelayed(openingTimeout, 20_000L);
+        LocalTraffic.remember(LocalTraffic.read());
         FullModeStartup.prepare(getApplicationContext(), opening);
     }
 
@@ -204,16 +170,19 @@ public class LocalBreakActivity extends ComponentActivity {
 
     private void openWhenVisible() {
         if (!resumed || !webReady || opening == null || leaving || isFinishing() || isDestroyed()) return;
+        if (!meteredAccepted && needsDataConfirmation()) {
+            showDataConfirmation();
+            return;
+        }
         opening = null;
         leaving = true;
         try {
             // Never forward extras from an exported launcher intent.
-            Intent open = new Intent(this, FlowActivity.class);
-            if (NativeFlowPermissionManager.isUnsupportedDevice()) {
+            Intent open = FlowActivity.requested(this);
+            if (NativeFlowPermissionManager.isUnsupportedDevice() || prefs().getBoolean("nativeSetup", false)) {
                 open.putExtra("navigateTo", "/dashboard");
             }
             startActivity(open);
-            finish();
         } catch (RuntimeException error) {
             leaving = false;
             openingFailed();
@@ -221,10 +190,12 @@ public class LocalBreakActivity extends ComponentActivity {
     }
 
     private void resetPage() {
+        leavingHome();
         main.removeCallbacks(openingTimeout);
         opening = null;
         webReady = false;
         confirmingData = false;
+        meteredAccepted = false;
         toolBack.setEnabled(false);
         main.removeCallbacks(refresh);
         page.removeAllViews();
@@ -232,31 +203,16 @@ public class LocalBreakActivity extends ComponentActivity {
         clock = null;
     }
 
-    private void showHome() {
+    void showHome() {
         resetPage();
         boolean launcher = this instanceof MainActivity;
         boolean unsupported = NativeFlowPermissionManager.isUnsupportedDevice();
-        TextView brand = text(page, "FlowBreak", 20, GREEN, 0, true);
-        brand.setCompoundDrawablePadding(dp(10));
-        android.graphics.drawable.Drawable logo = ContextCompat.getDrawable(this, R.mipmap.ic_launcher_round);
-        if (logo != null) {
-            logo.setBounds(0, 0, dp(36), dp(36));
-            brand.setCompoundDrawablesRelative(logo, null, null, null);
-        }
-        artwork();
-        if (launcher && !unsupported) {
-            text(page, "给注意力，留一点空白", 25, INK, 20, true);
-            text(page, "设定想少刷的应用和时长，快到限额时提醒你，也可以先休息一会儿。", 15, MUTED, 6, false);
-            action(page, "打开完整功能", true, 16, v -> requestFullMode());
-            text(page, "首次打开完整功能时，系统可能下载资源，曾记录约 3 MB 流量。可等连上 Wi-Fi 再打开。", 13, MUTED, 8, false);
-        }
-        LinearLayout card = column();
-        card.setPadding(dp(16), dp(15), dp(16), dp(16));
-        card.setBackground(round(Color.WHITE, 22));
-        add(page, card, 18);
+        brand();
+        if (!launcher || !showProtectionFirst()) artwork();
+        if (launcher) dailyControls();
+        LinearLayout card = card(16);
         text(card, "独立休息计时", 19, INK, 0, true);
-        text(card, unsupported ? "这台设备的后台计时可能中断，暂不开启自动保护。你仍可随时休息，无需授权。"
-                : "无需授权，不加载网页。只计时，不拦截应用，也不改变保护状态。", 14, MUTED, 5, false);
+        text(card, "无需授权。只计时，不改变保护状态。", 14, MUTED, 5, false);
         LinearLayout choices = new LinearLayout(this);
         add(card, choices, 12);
         int[] minutes = {2, 3, 5};
@@ -279,7 +235,7 @@ public class LocalBreakActivity extends ComponentActivity {
             choice.setOnClickListener(v -> { selected = item; update.run(); });
         }
         update.run();
-        style(start, unsupported || !launcher);
+        style(start, !launcher);
         start.setOnClickListener(v -> {
             timer.start(selected, SystemClock.elapsedRealtime());
             showTimer();
@@ -291,24 +247,16 @@ public class LocalBreakActivity extends ComponentActivity {
             status.post(() -> scroll.smoothScrollTo(0, status.getTop() - dp(12)));
         }
         if (unsupported) action(page, "如何设置系统应用限额", false, 14, v -> showSystemLimits());
-        action(page, "检查后台计时", false, 14, v -> showCheck());
-        if (!unsupported && (!launcher || prefs().getBoolean(FULL_MODE, false)
-                || prefs().getBoolean(LOCAL_FIRST, false))) {
-            CheckBox prefer = new CheckBox(this);
-            prefer.setText("优先打开独立计时");
-            prefer.setTextColor(INK);
-            prefer.setTextSize(16);
-            prefer.setMinHeight(dp(48));
-            prefer.setChecked(prefs().getBoolean(LOCAL_FIRST, false));
-            prefer.setOnCheckedChangeListener((view, value) -> prefs().edit().putBoolean(LOCAL_FIRST, value).apply());
-            add(page, prefer, 10);
-            text(page, "下次重新启动应用时生效。保护已开启、休息待核对或备份待恢复时，仍先打开完整功能。", 13, MUTED, 0, false);
+        if (launcher && !MainActivity.pendingRestore(prefs())) {
+            pair(page, option("本机记录", false, v -> startActivity(new Intent(this, HistoryActivity.class))),
+                    option("检查后台计时", false, v -> showCheck()), 14);
+        } else {
+            action(page, "检查后台计时", false, 14, v -> showCheck());
         }
         if (!launcher) action(page, getIntent().getBooleanExtra(NO_WEBVIEW, false)
                 ? "关闭" : "返回 FlowBreak", false, 10, v -> finish());
-        else if (unsupported) {
-            action(page, "查看设置和历史", false, 10, v -> requestFullMode());
-            text(page, "此入口会打开完整功能，首次加载时系统可能下载资源并计入流量。", 13, MUTED, 6, false);
+        else {
+            action(page, "更多功能与备份", false, 10, v -> requestFullMode());
         }
     }
 
@@ -478,6 +426,10 @@ public class LocalBreakActivity extends ComponentActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (leaving) {
+            leaving = false;
+            showHome();
+        }
         openWhenVisible();
         if (checking && check == null) {
             // A rapid task switch can resume without onStop, leaving no window.
@@ -502,84 +454,5 @@ public class LocalBreakActivity extends ComponentActivity {
         main.removeCallbacks(refresh);
         stopCheck();
         super.onDestroy();
-    }
-
-    private void artwork() {
-        if (landscape == null) {
-            try (InputStream stream = getAssets().open("public/scenes/0-small.webp")) {
-                landscape = BitmapFactory.decodeStream(stream);
-            } catch (IOException ignored) { return; }
-        }
-        if (landscape == null) return;
-        ImageView view = new ImageView(this);
-        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        view.setImageBitmap(landscape);
-        view.setBackground(round(TINT, 22));
-        view.setClipToOutline(true);
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(
-                Math.min(168, getResources().getConfiguration().screenHeightDp / 5)));
-        size.topMargin = dp(18);
-        page.addView(view, size);
-    }
-
-    private int dp(int value) {
-        return Math.round(getResources().getDisplayMetrics().density * value);
-    }
-
-    private LinearLayout column() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        return layout;
-    }
-
-    private void add(LinearLayout parent, View view, int margin) {
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
-        size.topMargin = dp(margin);
-        parent.addView(view, size);
-    }
-
-    private TextView text(LinearLayout parent, String value, int sp, int color, int margin, boolean bold) {
-        TextView label = new TextView(this);
-        label.setText(value);
-        label.setTextSize(sp);
-        label.setTextColor(color);
-        if (bold) label.setTypeface(Typeface.DEFAULT_BOLD);
-        label.setLineSpacing(dp(3), 1f);
-        add(parent, label, margin);
-        return label;
-    }
-
-    private GradientDrawable round(int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        return shape;
-    }
-
-    private Button button(String title) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setMinHeight(dp(48));
-        button.setPadding(dp(12), dp(10), dp(12), dp(10));
-        button.setTextSize(16);
-        button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setText(title);
-        button.setStateListAnimator(null);
-        return button;
-    }
-
-    private void style(Button button, boolean primary) {
-        button.setTextColor(primary ? Color.WHITE : GREEN);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33124d3a),
-                round(primary ? GREEN : TINT, 16), null));
-    }
-
-    private Button action(LinearLayout parent, String title, boolean primary, int margin, View.OnClickListener click) {
-        Button button = button(title);
-        style(button, primary);
-        button.setOnClickListener(click);
-        add(parent, button, margin);
-        return button;
     }
 }

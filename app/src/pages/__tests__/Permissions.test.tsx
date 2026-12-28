@@ -153,9 +153,9 @@ describe("Permissions", () => {
       unsupportedDevice: true,
       protectionRuntimeAvailable: false,
     });
-    expect(screen.getAllByText("当前版本暂不支持在此设备上开启保护").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("这台设备暂不支持自动拦截").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("提升后台稳定性（可稍后设置）")).toBeNull();
-    const btn = screen.getByRole("button", { name: "当前版本暂不支持在此设备上开启保护" });
+    const btn = screen.getByRole("button", { name: "这台设备暂不支持自动拦截" });
     expect(btn).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '查看使用指南和支持范围' }));
     expect(mockNavigate).toHaveBeenCalledWith('/help', { state: { fromPermissions: true } });

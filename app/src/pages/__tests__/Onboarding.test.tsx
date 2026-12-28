@@ -182,3 +182,27 @@ it("统计迁移无回应也恢复 Android 设置，网页旧开关不会覆盖�
     vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
   }
 });
+
+it.each([true, false])("首次进入扩展界面保留原生设置，不会因提醒配置 %s 重启服务", async reminderEnabled => {
+  const before = useStore.getState();
+  vi.clearAllMocks();
+  useStore.setState({ profile: { ...before.profile, onboardingDone: false }, isMonitoring: false });
+  vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+  vi.mocked(NativeFlow.loadSettings).mockResolvedValueOnce({
+    limitMinutes: 5, restDuration: 120, nativeSetup: true, reminderEnabled, allowEmergencyUnlock: true,
+    strongBlockingEnabled: false, monitoringEnabled: true, targetApps: ["example.app"], channel: "play", migrated: true,
+  });
+  const page = render(<MemoryRouter initialEntries={["/onboarding"]}><AppRouter /></MemoryRouter>);
+  try {
+    await waitFor(() => expect(useStore.getState().profile.onboardingDone).toBe(true));
+    expect(useStore.getState().isMonitoring).toBe(!reminderEnabled);
+    expect(useStore.getState().profile.targetApps).toEqual(["example.app"]);
+    expect(mockNavigate).toHaveBeenCalledWith("/dashboard", { replace: true });
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
+    expect(NativeFlow.stopService).not.toHaveBeenCalled();
+  } finally {
+    page.unmount();
+    useStore.setState(before);
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+  }
+});
