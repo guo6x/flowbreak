@@ -18,15 +18,31 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import java.util.function.Consumer;
 import org.robolectric.shadows.ShadowBuild;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35)
+@Config(sdk = 35, shadows = LocalBreakActivityTest.Startup.class)
 public class LocalBreakActivityTest {
+    @Implements(value = FullModeStartup.class, isInAndroidSdk = false)
+    public static class Startup {
+        static Consumer<Boolean> complete;
+        static int calls;
+
+        @Implementation protected static void prepare(Context context, Consumer<Boolean> result) {
+            calls++;
+            complete = result;
+        }
+    }
+
     private Context context;
     private SharedPreferences prefs;
 
     @Before public void setUp() {
+        Startup.complete = null;
+        Startup.calls = 0;
         context = ApplicationProvider.getApplicationContext();
         prefs = context.getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE);
         prefs.edit().clear().commit();
@@ -45,7 +61,49 @@ public class LocalBreakActivityTest {
         return null;
     }
 
+    @SuppressWarnings("deprecation")
+    private void setMetered(boolean value) {
+        android.net.ConnectivityManager cm = context.getSystemService(android.net.ConnectivityManager.class);
+        Shadows.shadowOf(cm).setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+                android.net.NetworkInfo.DetailedState.CONNECTED,
+                value ? android.net.ConnectivityManager.TYPE_MOBILE : android.net.ConnectivityManager.TYPE_WIFI,
+                0, true, android.net.NetworkInfo.State.CONNECTED));
+        assertEquals(value, cm.isActiveNetworkMetered());
+    }
+
+    @Test public void meteredFirstChoiceCanStayLocalWithoutStartingTheBrowser() {
+        setMetered(true);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            find(root, "打开完整功能").performClick();
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            assertNotNull(find(root, "仍然打开"));
+            find(root, "先用独立计时").performClick();
+            assertNotNull(find(root, "休息 2 分钟"));
+            find(root, "打开完整功能").performClick();
+            host.getOnBackPressedDispatcher().onBackPressed();
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            assertNotNull(find(root, "打开完整功能"));
+            assertFalse(prefs.contains(LocalBreakActivity.FULL_MODE));
+            assertEquals(0, Startup.calls);
+        }
+    }
+
+    @Test public void firstTapDoesNotSwitchWindowDuringWebViewStartup() {
+        setMetered(false);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            find(root, "打开完整功能").performClick();
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            assertNotNull(find(root, "返回独立计时"));
+            assertFalse(host.isFinishing());
+        }
+    }
+
     @Test public void freshInstallWaitsForExplicitChoiceAndIgnoresExternalNavigation() {
+        setMetered(false);
         Intent incoming = new Intent(context, MainActivity.class).putExtra("navigateTo", "rest");
         try (var activity = Robolectric.buildActivity(MainActivity.class, incoming).setup()) {
             MainActivity launcher = activity.get();
@@ -53,8 +111,11 @@ public class LocalBreakActivityTest {
             assertNull(find(root, "no such button"));
             assertNull(Shadows.shadowOf(launcher).getNextStartedActivity());
             assertFalse(prefs.contains("pendingNavigation"));
+            assertEquals(0, Startup.calls);
             assertNull(find(root, "如何设置系统应用限额"));
             find(root, "打开完整功能").performClick();
+            assertEquals(1, Startup.calls);
+            Startup.complete.accept(true);
             Intent next = Shadows.shadowOf(launcher).getNextStartedActivity();
             assertEquals(FlowActivity.class.getName(), next.getComponent().getClassName());
             assertFalse(next.hasExtra("navigateTo"));
@@ -63,9 +124,76 @@ public class LocalBreakActivityTest {
             assertFalse(launcher.openExistingSession(prefs));
         }
         prefs.edit().putBoolean(LocalBreakActivity.FULL_MODE, true).apply();
-        try (var activity = Robolectric.buildActivity(MainActivity.class).create()) {
+        setMetered(true);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            assertEquals(2, Startup.calls);
+            Startup.complete.accept(true);
             assertEquals(FlowActivity.class.getName(),
                     Shadows.shadowOf(activity.get()).getNextStartedActivity().getComponent().getClassName());
+        }
+    }
+
+    @Test public void cancelledSlowOrFailedProviderCannotOpenOverTheLocalTimerOrANewerAttempt() {
+        setMetered(false);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            Button open = find(root, "打开完整功能");
+            open.performClick();
+            open.performClick();
+            assertEquals(1, Startup.calls);
+            Consumer<Boolean> stale = Startup.complete;
+            find(root, "返回独立计时").performClick();
+            find(root, "打开完整功能").performClick();
+            assertEquals(2, Startup.calls);
+            stale.accept(true);
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            Startup.complete.accept(false);
+            assertNotNull(find(root, "检查后台计时"));
+            find(root, "打开完整功能").performClick();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(21));
+            find(root, "休息 2 分钟").performClick();
+            Startup.complete.accept(true);
+            assertNotNull(find(root, "结束计时"));
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            assertFalse(prefs.contains(LocalBreakActivity.FULL_MODE));
+        }
+    }
+
+    @Test public void readyInBackgroundWaitsForResumeAndOpensOnlyOnce() {
+        setMetered(false);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            View root = host.findViewById(android.R.id.content);
+            find(root, "打开完整功能").performClick();
+            activity.pause().stop();
+            Startup.complete.accept(true);
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+            activity.restart().start().resume();
+            assertNotNull(Shadows.shadowOf(host).getNextStartedActivity());
+            Startup.complete.accept(true);
+            assertNull(Shadows.shadowOf(host).getNextStartedActivity());
+        }
+    }
+
+    @Test public void meteredWarningSurvivesRotationWithoutSilentOptIn() {
+        setMetered(true);
+        try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity host = activity.get();
+            find(host.findViewById(android.R.id.content), "打开完整功能").performClick();
+            activity.recreate();
+            MainActivity recreated = activity.get();
+            assertEquals(0, Startup.calls);
+            View root = recreated.findViewById(android.R.id.content);
+            assertNotNull(find(root, "先用独立计时"));
+            find(root, "仍然打开").performClick();
+            Consumer<Boolean> original = Startup.complete;
+            activity.recreate();
+            original.accept(true);
+            assertNull(Shadows.shadowOf(recreated).getNextStartedActivity());
+            assertFalse(prefs.getBoolean(LocalBreakActivity.FULL_MODE, false));
+            assertEquals(1, Startup.calls);
+            assertNotNull(find(activity.get().findViewById(android.R.id.content), "先用独立计时"));
         }
     }
 
@@ -123,7 +251,12 @@ public class LocalBreakActivityTest {
             assertEquals(before, prefs.getAll());
             assertNull(Shadows.shadowOf(launcher).getNextStartedService());
             assertNull(Shadows.shadowOf(launcher).getNextStartedActivity());
+            setMetered(true);
             find(root, "查看设置和历史").performClick();
+            assertEquals(0, Startup.calls);
+            find(root, "仍然打开").performClick();
+            assertEquals(1, Startup.calls);
+            Startup.complete.accept(true);
             Intent next = Shadows.shadowOf(launcher).getNextStartedActivity();
             assertEquals("/dashboard", next.getStringExtra("navigateTo"));
         }

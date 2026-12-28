@@ -77,13 +77,15 @@ class TrialAudit(unittest.TestCase):
                 trial.check_local_policy(invalid)
 
     def test_local_entry_manifest_requires_metrics_opt_out_and_private_webview(self):
-        tree = ('E: meta-data\n A: android:name(0x01)="android.webkit.WebView.MetricsOptOut"\n'
+        tree = ('E: uses-permission\n A: android:name(0x01)="android.permission.ACCESS_NETWORK_STATE"\n'
+                'E: meta-data\n A: android:name(0x01)="android.webkit.WebView.MetricsOptOut"\n'
                 ' A: android:value(0x02)=true\n')
         for activity, exported in (("Main", "true"), ("Flow", "false"), ("LocalBreak", "false")):
             tree += (f'E: activity\n A: android:name(0x01)="com.flowbreak.app.{activity}Activity"\n'
                      f' A: android:exported(0x03)={exported}\n')
         trial.check_local_manifest(tree)
-        for invalid in (tree.replace("=true", "=false"), tree.replace("FlowActivity", "MainActivity"),
+        for invalid in (tree.replace("uses-permission", "activity"), tree.replace("ACCESS_NETWORK_STATE", "INTERNET"),
+                        tree.replace("=true", "=false"), tree.replace("FlowActivity", "MainActivity"),
                         tree.replace("=false", "=true"), tree.replace("LocalBreakActivity", "Other")):
             with self.assertRaises(RuntimeError):
                 trial.check_local_manifest(invalid)

@@ -98,6 +98,8 @@ public class ApplicationIdentityInstrumentedTest {
                 context.getPackageName(), PackageManager.GET_PERMISSIONS
         );
         assertNotNull(info.requestedPermissions);
+        assertTrue(java.util.Arrays.asList(info.requestedPermissions)
+                .contains(android.Manifest.permission.ACCESS_NETWORK_STATE));
         assertFalse(java.util.Arrays.asList(info.requestedPermissions)
                 .contains(android.Manifest.permission.INTERNET));
         assertEquals(PackageManager.PERMISSION_DENIED,

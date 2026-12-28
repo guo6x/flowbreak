@@ -619,16 +619,28 @@ class Lab:
             time.sleep(.7)
         raise RuntimeError(f"Could not identify one visible button: {label}")
 
-    def full(self, channel, label):
+    def full(self, channel, label, *, accept_metered=False):
         """Deliberately opt in to the WebView on a fresh, disposable image."""
         self.identity()
         pkg = PACKAGES[channel]
         require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
                 "Start on the local first screen")
         self.tap(pkg, "打开完整功能")
+        checked_prompt = False
         for _ in range(24):
-            if focused_screen(self.shell("dumpsys", "window"), pkg) == "FlowActivity":
+            current = focused_screen(self.shell("dumpsys", "window"), pkg)
+            if current == "FlowActivity":
                 break
+            if current == "MainActivity" and not checked_prompt:
+                checked_prompt = True
+                buttons = [row[0] for row in self.controls(pkg)]
+                if "仍然打开" in buttons:
+                    require(buttons.count("仍然打开") == buttons.count("先用独立计时") == 1,
+                            "Ambiguous metered data confirmation")
+                    require(accept_metered, "Metered data confirmation required on this emulator")
+                    require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                            "No longer on the metered data confirmation")
+                    self.tap(pkg, "仍然打开")
             time.sleep(1)
         else:
             raise RuntimeError("Full activity did not appear")
@@ -824,7 +836,11 @@ def main():
     cli.add_argument("--label", default="launch")
     cli.add_argument("--local-entry-only", action="store_true",
                      help="Require both channels at the native launcher during verify-network")
+    cli.add_argument("--accept-metered", action="store_true",
+                     help="Confirm potential system downloads on this disposable emulator only")
     args = cli.parse_args()
+    if args.accept_metered and args.command != "full":
+        cli.error("--accept-metered only applies to full")
     if args.local_entry_only and args.command != "verify-network":
         cli.error("--local-entry-only only applies to verify-network")
     lab = Lab(args.api, args.port, args.tag)
@@ -848,7 +864,7 @@ def main():
     elif args.command == "setup":
         lab.setup(args.channel, args.label)
     elif args.command == "full":
-        lab.full(args.channel, args.label)
+        lab.full(args.channel, args.label, accept_metered=args.accept_metered)
     elif args.command == "interrupt":
         lab.interrupt(args.channel, args.label)
     elif args.command == "observe":

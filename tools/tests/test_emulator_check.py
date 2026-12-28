@@ -46,6 +46,29 @@ class LabTest(unittest.TestCase):
             "mCurrentFocus=Window{aaa u0 com.flowbreak.app/.MainActivity}", lab.PACKAGES["play"]))
 
     @patch("emulator_check.time.sleep")
+    def test_full_entry_only_accepts_a_complete_metered_prompt_once_when_requested(self, _sleep):
+        pkg = lab.PACKAGES["play"]
+        native = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.MainActivity}}"
+        full = native.replace("MainActivity", "FlowActivity")
+        accept = ("仍然打开", 1, 2, 3, 4)
+        cancel = ("先用独立计时", 1, 4, 3, 6)
+        for opt_in, controls, screen in ((False, [accept, cancel], native),
+                                         (True, [accept], native), (True, [accept, cancel], full)):
+            device = Mock()
+            device.shell.side_effect = [native, native, screen]
+            device.controls.return_value = controls
+            with self.assertRaisesRegex(RuntimeError, "metered|Metered"):
+                lab.Lab.full(device, "play", "test", accept_metered=opt_in)
+            device.tap.assert_called_once_with(pkg, "打开完整功能")
+        device = Mock()
+        device.controls.return_value = [accept, cancel]
+        device.shell.side_effect = [native, native, native, native, full]
+        lab.Lab.full(device, "play", "test", accept_metered=True)
+        self.assertEqual([(pkg, "打开完整功能"), (pkg, "仍然打开")],
+                         [call.args for call in device.tap.call_args_list])
+        device.screen.assert_called_once_with("test", pkg)
+
+    @patch("emulator_check.time.sleep")
     def test_full_entry_is_explicit_and_must_not_grant_permissions(self, _sleep):
         pkg = lab.PACKAGES["domestic"]
         native = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.MainActivity}}"
@@ -55,6 +78,7 @@ class LabTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "local first"):
             lab.Lab.full(device, "domestic", "check")
         device.tap.assert_not_called()
+        device.controls.return_value = [("返回独立计时", 1, 2, 3, 4)]
         device.shell.side_effect = [native, native, full]
         lab.Lab.full(device, "domestic", "check")
         device.tap.assert_called_once_with(pkg, "打开完整功能")

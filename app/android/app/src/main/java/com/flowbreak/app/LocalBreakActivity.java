@@ -13,6 +13,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
+import android.net.ConnectivityManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,6 +40,7 @@ import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /** A real first screen without Capacitor, browser initialization or protected-session side effects. */
 public class LocalBreakActivity extends ComponentActivity {
@@ -67,6 +69,11 @@ public class LocalBreakActivity extends ComponentActivity {
     private Bitmap landscape;
     private int selected = 2;
     private boolean leaving;
+    private boolean resumed;
+    private boolean webReady;
+    private boolean confirmingData;
+    private Consumer<Boolean> opening;
+    private final Runnable openingTimeout = this::openingFailed;
     private boolean checking;
     private boolean receiverRegistered;
     private volatile BackgroundCheck check;
@@ -87,10 +94,6 @@ public class LocalBreakActivity extends ComponentActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (openExistingSession(prefs())) {
-            enterFullMode(false);
-            if (leaving) return;
-        }
         if (state != null) {
             selected = state.getInt("duration", 2);
             result = state.getBoolean("checking") ? interrupted() : state.getString("result");
@@ -117,30 +120,111 @@ public class LocalBreakActivity extends ComponentActivity {
         scroll.addView(page);
         setContentView(root);
         getOnBackPressedDispatcher().addCallback(this, toolBack);
+        if (state == null && openExistingSession(prefs())) {
+            prepareFullMode();
+            return;
+        }
+        if (state != null && state.getBoolean("opening")) {
+            // Do not carry a first-run decision across recreation on another network.
+            if (openExistingSession(prefs())) prepareFullMode();
+            else requestFullMode();
+            return;
+        }
+        if (state != null && state.getBoolean("confirmingData")) {
+            showDataConfirmation();
+            return;
+        }
         if (timer.active()) showTimer();
         else showHome();
         root.post(() -> FirstFrame.reportAfterDraw(this, root));
     }
 
-    private void enterFullMode(boolean chosen) {
-        if (leaving) return;
+    private boolean needsDataConfirmation() {
+        if (prefs().getBoolean(FULL_MODE, false)) return false;
+        try {
+            ConnectivityManager network = getSystemService(ConnectivityManager.class);
+            return network == null || network.isActiveNetworkMetered();
+        } catch (RuntimeException unavailable) {
+            return true;
+        }
+    }
+
+    private void requestFullMode() {
+        if (leaving || opening != null) return;
+        if (!needsDataConfirmation()) {
+            prepareFullMode();
+            return;
+        }
+        showDataConfirmation();
+    }
+
+    private void showDataConfirmation() {
+        resetPage();
+        confirmingData = true;
+        toolBack.setEnabled(true);
+        artwork();
+        text(page, "要用当前网络打开吗？", 24, INK, 22, true);
+        text(page, "当前网络可能按流量计费。首次打开完整功能时，系统组件可能下载资源。"
+                + "测试中曾记录约 3 MB，实际用量因设备而异。", 16, MUTED, 12, false);
+        text(page, "你可以先用独立计时，连上不计费的 Wi-Fi 后再打开。", 15, MUTED, 8, false);
+        action(page, "先用独立计时", true, 24, v -> showHome());
+        action(page, "仍然打开", false, 10, v -> prepareFullMode());
+    }
+
+    private void prepareFullMode() {
+        if (leaving || opening != null) return;
+        resetPage();
+        toolBack.setEnabled(true);
+        TextView label = text(page, "正在打开 FlowBreak", 23, INK, 0, true);
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        text(page, "正在准备完整功能，首次打开可能需要几秒。", 15, MUTED, 10, false);
+        action(page, "返回独立计时", false, 24, v -> showHome());
+
+        opening = new Consumer<Boolean>() {
+            @Override public void accept(Boolean ready) {
+                if (opening != this || isFinishing() || isDestroyed()) return;
+                main.removeCallbacks(openingTimeout);
+                if (!ready) {
+                    openingFailed();
+                    return;
+                }
+                webReady = true;
+                openWhenVisible();
+            }
+        };
+        // A broken provider must not strand people on the loading screen.
+        main.postDelayed(openingTimeout, 20_000L);
+        FullModeStartup.prepare(getApplicationContext(), opening);
+    }
+
+    private void openingFailed() {
+        result = "完整功能暂时无法打开。请稍后重试，或检查 Android 系统 WebView 是否可用。";
+        showHome();
+    }
+
+    private void openWhenVisible() {
+        if (!resumed || !webReady || opening == null || leaving || isFinishing() || isDestroyed()) return;
+        opening = null;
         leaving = true;
         try {
             // Never forward extras from an exported launcher intent.
             Intent open = new Intent(this, FlowActivity.class);
-            if (chosen && NativeFlowPermissionManager.isUnsupportedDevice()) {
+            if (NativeFlowPermissionManager.isUnsupportedDevice()) {
                 open.putExtra("navigateTo", "/dashboard");
             }
             startActivity(open);
             finish();
         } catch (RuntimeException error) {
             leaving = false;
-            result = "暂时无法打开完整功能。请稍后重试，仍可使用独立计时。";
-            if (page != null) showHome();
+            openingFailed();
         }
     }
 
     private void resetPage() {
+        main.removeCallbacks(openingTimeout);
+        opening = null;
+        webReady = false;
+        confirmingData = false;
         toolBack.setEnabled(false);
         main.removeCallbacks(refresh);
         page.removeAllViews();
@@ -163,8 +247,8 @@ public class LocalBreakActivity extends ComponentActivity {
         if (launcher && !unsupported) {
             text(page, "给注意力，留一点空白", 25, INK, 20, true);
             text(page, "设定想少刷的应用和时长，快到限额时提醒你，也可以先休息一会儿。", 15, MUTED, 6, false);
-            action(page, "打开完整功能", true, 16, v -> enterFullMode(true));
-            text(page, "首次打开完整功能时，系统组件可能下载字体等资源，流量可能计在本应用名下。可等有 Wi-Fi 时再打开。", 13, MUTED, 8, false);
+            action(page, "打开完整功能", true, 16, v -> requestFullMode());
+            text(page, "首次打开完整功能时，系统可能下载资源，曾记录约 3 MB 流量。可等连上 Wi-Fi 再打开。", 13, MUTED, 8, false);
         }
         LinearLayout card = column();
         card.setPadding(dp(16), dp(15), dp(16), dp(16));
@@ -223,7 +307,7 @@ public class LocalBreakActivity extends ComponentActivity {
         if (!launcher) action(page, getIntent().getBooleanExtra(NO_WEBVIEW, false)
                 ? "关闭" : "返回 FlowBreak", false, 10, v -> finish());
         else if (unsupported) {
-            action(page, "查看设置和历史", false, 10, v -> enterFullMode(true));
+            action(page, "查看设置和历史", false, 10, v -> requestFullMode());
             text(page, "此入口会打开完整功能，首次加载时系统可能下载资源并计入流量。", 13, MUTED, 6, false);
         }
     }
@@ -386,8 +470,15 @@ public class LocalBreakActivity extends ComponentActivity {
         updateTimer();
     }
 
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        openWhenVisible();
         if (checking && check == null) {
             // A rapid task switch can resume without onStop, leaving no window.
             checking = false;
@@ -397,6 +488,8 @@ public class LocalBreakActivity extends ComponentActivity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("opening", opening != null);
+        state.putBoolean("confirmingData", confirmingData);
         state.putBoolean("checking", checking);
         state.putInt("duration", selected);
         state.putString("result", result);
@@ -404,6 +497,8 @@ public class LocalBreakActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        opening = null;
+        main.removeCallbacks(openingTimeout);
         main.removeCallbacks(refresh);
         stopCheck();
         super.onDestroy();

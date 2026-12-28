@@ -24,6 +24,9 @@ def check_signer(report, certificate):
 def check_local_manifest(tree):
     """Read only attributes of the specified aapt2 node, never a sibling's flags."""
     nodes = re.split(r"(?m)^\s*E:\s+", tree)
+    require(sum(bool(re.match(r"uses-permission\s", node)
+                     and re.search(r'android:name\(\w+\)="android\.permission\.ACCESS_NETWORK_STATE"', node))
+                for node in nodes) == 1, "Expected metered network state check")
     for kind, name, attr, enabled in (
             ("meta-data", "android.webkit.WebView.MetricsOptOut", "value", True),
             ("activity", "com.flowbreak.app.MainActivity", "exported", True),
