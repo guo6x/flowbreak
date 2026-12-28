@@ -72,7 +72,7 @@ py -3 -B tools/verify_trial.py $folder --source $source --code $code --name $nam
 if ($LASTEXITCODE) { throw '试用包核验失败' }
 ```
 
-仅在保留了原始构建的 `dist` 时传入 `--dist`，会额外比较资源清单和逐文件字节。没有时可省略，结果会注明未比对网页构建。工具核对两个 APK 的摘要、来源和本地试用版本、单一签名、渠道包名、最小和目标 SDK、清单服务与权限、备份标志及桥接配置。当前规则适用于第 14、15 版的渠道约束和试用清单格式。从第 15 版起还核对桌面入口、完整功能和独立计时的可见范围、WebView 指标选项、网页连接与嵌入策略。还需分别验证原生入口和主动打开完整功能后的行为，见[隔离模拟器](EMULATOR_LAB.md)。它不检查任意历史发行包，不生成签名，不证明新设备可升级。转发前仍需逐包与独立记录中的 SHA-256 核对。
+仅在保留了原始构建的 `dist` 时传入 `--dist`，会额外比较资源清单和逐文件字节。没有时可省略，结果会注明未比对网页构建。工具核对两个 APK 的摘要、来源和本地试用版本、单一签名、渠道包名、最小和目标 SDK、清单服务与权限、备份标志及桥接配置。当前规则适用于第 14 至 16 版的渠道约束和试用清单格式。从第 15 版起还核对桌面入口、完整功能和独立计时的可见范围、WebView 指标选项、网页连接与嵌入策略。还需分别验证原生入口和主动打开完整功能后的行为，见[隔离模拟器](EMULATOR_LAB.md)。它不检查任意历史发行包，不生成签名，不证明新设备可升级。转发前仍需逐包与独立记录中的 SHA-256 核对。 第 16 版还逐组件校验原生内页与两项前台服务未导出，并单独检查两项服务的 `specialUse` 类型。
 
 ### 版本策略（VERSION_POLICY，GATE G）
 
@@ -99,8 +99,8 @@ if ($LASTEXITCODE) { throw '试用包核验失败' }
 - 前台服务：`FlowForegroundService.java`（2s tick、START_STICKY、休息/紧急/拉回协调）
 - 覆盖层：`FlowOverlayController.java`（fallback `BlockActivity` 为尽力而为路径，见 `KNOWN_ISSUES.md#COMPAT-001`）
 - 无障碍强阻断（仅 domestic）：`src/domestic/java/com/flowbreak/app/FlowAccessibilityService.java`（HOME + 顶部横幅 + 尽力而为 `tryStartBlockActivity`）
-- 原生入口在 `MainActivity.java` 和 `LocalBreakActivity.java`。全新安装先验证独立计时，再选择完整功能。
-- 完整功能返回键桥接在 `app/android/app/src/main/java/com/flowbreak/app/FlowActivity.java`（onBackPressed → `window.__flowbreakHandleBack`）+ 前端 `app/src/pages/TargetApps.tsx`（脏检查钩子；历史缺陷 `FB-P2-01` 已 RESOLVED）
+- 原生首页与工具在 `MainActivity`、`LocalBreakActivity`。先用 `native-setup` 或 `reminder-setup` 走日常流程并核验权限、进程与计数，另用 `full` 进入扩展。首次和升级启动均需验证，详见 [模拟器步骤](EMULATOR_LAB.md)。
+- 扩展功能返回键桥接在 `app/android/app/src/main/java/com/flowbreak/app/FlowActivity.java`（onBackPressed → `window.__flowbreakHandleBack`）+ 前端 `app/src/pages/TargetApps.tsx`（脏检查钩子；历史缺陷 `FB-P2-01` 已 RESOLVED）
 - 统计取数：`NativeFlowPlugin.java` / `NativeFlowStatisticsService.java`（读取 Room 使用聚合与 legacy 兼容汇总；UsageEvents 检测/配对在前台服务链路）
 - 数据模型：`FlowDatabase.java`（schema v4；改 schema 必须提供迁移并提交 `app/android/app/schemas/`）
 - 前端全局：`app/src/App.tsx`（GlobalMonitor）、`app/src/hooks/useStore.ts`、`app/src/backend/storage.ts`

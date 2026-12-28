@@ -4,7 +4,7 @@
 
 ## 阅读顺序
 
-第一次使用产品，请看[使用指南](USER_GUIDE.md)，了解独立计时、完整功能和后台检查。维护视觉和图标请读[品牌与界面设计参考](BRAND.md)。这两份分别是面向用户的操作指南与面向开发者的设计参考，不取代产品规范或验收证据。
+第一次使用产品，请看[使用指南](USER_GUIDE.md)，了解两种限额模式、独立计时和扩展功能。维护视觉和图标请读[品牌与界面设计参考](BRAND.md)。这两份分别是面向用户的操作指南与面向开发者的设计参考，不取代产品规范或验收证据。
 
 查找手机后台设置、理解品牌兼容边界：读 [后台设置与机型兼容参考](OEM_COMPATIBILITY.md)。其中的设置引导和自动化覆盖不等于真机验证通过。
 
@@ -16,7 +16,7 @@
 4. [`docs/KNOWN_ISSUES.md`](KNOWN_ISSUES.md) — 当前已知缺陷与验证状态
 5. [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) — 如何构建、测试、提交
 
-准备测试时先读[第 15 版记录](TESTING.md#第-15-版)，无真机可按[模拟器步骤](EMULATOR_LAB.md)分开检查首次打开和完整功能。分享试用包时同时附上[试用反馈说明](TRIAL_FEEDBACK.md)。
+准备测试时先读[第 16 版记录](TESTING.md#第-16-版)，无真机可按[模拟器步骤](EMULATOR_LAB.md)分别检查原生流程、扩展功能和流量。分享试用包时同时附上[试用反馈说明](TRIAL_FEEDBACK.md)。
 
 准备发布时：先读 [`docs/RELEASE.md`](RELEASE.md)；Gate F / `FB-P1-08` 的历史复验方案与当前取证限制见 [`FB-P1-08-FINAL-DEVICE-HANDOFF.md`](FB-P1-08-FINAL-DEVICE-HANDOFF.md)，它不是当前可执行的验收协议。
 

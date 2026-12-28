@@ -23,7 +23,7 @@ foreach ($ch in 'domestic','play') {
 }
 ```
 
-- 默认 API 36 选 `google_apis_playstore`，其他选 `default`。可用 `--tag` 指定；镜像包名为 `system-images;android-<api>;<tag>;x86_64`。镜像要提前安装，工具不会下载。不同设备使用不同的空闲偶数端口，控制口与相邻端口都要可用。建议一次启动一台。SDK 默认的可写数据分区在部分镜像上会实际占用约 10 GiB，开始前检查剩余空间和已有实验机。
+- 默认 API 36 选 `google_apis_playstore`，其他选 `default`。可用 `--tag` 指定；镜像包名为 `system-images;android-<api>;<tag>;x86_64`。镜像要提前安装，工具不会下载。不同设备使用不同的空闲偶数端口，控制口与相邻端口都要可用。建议一次启动一台。新实验机的数据分区设为 4 GiB，旧实验机不调整。系统镜像、临时数据和工具还会占用额外空间。
 - `start` 使用 `FlowBreakLab_<api>_<port>`，已存在则沿用本目录的数据。无窗口、无音频、无快照，不执行 wipe。系统重启后用 `boot` 等待开机。`status` 验证本地路径、控制台名称、模拟器标志和系统版本。不接受 USB 序列号，不关闭全局 ADB。
 - `install` 校验内嵌源码、覆盖安装、读回实际 APK 比对 SHA-256，核对版本号和联网权限。只给隔离机安装信任的本项目构建。脚本不会绕过签名冲突、卸载旧包或降级。
 - 图片、已安装 Debug 包副本、状态和聚合值只写到 `.tmp/android-lab/<设备名>/receipts`。截图可能含本机界面，不应把整个目录上传。测试仅保存时长、数值状态和目标数量，不保存目标名单、偏好原文或恢复令牌。
@@ -42,15 +42,46 @@ Invoke-FlowBreakLab network --source $sha --label native-end
 Invoke-FlowBreakLab verify-network --label native --local-entry-only
 ```
 
-首次进入完整功能前如果出现计费确认，`full` 默认停止。可先在这台隔离模拟器上选「先用独立计时」并单独取样。要继续测试，在回到本地首页后为 `full` 加 `--accept-metered`。只在两项选择均出现且前台仍是本地入口时确认一次。不要把系统弹窗期间或刚切换窗口的读数算作已看到完整页面。
+第 16 版的 `full` 从「更多功能与备份」进入，检查前台、唯一的继续按钮和「留在首页」。非计费时点「打开扩展功能」。计费或断网时默认停止，先在本台隔离机点「留在首页」或按返回，单独保存取消时的样本。要继续确认，在原生首页用 `full --accept-metered`。网络在确认前发生变化，或按钮不明确时先看界面。不要把系统弹窗或刚切换窗口的读数当作已经看到扩展页面。
 
-逐张确认首屏确为本地页，核对采样记录的 `activity` 为 `MainActivity`，记录两个 UID 和其他 UID 增量。可在结束采样之前加入独立计时、锁屏重开或亮屏后台检查等步骤。要做紧接着进入完整功能的对照时，用另一轮新系统，勿因先跑时钟等改变缓存。全程用同一开机次数和原始基线，**单列完整功能结果**。`--local-entry-only` 要求具备开机次数，两渠道的应用前台样本均为 `MainActivity`。另用截图确认内容。采样间隙是否出现其他窗口仍不确定。
+逐张确认首屏确为本地页，核对采样记录的 `activity` 为 `MainActivity`，记录两个 UID 和其他 UID 增量。可在结束采样之前加入独立计时、锁屏重开或亮屏后台检查等步骤。要做紧接着进入扩展功能的对照时，用另一轮新系统，勿因先跑时钟等改变缓存。全程用同一开机次数和原始基线，**单列扩展功能结果**。`--local-entry-only` 要求具备开机次数，两渠道的应用前台样本均为 `MainActivity`。另用截图确认内容。采样间隙是否出现其他窗口仍不确定。
+
+### 原生日常操作与只提醒
+
+使用另一台全新、未配置、英文系统的实验机。以下仅在脚本创建的独立模拟器上操作。先验证两个应用各自的 UID 和启动前基线。每台单独起记录名。若系统时钟出现首次授权弹窗，先核对归属并处理，不能把其他窗口下的时间算在时钟内。
+
+```powershell
+Invoke-FlowBreakLab network --source $sha --label daily-baseline
+Invoke-FlowBreakLab launch --channel domestic --label daily-d
+Invoke-FlowBreakLab network --source $sha --label daily-d
+Invoke-FlowBreakLab launch --channel play --label daily-p
+Invoke-FlowBreakLab network --source $sha --label daily-p
+Invoke-FlowBreakLab reminder-setup --channel play --label reminder-on
+Invoke-FlowBreakLab clock
+# 前台保持 Clock，核对 1 分钟前后的通知和原生使用时间
+Invoke-FlowBreakLab launch --channel play --label reminder-seen
+Invoke-FlowBreakLab network --source $sha --label daily-reminder
+# 提示已发后回到原生首页，等 30 秒再等一次采样，确认 1012 撤下、1011 保留
+# 再打开 Clock 跑满一轮，确认 1012 能再次出现。最后点暂停，两条通知和提醒服务均退出
+Invoke-FlowBreakLab launch --channel domestic --label d-setup
+Invoke-FlowBreakLab native-setup --channel domestic --label d-protect
+Invoke-FlowBreakLab observe --channel domestic --label daily-clock
+Invoke-FlowBreakLab interrupt --channel domestic --label daily-retry
+Invoke-FlowBreakLab network --source $sha --label daily-retry
+# 继续检查完成、访问窗口、本机记录与取消进入扩展
+Invoke-FlowBreakLab network --source $sha --label daily-end
+Invoke-FlowBreakLab verify-network --label daily --native-flow-only
+```
+
+`reminder-setup` 只给本次实验机中的应用授予使用情况访问和适用的通知权限。`native-setup` 另授悬浮窗权限。两个命令使用原生控件选择时钟并保存。只提醒需单独核实 1011 持续通知、到限额后 1012 到时通知、提醒服务和暂停状态。脚本配置成功不代表提醒成功。独立测试撤权、禁用通知类别和进程停顿，不改变交付包或真实手机。
+
+`--native-flow-only` 接受已知原生页面的前台样本，不能与 `--local-entry-only` 同用。检查两进程 WebViewFactory 记录与截图，标明中途无法观测的部分。以同一基线继续测扩展时另外命名，记录确认前后计数及变化，保留非零结果。若只测直接进入扩展的行为，另起新系统。
 
 ### 断网首次打开与恢复联网
 
 另用一台空白测试系统，安装后先确认两个应用都没有进程。只在已核对名称和端口的临时模拟器内切换飞行模式，记录原有 Wi-Fi 状态，不切换电脑网络。用系统的连接状态确认飞行模式开启、没有默认网络、没有已连接的互联网通道。不能只凭飞行模式图标判断。
 
-1. 依次从桌面打开两种渠道。留存原生入口和打开完整功能后的实际提示。网络状态未知时会保守提示，点「仍然打开」，核对引导页标题和插画，再点「下一步」检查页面是否真正改变。每步复核网络状态。
+1. 依次从桌面打开两种渠道。留存原生入口和点「更多功能与备份」后的实际提示。网络状态未知时会保守提示，点「仍然打开」，核对引导页标题和插画，再点「下一步」检查页面是否真正改变。每步复核网络状态。
 2. 可以在同一临时系统对一个渠道配置测试时钟并启停保护。区分通过测试命令授予权限和用户手动授权，检查首页、原生开关和服务状态是否一致。
 3. 两个进程仍在时，先采集断网时的 UID 计数，再恢复原有网络状态。确认默认网络重建，连续采样，核对开机次数、身份、进程和其他 UID 的增长。这组只观察重新联网，不满足首次启动前未运行的基线要求，不纳入 `verify-network` 冷启结论。
 
@@ -73,12 +104,12 @@ Invoke-FlowBreakLab network --source $sha --label case1-play-retry
 Invoke-FlowBreakLab sample --channel play --label play-rest
 ```
 
-1. `full` 只在本地首屏点「打开完整功能」，验证 `FlowActivity` 与截图。`setup` 限默认 720×1520、英文系统、全新 FlowBreak 引导页。先等待引导页可见并验证唯一的「跳过」按钮，再通过模拟器 AppOps 给当前包使用情况、悬浮窗和通知能力，用可见文案选择系统时钟，设置 5 分钟限额与 2 分钟休息。这不证明用户手动授权路径。旧版 WebView 的系统 UI 树可能不完整，此时停止自动操作，按实际截图在本台隔离机手工设置，记录差异。不要让脚本对未知界面盲点。
+1. `full` 在本地首页进入并确认扩展选择，验证 `FlowActivity` 与截图。`setup` 限默认 720×1520、英文系统、全新 FlowBreak 引导页。先等待引导页可见并验证唯一的「跳过」按钮，再通过模拟器 AppOps 给当前包使用情况、悬浮窗和通知能力，用可见文案选择系统时钟，设置 5 分钟限额与 2 分钟休息。这不证明用户手动授权路径。旧版 WebView 的系统 UI 树可能不完整，此时停止自动操作，按实际截图在本台隔离机手工设置，记录差异。不要让脚本对未知界面盲点。
 2. `observe` 要求保护开启、单一目标、状态空闲且连续用时为零。若未达条件，先离开受限应用至少 30 秒并查 `sample`。工具启动时钟，检查前台和持续可交互状态。按原始限额等约 6 分钟，依次核对 240、300、360 秒的状态与持久化累计值。日志有采样和落盘延迟，允许阈值后 12 秒内首次取到对应状态。**还要目视**两次提醒和整屏阻断的截图，状态转换本身不能证明提示可见。若操作耗时接近 6 秒，在预计阈值前约 3 秒开始连续截屏，覆盖阈值后约 8 秒，核对截图的前台窗口与同一份状态记录。仅使用预定的虚拟机。
 3. `interrupt` 从已阻断且今日紧急次数仍可用开始。提前松开长按不应放行。开始 2 分钟休息后打开时钟约 10 秒，核对中断记录属于本次休息，确认重新阻断且没有新窗口。只点一次开始休息，应获得新会话。脚本停在第二次休息，等归零后手动确认，检查未重复记账、没有提前或延长放行。再在访问期内打开受限时钟，核对今日累计继续增加、连续用时为零。保持同一前台跨过访问截止，核对新连续用时只包含截止后的部分。使用同一开机编号下的单调时钟，不靠改系统时间加速。
 4. `performance` 记录当前进程 PSS、可得帧统计和事件缓冲区内可见的本包崩溃/无响应条数。只向系统请求 `am_anr` / `am_crash`，读取中断会报错，不能当作零。`launch` 的 Activity 启动耗时不等于首屏可交互时间。另看 `gfxinfo framestats` 当前仍可读的帧数 `sampledFrames`、最长帧 `maxFrameMs` 和绘制命令到交换缓冲区最长间隔 `maxDrawToSwapMs`。按列名读取，未完成的帧不统计。有 Realtime 的记录中，帧时长超过开机累计时长时另计为 `impossibleFrames` 并保留原始样本。其余长帧不设主观截断阈值。未提供时长记为 null，不能视为零。它们只反映系统保留的窗口，并非全程记录，间隔也不能归因到单一函数。启动后试一次立即返回桌面再打开，查看页面与事件缓冲，不要只凭前台窗口判定通过。虚拟机软件渲染不可外推真实帧率、功耗或后台存活时间。
 
-   第 15 版启动完整功能可能跨两个窗口。对照冷启动时用同一台模拟器、同一配置，按包名和组件分别记录系统入口 `START`、`Displayed` 和唯一的 `Fully drawn`。用时间戳之差观察从桌面入口到报告的整段时间。不能把报告里的窗口用时当成全部等待，也不能用第一窗口出现时间代替完整首页。快速返回要另查应用是否抢回前台。没有就绪报告时记录缺失，保留原始窗口日志，不补零。
+   第 16 版将原生冷启动与扩展加载分开比较。进入扩展可能跨两个窗口。对照冷启动时用同一台模拟器、同一配置，按包名和组件分别记录系统入口 `START`、`Displayed` 和唯一的 `Fully drawn`。用时间戳之差观察从桌面入口到报告的整段时间。不能把报告里的窗口用时当成全部等待，也不能用第一窗口出现时间代替完整首页。快速返回要另查应用是否抢回前台。没有就绪报告时记录缺失，保留原始窗口日志，不补零。
 5. `sample` 与 `observe` 偶尔会撞上应用写入偏好文件。XML 为空或不完整时，工具会提示并重读，最多三次。持续失败直接退出，不写入旧值。ADB 错误不在这里重试。
 6. 如果系统界面树采集退出 137 或没有生成文件，最多读取三次。每次先核实前台，用新的临时文件，结束后删除本次文件。不会自动重发点击或滑动。操作后的页面和持久化结果仍需单独核对。Android 7 通过 `adb pull` 读取本轮界面树，避免 `shell cat` 截断 XML 后退出 255。传输失败时不执行点击。
 
@@ -106,6 +137,8 @@ Invoke-FlowBreakLab sample --channel play --label play-rest
 - **手动休息**。记录开启前的暂停意图、访问窗口和休息编号。让测试应用退到桌面后暂停进程，保持其暂停，打开受限时钟，确认前台后观察至少 33 秒再恢复。检查中断记录是否属于本轮、是否仍维持暂停以及有无意外增加访问时间。缺少系统历史时不要推断精确触发时刻。
 
 厂商识别可以在本地测试程序中替换制造商或品牌输入。使用独立包名和来源，禁止在交付包内加入调试开关。模拟器只能检验已知输入下的行为，不能复现完整厂商后台策略。
+
+如具备已授权的 [vivo 云测](https://dev.vivo.com.cn/promote/cloudTest)会话，按[官方云真机调试介绍](https://developers.vivo.com/doc/d/0668af0141fb458ca254a80602da43e0)选择可用的 OriginOS 实机。只提交经校验的试用 APK，不上传个人数据、测试替身或签名凭据。记录机型、ROM、渠道和允许操作范围。先看无授权入口，开启使用情况访问与通知，选择系统时钟，测 1 分钟、切换应用 30 秒、锁屏、暂停和撤权，观察后台执行间隙与返回提示。无法授权或持续调试时对应项目留空。远程画面延迟会影响读秒，自动遍历报告不能证明前台计时或拦截可靠。
 
 ### 系统调时后的前台核对
 
@@ -155,5 +188,16 @@ page.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null)
 1. 使用相同的全新带 Google Play 的 SDK 36 镜像，不登录账号，不安装 FlowBreak。核对 WebView 版本，分别安装这三个包。以应用从未启动时的 UID 计数为基线，核对已装文件与测试包一致。
 2. 第一台依次显示原生文字、本地英文页和本地中文页。第二台先开英文页，再显示原生文字和中文页。对每个前台画面查两次完整 UID 汇总、带标签项和其他 UID 的对照增量，核对进程、前台与截图。遇系统弹窗切走焦点，放弃该次采样，恢复后从原基线继续记录实际间隔。
 3. 不修改系统服务、字体或网络缓存。判断是否出现相同量级与标签的计数，记录启动先后、字体服务日志是否显示缓存或下载，以及与应用样本的不同。不要把时间接近当作原因。第 14 版交付目录「工程核验」保留了当轮对照程序的源码与两组数据。
+
+### 仅请求一种字体
+
+第 16 版用一台新的 Google Play API 36 模拟器做独立对照。它与 FlowBreak 的安装、自检和日常工作无关。不要在用户设备或计费网络上触发这个实验。
+
+1. 在全新、未登录且没有安装 FlowBreak 的镜像上，安装相互隔离的无权限测试包。分别核对每个包、UID、安装哈希、初始计数与开机次数。保留未运行的对照。首次只启动原生字体页，不创建 WebView，不清除任何缓存。
+2. 在工作线程调用 [FontsContract.fetchFonts](https://developer.android.com/reference/android/provider/FontsContract#fetchFonts(android.content.Context,%20android.os.CancellationSignal,%20android.provider.FontRequest))，使用镜像内置的 Google Play 服务字体提供程序。参数为 `com.google.android.gms.fonts`、`com.google.android.gms` 和 `name=Noto Color Emoji Compat&weight=400&besteffort=false`。仅使用镜像自带提供方，实验没有打包字体或证书。程序只读状态码、文件个数、字节数与耗时，不导出字体文件。
+3. 分开记录首次查询返回与较晚的网络记账。在同次开机下重复请求，再分别启动原生文字和只展示本地英文的 WebView 程序。记录每次前后台和收发字节、包数。普通条目与带标签条目不可相加。以 [Android 字体提供程序的共享缓存](https://developer.android.com/develop/ui/views/text-and-emoji/downloadable-fonts) 为可能解释，检查首次超时后重试能否直接取到文件。
+4. 对照 [Perfetto 系统跟踪](https://perfetto.dev/docs/getting-started/android-trace-analysis) 中的工作线程、提供方线程及服务端起止时间。只保留与字体查询、缓存或超时有关的记号。另查其他预装进程是否也在请求字体。没有权限或系统不支持的字段留空。不要从一个标签、时间相近或文件大小推断网络载荷。
+
+对照结果和限制见[第 16 版扩展流量与独立字体对照](TESTING.md#第-16-版扩展流量与独立字体对照)。工程核验目录中保留测试代码、来源散列和按时间顺序整理的数值，不含字体文件或测试证书。
 
 参考 [Android 模拟器命令行](https://developer.android.com/studio/run/emulator-commandline)、[AVD Manager](https://developer.android.com/tools/avdmanager) 和 [dumpsys](https://developer.android.com/tools/dumpsys)。

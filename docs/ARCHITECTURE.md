@@ -5,6 +5,19 @@
 
 ## 1. 分层总览
 
+第 16 版有两条界面路径。原生首页直接复用配置、检测与统计服务。只有用户确认打开扩展后，React 页面才通过 Capacitor 调用插件。两侧共用同一份拦截和休息状态。
+
+```text
+MainActivity → SetupActivity → AppPickerActivity
+             → RestEntryActivity → FlowForegroundService
+             → HistoryActivity → NativeFlowStatisticsService
+             → 独立计时、后台检查、流量读数
+SetupActivity → ReminderService 或 FlowForegroundService（互斥）
+MainActivity → 确认 → FlowActivity
+```
+
+扩展功能与原拦截链的调用关系如下。
+
 ```text
 ┌─────────────────────────────────────────────────────────────┐
 │ React 19 + TypeScript + Vite (Capacitor WebView)            │
@@ -73,7 +86,7 @@ TargetSessionGapReconciler
 - `RestStateCommit` 处理同步写失败后 Android 内存偏好已变化的情况，只回滚当前会话涉及的字段。重试取消时先核对 session id，新请求不继承旧标记。清除本地数据先停用当前服务实例，防止旧任务回填。
 - 开始休息前，在服务工作线程、运行状态锁外查询前台应用。取回结果后重新检查服务代次、清除状态和请求身份，旧请求不能覆盖新会话。
 - 以休息开始时冻结的目标列表、前台、可交互状态和单调时钟为起点。服务核对到当前确认点，用已验证的累计值替换上一次结果，包含中途短访问和归零后的等待，去掉锁屏时段。累计达 5 秒先取消，证据不足时暂缓完成。成功时 `NativeFlowRestCoordinator` 以 `rest:<sessionId>:complete` 在一次 Room 事务中登记事件、完成次数和进度，再提交 GRACE。
-- 自动中断在同一笔偏好提交中写入会话和检查点时间，开始新休息时清除。当前页面按同一会话提示。若进程中断，首页仅在 10 分钟内补看有原生依据且尚未展示的中断。WebView 用最近一次提示的会话号在本页去重，首页补看或休息页核对到本次中断时，再异步通知原生端。原生只对当前中断写入 `interruptionNoticeSeenId`，保留真实中断信息。迟到的旧请求无效。该标记不进入导出、备份和分享，开始新休息或清除本地数据时清掉。提示写入失败不改变计时、阻断或访问窗口。
+- 自动中断在同一笔偏好提交中写入会话和检查点时间，开始新休息时清除。当前页面按同一会话提示。本机首页读取仍未确认的中断标识。扩展首页只在 10 分钟内补看有原生依据且尚未展示的中断。WebView 用最近一次提示的会话号在本页去重，首页补看或休息页核对到本次中断时，再异步通知原生端。原生只对当前中断写入 `interruptionNoticeSeenId`，保留真实中断信息。迟到的旧请求无效。该标记不进入导出、备份和分享，开始新休息或清除本地数据时清掉。提示写入失败不改变计时、阻断或访问窗口。
 - 保护开启时，自动中断、确认完成与恢复完成都会处理普通轮询尚未计入的区间。按上次检查点截断原生事件并按应用分配，先提交用时与起点再切换状态。自动中断先写会话对应的待中断标记。统计保存失败时保留待写数据和内存起点以便重试，不能发放访问窗口。
 - `AccessWindowClock` 同时保存单调截止时刻、开机编号、时长和所属休息。紧急解锁的会话标识为 0。服务、恢复与桥接回读都用同一公式换算为 UsageEvents 所用的墙钟截止时间。缺损记录不会被当作单一旧截止时间，重启后不会重开窗口。完成回执与活动窗口分开保留。
 - 普通会话离开目标时保存离开时刻。系统时间发生大幅跳变时，从检查点和实际经过时间折算已离开时长。重启导致单调时间回退时不额外推断已离开时长。已阻断的会话仍只能通过有效的休息或紧急解锁解除。
@@ -109,19 +122,22 @@ TargetSessionGapReconciler
 
 ### 2.5 生命周期与恢复
 
-- `FlowForegroundService` 的正常启动使用 `START_STICKY` 和 `specialUse`。暂停不清除进行中的手动休息与已经获得的访问窗口。暂停时仅为未完成的休息保留检查，结束后退出服务。停止指令核对当前开关与 Android startId，避免覆盖后来的启动。
+- `ReminderService` 是用户选择只提醒后才能激活的独立 `specialUse` 前台服务。权限、系统通知及其通道、可用名单、备份恢复与其他服务互斥条件在启动和运行时复核。重复请求不重置计时。同一进程的一个工作线程采样，Id 1011 显示由系统绘制的预计倒计时，1012 用于到时提醒。本轮重置或中断时撤掉 1012，保留运行状态 1011。停止时取消监听、回调和通知。进程重启不会补发旧提醒或继承旧计时。
+- `ReminderSession` 以单调时钟累计。正常间隔优先按系统切换事件分段，缺乏精确边界时只计算两个采样都在同一目标的区间。超过 6 秒且不超过 180 秒的空档必须具备新的前台事件、可交互时间段和一致的末端才能补计。无证据、时钟异常或锁屏会中断。约 2 秒的轮询与进程内 [AlarmManager 监听器](https://developer.android.com/reference/android/app/AlarmManager) 共用工作线程，在提醒前核对当前会话与权限。使用非唤醒时钟，不申请精确闹钟权限。[Android 14 起](https://developer.android.com/about/versions/14/changes/schedule-exact-alarms)直接传入的进程内监听器可用 `setExact`。在 Android 12–13 上先检查 `canScheduleExactAlarms()`，参见 [Android 13 的调用检查](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-13.0.0_r1/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java#L2660-L2663)。权限不足或调用失败改用普通定时，仍失败则只用轮询。进程冻结时无法保证准时执行。
+- 提醒名单、时长和选择在本机独立保存，提醒不写入保护统计、不执行拦截或休息命令。恢复前要求提醒停用，恢复后不带回开启状态。清除数据会停两个服务，清掉配置与内存读数。
+- `FlowForegroundService` 的正常启动使用 `START_STICKY` 和 `specialUse`。暂停不清除进行中的手动休息与已经获得的访问窗口。暂停时仅为未完成的休息保留检查，结束后退出服务。停止指令核对当前开关与 Android startId，避免覆盖后来的启动。首页在暂停期间用 `AccessWindowClock` 检查现有访问窗口，结束后再显示引导休息入口。引导页只在核对本轮标识和请求后沿用同进程的动作选择，不持久化授权。
 - 回到应用时，Capacitor 串行线程负责运行状态和权限查询，离开或销毁页面使迟到的任务失效。Activity 移除待执行的刷新与导航回调，原生处理 Android 16（API 36） 系统资源路径变更，减少 WebView 重建。前端用路由实例和本次休息的完成标记区分新请求与旧回调。
-- `BootReceiver` 仅在设备支持并且已配置、启用保护时尝试恢复，服务自身再次核对。设备品牌或制造商命中 vivo / iQOO 时，前台服务、启动恢复、强阻断与直接发起受保护休息等入口均不可启动监控。
-- `MainActivity` 是公开的原生桌面入口（singleTop）。不向内转发外部参数。全新安装不创建浏览器。已有配置、迁移、成功进入完整页面等本地状态决定下次启动路由。优先独立计时的选择不压过运行中保护、待核对的休息或备份恢复。vivo / iQOO 保持独立入口。完整界面和阻断页分别使用私有 singleTask 的 `FlowActivity` 和 `BlockActivity`，后者不进入最近任务。
+- `BootReceiver` 分别核对用户是否选择并启用了对应模式。制造商或品牌是 vivo / iQOO 时禁止拦截监控、强阻断和受保护休息。只有用户主动开启的只提醒可尝试恢复，系统拒绝启动时保留未确认状态。
+- `MainActivity` 是公开的原生桌面入口（singleTop），忽略外来路由参数。新装、升级、通知和拦截入口不再根据既有偏好自动加载网页内核。`SetupActivity`、`AppPickerActivity`、`HistoryActivity`、`RestEntryActivity`、`FlowActivity` 等均不导出。加载应用、图标、统计和写设置在工作线程执行。设置与选应用的草稿可在旋转后继续，返回放弃需确认。
 - `FlowActivity` 通过 AndroidX 返回分发器与 WebView 协作。先处理当前弹窗，再执行当前页面返回动作，未保存修改和提前退出休息都要确认。通知导航只消费一次，旧通知不会自行开启新的休息。
 - 进程重建或用户重开时按原生设置、权限、运行时能力和会话身份恢复。只有同一次开机内的时间与使用证据均可靠才可结算已到期休息。用户主动强制停止后需自行重开，应用不承诺后台自动复活。
 
 - `TimingCheck` 在监控线程观察短间隔的连续目标采样。已确认的连续样本 10 秒未推进会提示计时停滞。锁屏、非目标、间隔超过 6 秒、暂停与访问窗口不会自行产生停滞结论。只保留短时进程内线索。诊断页把服务心跳、计时推进、连续落盘失败与休息会话核对分开。读数缺失不作成功处理。
-- 休息在后台被中断时，阻断页新点击会带上进入时的中断会话号。原生仅在仍为同一阻断时交付，前端再核对页面与会话。不能凭旧通知重置活动中的休息。
-- 从原生入口首次主动选择完整功能时，只用 [isActiveNetworkMetered](https://developer.android.com/reference/android/net/ConnectivityManager#isActiveNetworkMetered()) 判断计费风险。按流量计费或读取失败时先留在原生确认页。只使用 [ACCESS_NETWORK_STATE](https://developer.android.com/reference/android/Manifest.permission#ACCESS_NETWORK_STATE) 普通权限，不请求 INTERNET，不监听网络变化。既有配置恢复、通知和活动中的保护不被询问打断。
-- 从桌面进入完整界面时，先在原生窗口内用 [AndroidX WebKit 的异步启动接口](https://developer.android.com/develop/ui/views/layout/webapps/optimize-webview-startup) 准备内核。只在宿主已恢复且当前请求仍有效时启动 `FlowActivity`。返回、20 秒超时、失败或销毁使旧回调失效。用户可返回独立计时，不能撤回系统已开始的工作。后台完成会等原窗口继续。超时依赖主线程可执行，不是响应时间保证。通知和阻断页可以直接进入完整界面，仍可能需要同步冷启动。
-- 私有 `LocalBreakActivity` 与桌面入口共用原生界面。独立计时用 `elapsedRealtime`、开机计数和分钟数恢复，开机标识缺失时仅在内存中运行。临时计时和入口偏好不参与换机备份。后台检查只在主动离开后采样，返回时包括末尾间隔，结束或销毁后释放线程和屏幕接收器，不访问 UsageStats。 系统限额和后台检查说明页使用[系统返回分发](https://developer.android.com/guide/navigation/navigation-custom-back)退回原生首页。首页和独立计时页沿用系统行为，返回不会记为休息完成。
-- 完整页面按本地初始路由渲染，首页使用预合成小图。过渡期保留原生图标，首个有效路由提交后用 WebView 的 [可视状态回调](<https://developer.android.com/reference/android/webkit/WebView#postVisualStateCallback(long,%20android.webkit.WebView.VisualStateCallback)>) 显示内容，另设 1.8 秒兜底以露出旧内核提示。API 29 起硬件渲染使用[提交回调](<https://developer.android.com/reference/android/view/ViewTreeObserver#registerFrameCommitCallback(java.lang.Runnable)>)后报告 `reportFullyDrawn`，其他场景用下一次界面遍历近似。该时间不测首次触摸响应。应用图标仅按近视区分批解码，常驻通知在显示内容变化时刷新，不变时最多每分钟补发一次。旧 WebView 使用构建时从同一份样式生成的兼容表，过旧内核显示更新方法。
+- 本机休息页通过原服务核对会话号、请求令牌、运行者和剩余时间。收到中断后仅允许匹配该次中断的新请求。返回首页不会结算，完成或取消分别提交给运行中的服务核对。访问时间只在原生确认后生效。
+- `LocalTraffic` 通过 [TrafficStats](https://developer.android.com/reference/android/net/TrafficStats#getUidRxBytes(int)) 读取 `Process.myUid()` 的收发计数，内存保留确认前基准。计数缺失或回退时不计算增量。扩展打开前两次检查 [isActiveNetworkMetered](https://developer.android.com/reference/android/net/ConnectivityManager#isActiveNetworkMetered())，由非计费转为计费风险时重新提示。仅需 `ACCESS_NETWORK_STATE`，无 `INTERNET`。其他原生操作无需执行这一流程。
+- 确认进入扩展时，先在原生窗口内用 [AndroidX WebKit 的异步启动接口](https://developer.android.com/develop/ui/views/layout/webapps/optimize-webview-startup) 准备内核。只在宿主已恢复且当前请求仍有效时启动 `FlowActivity`。返回、20 秒超时、失败或销毁使旧回调失效。用户可返回首页，不能撤回系统已开始的工作。后台完成会等原窗口继续。超时依赖主线程可执行，不是响应时间保证。每次进程启动有独立随机标记。系统重新拉起旧扩展任务时，在加载布局和桥接两个入口阻止创建内核并回到原生首页。
+- 私有 `LocalBreakActivity` 与桌面入口共用原生界面。独立计时用 `elapsedRealtime`、开机计数和分钟数恢复，开机标识缺失时仅在内存中运行。临时计时和旧入口偏好不参与换机备份。后台检查只在主动离开后采样，返回时包括末尾间隔，结束或销毁后释放线程和屏幕接收器，不访问 UsageStats。 系统限额和后台检查说明页使用[系统返回分发](https://developer.android.com/guide/navigation/navigation-custom-back)退回原生首页。首页和独立计时页沿用系统行为，返回不会记为休息完成。
+- 扩展页面按本地初始路由渲染，首页使用预合成小图。过渡期保留原生图标，首个有效路由提交后用 WebView 的 [可视状态回调](<https://developer.android.com/reference/android/webkit/WebView#postVisualStateCallback(long,%20android.webkit.WebView.VisualStateCallback)>) 显示内容，另设 1.8 秒兜底以露出旧内核提示。API 29 起硬件渲染使用[提交回调](<https://developer.android.com/reference/android/view/ViewTreeObserver#registerFrameCommitCallback(java.lang.Runnable)>)后报告 `reportFullyDrawn`，其他场景用下一次界面遍历近似。该时间不测首次触摸响应。应用图标仅按近视区分批解码，常驻通知在显示内容变化时刷新，不变时最多每分钟补发一次。旧 WebView 使用构建时从同一份样式生成的兼容表，过旧内核显示更新方法。
 
 前台服务的调度诊断与主动后台检查分开。`MonitorLivenessDiagnostics` 根据预计回调时间记录迟到，超过或等于 10 秒保留上一轮结束、实际恢复、两端交互状态和可核对的回放信息。最近 5 分钟且两端可交互的停顿才用于本机提醒，暂停或新一轮监控不继承旧告警。没有执行的时间无法凭心跳或回放推断持续前台，也不会把明细加进脱敏分享。
 

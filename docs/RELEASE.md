@@ -4,7 +4,7 @@
 
 ## 当前状态与试用边界
 
-**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。2026-12-28 第 15 版加入不加载网页内核的原生入口、独立计时与后台检查，调整完整首页冷启动与停顿诊断。双渠道都使用原生状态作为判断依据。源码与模拟器证据见 [本轮验证](TESTING.md#第-15-版)。兼容边界见 [OEM 兼容与后台设置](OEM_COMPATIBILITY.md)。这次只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
+**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 16 版把设置限额、引导休息、本机记录和只提醒放到原生界面。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-16-版)和[机型说明](OEM_COMPATIBILITY.md)。只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
 
 - 负责人已取消固定 24 小时验收：`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。采用日常反馈，不设置最低使用时长，也不要求提供日常 Redmi；历史 NOT_EXECUTED 不改成 PASS。
 - Gate F 仍 **FAIL / NOT_CLOSED**，Gate G/H/I 仍 **PENDING**。取消时长要求不关闭真实缺陷，也不授权正式发布。
@@ -16,7 +16,7 @@
 ### 安装前的最小核对
 
 - Play 包名为 `com.flowbreak.app`，Domestic 为 `com.flowbreak.app.cn`；分发时说明渠道，不能把同名图标当作同一应用身份。
-- 本轮工程试用 `versionCode=15`，版本名使用 `trial-focus-` 加应用源码短 SHA。检查 [交付清单](TESTING.md#本轮本地工件与可安装交付) 里的证书和哈希。PR 自动化生成的 unsigned 产物使用 CI 版本规则，不能拿来更新试用包。
+- 本轮工程试用 `versionCode=16`，版本名使用 `trial-native-` 加应用源码短 SHA。检查 [交付清单](TESTING.md#本轮本地工件与可安装交付) 里的证书和哈希。PR 自动化生成的 unsigned 产物使用 CI 版本规则，不能拿来更新试用包。
 - 工程试用更新也须同证书、合法版本和正确来源；安装冲突交由负责人处理，不要求试用者卸载既有应用或冒险清除数据。
 - 使用换机备份前先保留原设备数据。导入只支持本版备份和结构完整、范围合规的旧版 Android 完整导出。导入后核对应用与授权，再手动开启保护。系统权限、强阻断和访问窗口不随备份迁移。
 
@@ -27,7 +27,7 @@
 | A | 核心自动化 | 已有本地与 hosted 验证；后继 HEAD 必须使用自己的 CI |
 | B | 指定历史 P1/P2 真机复测 | 历史 Redmi R1–R4 PASS；当前候选真机 smoke NOT_EXECUTED |
 | C | 产物来源与受控构建 | 已有源码绑定 unsigned 验证；不等于签名发布包验收 |
-| D | 支持范围与 fail-closed | 历史 PASS_SUPPORTED_SCOPE；vivo/iQOO 仍不支持保护 |
+| D | 支持范围与 fail-closed | 历史 PASS_SUPPORTED_SCOPE。vivo / iQOO 只提醒可试用，拦截仍受限 |
 | E | 使用计时、阻断延迟与平台边界 | 历史 PASS_SUPPORTED_SCOPE_WITH_DOCUMENTED_PLATFORM_LIMITATION |
 | F | Protection Integrity 与核心场景 | **FAIL**；Issue #28 / FB-P1-08 仍开放 |
 | G | 签名、版本与可发行构建 | **PENDING**；跨机器恢复、正式证书升级均未完成。Debug 证书升级已在模拟器验证 |
@@ -62,8 +62,8 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 
 ## Gate D / E — 支持范围与 Android 执行边界
 
-- D 的支持参考来自既有 Xiaomi/Redmi 设备证据，不保证所有 Redmi 或未测 OEM。vivo/iQOO 因 FB-P1-05 明确不支持启用保护，Play 与 Domestic 必须一致 fail closed。
-- 制造商和品牌任一命中都保留保护限制。激活、设置或目标重载、开机恢复、服务和受保护休息入口均不得启动监控。独立计时、系统每日限额指引和查看历史可用。检查后台间隔不能解锁自动保护。
+- D 的支持参考来自既有 Xiaomi/Redmi 设备证据，不保证所有 Redmi 或未测 OEM。vivo/iQOO 因 FB-P1-05 明确不支持启用拦截保护，Play 与 Domestic 必须一致 fail closed。
+- 制造商或品牌命中时，设置与目标重载、开机恢复、拦截服务和受保护休息入口都不可开启拦截。两渠道可主动选用只提醒。它只需要使用情况访问和通知，单独记录开关与限额，要求验证与拦截互斥、暂停撤权、延迟和空档处理。不得据此改变 Gate F。
 - 配置已保存、权限已授予、服务有心跳与运行时保护可用是不同事实，诊断与界面必须分别表达。安全拒绝启动只能证明拒绝路径，不等于该 OEM 兼容成功。
 - E 保留历史 E1 使用计时及 E2A 健康运行时延迟的等价性沿用、E2B 签名设备间隙恢复证据；没有重新执行完整 E1/E2 物理测试的事实不得改写。
 - `TEST_A_ACCOUNTING_PRECISION=INCONCLUSIVE`，恢复信号 PASS 不等于精确计时 PASS，也没有据此证明 overcount；原证据范围见 TESTING。
@@ -73,9 +73,10 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 ## Gate F — Protection Integrity 与核心复验：FAIL
 
 - Issue #28 / `FB-P1-08` 是支持范围内发布阻塞项。历史真实设备显示 Bilibili 前台约 33 秒时 REST 页仍倒计时，但缺少同期原生状态、tick、分类器和取消判定证据，根因仍 UNDETERMINED。
-- [交付包自然计时](TESTING.md#自然计时和单次放行)在 Android 16 模拟器覆盖两次提醒、阻断、重试、归零确认及跨访问截止点的计时。撤销使用情况访问后即使服务仍在，首页仍显示降级。恢复授权后重新计时，手动暂停后服务退出。
+- 第 16 版交付包在 [Android 11 上从第 15 版升级](TESTING.md#第-16-版交付包复测)后观察到两级提醒、阻断、中断不放行和新一轮手动确认后获得十分钟。中间包在 Android 16 模拟器完成[原生提醒、阻断、休息中断和单次放行](TESTING.md#原生保护和休息)。[品牌判断模拟](TESTING.md#第-16-版-vivo-与-iqoo-自动提醒)覆盖有无记录的长停顿。没有 OriginOS 云真机验收，不能据此放开 vivo / iQOO 拦截或关闭 Redmi 失败。
+- [第 15 版自然计时](TESTING.md#自然计时和单次放行)在 Android 16 模拟器覆盖两次提醒、阻断、重试、归零确认及跨访问截止点的计时。撤销使用情况访问后即使服务仍在，首页仍显示降级。恢复授权后重新计时，手动暂停后服务退出。
 - [第 15 版人工停顿复查](TESTING.md#android-13-人工停顿复查)中，模拟器上恢复执行后补回可核对的累计用时，休息中断场景没有误放行。没有证据表明在系统不给执行时间时能准时提醒。另见[启动与快退](TESTING.md#第-15-版启动耗时)，保留 Android 13 长帧风险。
-- 当前代码回归不证明历史设备根因已修复；先定位兼容性和状态问题，再在获授权、确实可运行候选的设备上定向复验。不固定要求哪部 Redmi，当前被拒绝启动的 iQOO 不算已执行核心验证。
+- 当前代码回归不证明历史设备根因已修复；先定位兼容性和状态问题，再在获授权、确实可运行候选的设备上定向复验。不固定要求哪部 Redmi，iQOO 只提醒或品牌模拟不能替代拦截保护验收。
 - 核心原则：**UI promise ≤ actual protection capability**。正常流程之外注入 Usage Access/Overlay 撤销、可选 Accessibility 关闭、服务被杀、省电/OEM 后台限制等，分别核对实际行为与界面真实性。
 - force-stop 不要求自动复活；用户手动重开后不得谎称旧保护仍完整有效，应走合法恢复。检查无时间暴涨、重复通知、ANR 或 silent protection drift，停止/恢复可用。
 - 核心短测、隐私和日常反馈仍需完成，不再要求专门占机一天；固定时长的取消不改变历史失败。
@@ -89,6 +90,8 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 | --- | --- | --- |
 | 跨机器签名恢复 | `CROSS_MACHINE_SIGNING_RECOVERY=NOT_YET_TESTED` | 在真正独立、获授权环境恢复原最终身份，并核对两渠道公开证书与 policy；原笔记本恢复仍未测 |
 | 真实版本升级 | `TRUE_VERSION_UPGRADE=NOT_TESTED_NO_VALID_LOWER_FINAL_SIGNED_BUILD` | 实际较低版本、同一最终证书产物升级到较高版本，核对数据与持久状态；不得私造“正式低版本”充数 |
+
+第 16 版中间包在 Android 13 模拟器做了[第 15 → 16 版双渠道覆盖升级](TESTING.md#第-16-版升级与-android-13)。国内版暂停意图、已有配置和记录保留，Play 保持未配置。[最终包](TESTING.md#第-16-版交付包复测)在 Android 13 从第 15 版两渠道均未配置时覆盖安装，核对设置、提醒和暂停。在 Android 11 另从国内版已开启、Play 未配置时覆盖，国内版保留原 11 项状态和 40 秒历史，启动后继续保护。只覆盖同机、同 Debug 证书。
 
 第 15 版在 Android 11 模拟器进行了[两轮第 14 → 15 版双渠道升级](TESTING.md#交付包安装与升级)。国内版保留开启意图、目标、限额和历史，重新打开后能继续计时。Play 保持未配置。测试使用本地 Android Debug 证书，Gate G 的两个正式签名条件未满足。
 
@@ -129,7 +132,9 @@ Android 16（API 36）模拟器验证了两渠道的 3 → 4 → 5、5 → 6、6
 
 隐私最终核对必须区分完整导出、设备内运行时诊断、可见健康摘要和脱敏分享：换机备份仅保留允许恢复的设置和明细，完整导出范围更广，排除恢复回执和临时跳转字段；本机 `runtimeTracking` 可含 `restCheatEvidence`，脱敏分享白名单排除整个 `runtimeTracking`。邮件由外部服务/收件端处理，不是自动上传；细节以 [PRIVACY.md](../PRIVACY.md) 为准。
 
-第 14 版两个渠道分别在模拟器首次打开时有归在应用 UID 下的收发计数，见[运行时记录](TESTING.md#双渠道运行时观察)和 [#40](https://github.com/guo6x/flowbreak/issues/40)。第 15 版试用包 `99e9db2` 在新系统上先打开 Play 版完整功能时，被计入 2,865,062 字节接收量和 18,977 字节发送量。另换顺序的独立系统未见两渠道收发。第三台断网进入完整功能、联网重开后，国内版被计入接收 2,860,966 字节、发送 17,562 字节。两个中间包在完整功能也各有一次非零计数。当前包增加 `ACCESS_NETWORK_STATE` 普通权限供计费提醒，继续拒绝 `INTERNET`。分开核对[原生入口与完整功能](TESTING.md#第-15-版首次流量)。商店申报前要核清来源与适用范围，不能据静态无联网权限填写运行时结论。
+第 14 版两个渠道分别在模拟器首次打开时有归在应用 UID 下的收发计数，见[运行时记录](TESTING.md#双渠道运行时观察)和 [#40](https://github.com/guo6x/flowbreak/issues/40)。第 15 版试用包 `99e9db2` 在新系统上先打开 Play 版完整功能时，被计入 2,865,062 字节接收量和 18,977 字节发送量。另换顺序的独立系统未见两渠道收发。第三台断网进入完整功能、联网重开后，国内版被计入接收 2,860,966 字节、发送 17,562 字节。两个中间包在完整功能也各有一次非零计数。第 15 版增加 `ACCESS_NETWORK_STATE` 普通权限供计费提醒，继续拒绝 `INTERNET`。分开核对[原生入口与完整功能](TESTING.md#第-15-版首次流量)。商店申报前要核清来源与适用范围，不能据静态无联网权限填写运行时结论。
+
+第 16 版新装、升级、日常设置及提醒/拦截路径不再主动准备内核。进入扩展需另行确认，系统读数只反映本应用 UID 上的累计收发。[两次轮换渠道先后顺序的对照](TESTING.md#第-16-版首次流量)中，原生窗口两渠道均未观察到收发量，首次确认扩展的渠道分别记录约 2.87 MB 和 2.86 MB 接收量。[最终包与独立字体实验](TESTING.md#第-16-版扩展流量与独立字体对照)分别复现 2,867,756 和 2,864,741 字节接收量。有系统字体服务参与的证据，通信内容和目的地待核，不能宣称零流量。检查两个 `specialUse` 服务及子用途，按渠道分别复核实际安装集、权限和用户提示。
 
 实际材料入口：[Gate H 准备核对表](compliance/GATE_H_READINESS_20261012.md)、[国内渠道办理指南](compliance/DOMESTIC_PUBLISHING_GUIDE.md)、[政策草稿](compliance/PRIVACY_PUBLICATION_DRAFT.md)、[商店文案草稿](compliance/STORE_CONTENT_DRAFT.md)、[网络与 SDK 静态审计](compliance/NETWORK_SDK_STATIC_AUDIT_20261012.md)。无最终发行人/包/账号确认时不代填提交、不付费、不虚构资质。
 
@@ -144,6 +149,6 @@ Android 16（API 36）模拟器验证了两渠道的 3 → 4 → 5、5 → 6、6
 
 1. 核对当前精确 HEAD 的 CI、工件来源、版本/渠道、签名与校验和；不得复用历史绿色记录认证新 HEAD。
 2. 确认 KNOWN_ISSUES 中支持范围内 release-blocking 问题已按证据处理；非阻塞风险、未测机型和实验性微信视频号能力如实披露。
-3. 保留产品规则：80/100/120%，30 秒 reset 只适用于 pre-BLOCKED；BLOCKED sticky 只能经正式休息、合法紧急使用或明确监控/配置生命周期转换退出。不恢复已移除的定时提醒要求。
+3. 保留提醒与拦截模式的产品规则：80/100/120%，30 秒 reset 只适用于 pre-BLOCKED；BLOCKED sticky 只能经正式休息、合法紧急使用或明确监控/配置生命周期转换退出。不恢复已移除的定时提醒要求。 只提醒按所选连续用时发一次通知，单独复验，不参与放行判断。
 4. 当前 Gate F FAIL、G/H/I PENDING，不能正式发布；常规工程合并单独决策，不等于设备或发布验收。工程试用包与最终生产发行物必须分开标识。
 5. 同批汇总代码/文档/材料/反馈及外部依赖后普通推送；是否合并、正式签名、创建 tag、商店提交分别遵守授权，不由清理任务自动触发。
