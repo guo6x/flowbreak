@@ -39,6 +39,15 @@ public final class NativeFlowServiceController {
             String restBeginRequestToken
     ) {
         Intent intent = new Intent(context, FlowForegroundService.class);
+        if (NativeFlowPermissionManager.isUnsupportedDevice()) {
+            if (FlowForegroundService.ACTION_STOP.equals(action)) {
+                // A stop command must not create the very service it wants to stop.
+                context.stopService(intent);
+                return;
+            }
+            throw new IllegalStateException(
+                    NativeFlowPermissionManager.UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING);
+        }
         intent.setAction(action);
         if (expectedRestSessionId != null) {
             intent.putExtra(

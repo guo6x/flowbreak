@@ -99,6 +99,22 @@ describe('帮助与我的', () => {
     }
   });
 
+  it('不支持自动保护时也能管理数据，不提示额外通知权限', () => {
+    vi.mocked(useNativePermissions).mockReturnValue({
+      isNative: true, permissions: { unsupportedDevice: true }, checking: false,
+    } as never);
+    vi.mocked(NativeFlow.getBuildInfo).mockReturnValueOnce(new Promise(() => {}));
+    try {
+      render(<MemoryRouter><Profile /></MemoryRouter>);
+      expect(screen.queryByRole('button', { name: /通知权限/ })).toBeNull();
+      expect(screen.getByRole('button', { name: /隐私与数据/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /运行诊断/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /独立计时与后台检查/ })).toBeEnabled();
+    } finally {
+      vi.mocked(useNativePermissions).mockReset();
+    }
+  });
+
   it('我的页面展示安装包真实版本和渠道', async () => {
     vi.mocked(useNativePermissions).mockReturnValue({ isNative: true, permissions: {}, refresh: vi.fn() } as never);
     vi.mocked(NativeFlow.getBuildInfo).mockResolvedValueOnce({

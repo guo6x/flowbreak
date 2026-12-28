@@ -23,8 +23,23 @@ public class ApplicationIdentityInstrumentedTest {
         if (android.os.Build.VERSION.SDK_INT < 36) return;
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         ActivityInfo activity = context.getPackageManager().getActivityInfo(
-                new ComponentName(context, MainActivity.class), 0);
+                new ComponentName(context, FlowActivity.class), 0);
         assertTrue((activity.configChanges & ActivityInfo.CONFIG_ASSETS_PATHS) != 0);
+    }
+
+    @Test
+    public void onlyTheNativeLauncherCanBeOpenedFromOutside() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        PackageManager pm = context.getPackageManager();
+        assertTrue(pm.getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA)
+                .metaData.getBoolean("android.webkit.WebView.MetricsOptOut"));
+        ComponentName launcher = new ComponentName(context, MainActivity.class);
+        assertEquals(launcher, pm.getLaunchIntentForPackage(context.getPackageName()).getComponent());
+        assertTrue(pm.getActivityInfo(launcher, 0).exported);
+        for (Class<?> type : new Class<?>[]{LocalBreakActivity.class, FlowActivity.class}) {
+            assertFalse(pm.getActivityInfo(new ComponentName(context, type), 0).exported);
+        }
+        assertFalse(com.getcapacitor.BridgeActivity.class.isAssignableFrom(MainActivity.class));
     }
 
     @Test

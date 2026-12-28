@@ -271,6 +271,56 @@ public class NativeFlowTargetAppsConfigurationTest {
         assertNoServiceStartAfterBoot();
     }
 
+    @Test public void blockedBrandCannotStartEvenWhenManufacturerIsGeneric() {
+        ShadowBuild.setManufacturer("Android");
+        ShadowBuild.setBrand(" iQOO ");
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true)
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, Collections.singleton(TARGET)).apply();
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        NativeFlowPermissionManager permissions = new NativeFlowPermissionManager(context);
+        assertTrue(permissions.permissionState().optBoolean("unsupportedDevice"));
+        assertFalse(permissions.isProtectionRuntimeAvailable());
+        RecordingCall start = new RecordingCall("startService", new JSObject());
+        plugin.startService(start);
+        assertFalse(start.resolved);
+        assertTrue(start.rejection.contains("UNSUPPORTED"));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        new BootReceiver().onReceive(context, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void unsupportedDeviceCannotQueueAProtectedRestOrPausedStartup() {
+        ShadowBuild.setManufacturer("vivo");
+        preferences.edit().putBoolean("monitoringEnabled", false).apply();
+        java.util.Map<String, ?> before = preferences.getAll();
+        RecordingCall rest = new RecordingCall("beginRest", new JSObject());
+        plugin.beginRest(rest);
+        assertNotNull(rest.rejection);
+        assertTrue(rest.rejection.contains("UNSUPPORTED"));
+        RecordingCall start = new RecordingCall("startService",
+                new JSObject().put("monitoringEnabled", false));
+        plugin.startService(start);
+        assertNotNull(start.rejection);
+        assertEquals(before, preferences.getAll());
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void noSettingsOrNotificationPromptOnUnsupportedBrand() {
+        ShadowBuild.setBrand("vivo");
+        RecordingCall call = new RecordingCall("requestNotificationPermission", new JSObject());
+        plugin.requestNotificationPermission(call);
+        assertNotNull(call.rejection);
+        RecordingCall overlay = new RecordingCall("requestOverlayPermission", new JSObject());
+        plugin.requestOverlayPermission(overlay);
+        assertNotNull(overlay.rejection);
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity());
+        plugin.stopService(new RecordingCall("stopService", new JSObject()));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
     @Test public void unsupportedConfiguredDeviceCanSaveTargetsWithoutReloadingProtection() {
         ShadowBuild.setManufacturer("vivo");
         preferences.edit()

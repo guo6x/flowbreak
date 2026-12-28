@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { Accessibility, ArrowLeft, Battery, Bell, ChevronDown, ChevronUp, Clock, Eye, Power, RefreshCw, Shield } from 'lucide-react';
 import { NativeFlow } from '../backend/nativeFlow';
 import AccessibilityDisclosureDialog from '../components/AccessibilityDisclosureDialog';
+import LocalBreakLink from '../components/LocalBreakLink';
 import { useNativePermissions } from '../hooks/useNativePermissions';
 import { getOemBackgroundGuide } from '../utils/oemBackgroundGuide';
 import { useStore } from '../hooks/useStore';
@@ -164,6 +165,7 @@ export default function Permissions() {
           </div>
         )}
 
+        {unsupportedDevice && <LocalBreakLink />}
         {unsupportedDevice && (
           <div className="card mb-6 overflow-hidden">
             <div className="px-5 pt-5 pb-1 text-[15px] font-semibold">已有设置会保留</div>
@@ -308,14 +310,14 @@ export default function Permissions() {
               {btnText}
             </button>
           )}
-          <button
+          {!unsupportedDevice && <button
             onClick={() => void refreshPermissions()}
             disabled={checking}
             className="flex items-center justify-center gap-2 rounded-2xl min-h-[44px] px-5 text-[13px] font-medium text-gray-600 disabled:opacity-50 transition-colors hover:bg-white"
           >
             <RefreshCw size={16} className={checking ? 'animate-spin' : ''} />
             重新检测权限
-          </button>
+          </button>}
         </div>
       </div>
     </div>

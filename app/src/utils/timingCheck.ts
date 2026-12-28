@@ -70,6 +70,14 @@ export function timingCheck(d: Diagnostics): Check | null {
     title: '最近一次休息已中断', detail: '休息期间再次使用了受限应用，本次未解锁。', action: home,
   };
   if (d.state === 'BLOCKED') return { title: '已到阻断阶段', detail: '连续计时暂停，完成休息后再继续。', action: home };
+  const delay = d.runtimeTracking.recentDelayMs;
+  if (delay !== undefined && Number.isFinite(delay) && delay >= 10_000) return {
+    title: '后台计时曾有延迟', warning: true,
+    detail: `近 5 分钟内有一次检查晚了 ${Math.round(delay / 1000)} 秒。`
+      + (d.runtimeTracking.recentDelayReplayed ? '已核对可用的历史记录，但当时的提醒可能延迟。'
+        : '无法确认这段时间是否全部计入。请检查系统后台限制。'),
+    action: permissions,
+  };
   if (observed === 'TIMER_MOVED') return {
     title: '最近观察到计时推进', detail: '过去 90 秒内，受限应用的连续计时有增加。',
   };

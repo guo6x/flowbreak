@@ -27,12 +27,12 @@ public class NativeNavigationTest {
 
     @Test public void singleUseActivityExtraOnlyAllowsKnownPaths() {
         Intent open = new Intent().putExtra("navigateTo", "rest");
-        assertEquals("/rest", MainActivity.takeNavigation(open));
-        assertNull(MainActivity.takeNavigation(open));
-        assertEquals("/dashboard", MainActivity.takeNavigation(
+        assertEquals("/rest", FlowActivity.takeNavigation(open));
+        assertNull(FlowActivity.takeNavigation(open));
+        assertEquals("/dashboard", FlowActivity.takeNavigation(
                 new Intent().putExtra("navigateTo", "/dashboard")));
-        assertNull(MainActivity.takeNavigation(new Intent().putExtra("navigateTo", "/other")));
-        assertNull(MainActivity.takeNavigation(null));
+        assertNull(FlowActivity.takeNavigation(new Intent().putExtra("navigateTo", "/other")));
+        assertNull(FlowActivity.takeNavigation(null));
     }
 
     @Test public void staleNotificationNeverStartsAnUnrelatedRest() {

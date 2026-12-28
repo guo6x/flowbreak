@@ -3,7 +3,6 @@ package com.flowbreak.app;
 import android.accessibilityservice.AccessibilityService;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -153,7 +152,7 @@ public class FlowAccessibilityService extends AccessibilityService {
         } catch (Exception e) {
             Log.w(TAG, "startForegroundService(BEGIN_REST) failed", e);
         }
-        Intent rest = new Intent(this, MainActivity.class);
+        Intent rest = new Intent(this, FlowActivity.class);
         rest.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         rest.putExtra("navigateTo", "rest");
         try {
@@ -196,7 +195,7 @@ public class FlowAccessibilityService extends AccessibilityService {
 
     /** Runtime capability gate shared by event, banner polling, and rest entry. */
     boolean protectionRuntimeAvailable() {
-        return NativeFlowPermissionManager.isProtectionRuntimeAvailable(Build.MANUFACTURER);
+        return !NativeFlowPermissionManager.isUnsupportedDevice();
     }
 
     boolean hasUsageStats() {

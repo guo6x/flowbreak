@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { ChartNoAxesColumn, Moon, Clock, Shield, ChevronRight, Pause, Play, ArrowUpRight, X, Info } from 'lucide-react';
 import { BrandMark } from '../components/Brand';
 import Landscape from '../components/Landscape';
+import LocalBreakLink from '../components/LocalBreakLink';
 import { useStore } from '../hooks/useStore';
 import { DailyReflection, getTodayActivities, getTodayReflection, saveTodayReflection } from '../backend/storage';
 import { Capacitor } from '@capacitor/core';
@@ -433,9 +434,13 @@ export default function Dashboard() {
         if (document.visibilityState === 'hidden') return;
         const version = ++summaryVersion;
         const isCurrent = () => active && version === summaryVersion;
+        const before = useStore.getState();
         nativeRead(NativeFlow.getUsageStats()).then(result => {
           if (!isCurrent()) return;
-          setNativeScreenSeconds(nonNegativeNumber(result.screenTimeSeconds));
+          const seconds = nonNegativeNumber(result.screenTimeSeconds);
+          setNativeScreenSeconds(seconds);
+          const store = useStore.getState();
+          if (seconds !== store.todayStats.totalScreenTime) store.setScreenTime(seconds);
           setNativeTimeError(false);
         }).catch(() => {
           if (!isCurrent()) return;
@@ -447,6 +452,11 @@ export default function Dashboard() {
           setSummary(result);
           setSummaryError(false);
           setSummaryLoaded(true);
+          const current = useStore.getState();
+          if (current.points === before.points && current.streak === before.streak
+              && Number.isFinite(result.points) && Number.isFinite(result.streak)) {
+            useStore.setState({ points: result.points, streak: result.streak });
+          }
         }).catch(() => {
           if (isCurrent()) {
             setSummaryError(true);
@@ -642,8 +652,8 @@ export default function Dashboard() {
 
       <section className="card-lg overflow-hidden mb-4" aria-label="今日概览">
         <div className="relative bg-primary-dark text-white">
-          <div className="absolute inset-0"><Landscape /></div>
-          <div className="relative scene-fade p-5">
+          <div className="absolute inset-0"><Landscape home /></div>
+          <div className="relative p-5">
             <p className="text-[14px] font-medium">今日受限应用用时</p>
             <h2 className="text-[clamp(30px,9vw,40px)] font-bold tabular-nums mt-1 mb-6" data-testid="dashboard-total-time">
               {dailyScreenSeconds === null ? '--' : formatUsageTime(dailyScreenSeconds)}
@@ -716,7 +726,7 @@ export default function Dashboard() {
         )}
       </div>
 
-      {!unsupportedDevice && (
+      {unsupportedDevice ? <LocalBreakLink /> : (
         <button
           onClick={() => navigate('/rest')}
           className="rest-action w-full rounded-[20px] bg-[#dcefe3] text-primary-dark flex items-center gap-3 px-4 py-4 text-left mb-4"

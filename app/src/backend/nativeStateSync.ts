@@ -104,7 +104,8 @@ export function startNativeStatePolling(sessionLimit: number, intervalMs?: numbe
     () => NativeFlow.getBlockState(), block => applyBlock(block, sessionLimit, onDashboard), intervalMs ?? 2_000, true,
   );
   const stopSummary = pollWhenVisible(
-    async () => Promise.allSettled([NativeFlow.getCurrentApp(), NativeFlow.getUsageStats()]),
+    // Home handles loading, errors and the visible total in one place.
+    async () => Promise.allSettled([NativeFlow.getCurrentApp(), onDashboard ? null : NativeFlow.getUsageStats()]),
     ([app, usage]) => {
       const store = useStore.getState();
       const foreground = app.status === 'fulfilled' ? app.value : undefined;
@@ -116,7 +117,7 @@ export function startNativeStatePolling(sessionLimit: number, intervalMs?: numbe
         ? foreground?.label?.trim() || getAppName(pkg)
         : '';
       if (name !== store.currentAppName) store.setCurrentAppName(name);
-      if (usage.status !== 'fulfilled') return;
+      if (usage.status !== 'fulfilled' || !usage.value) return;
       const seconds = Math.max(0, usage.value.screenTimeSeconds);
       if (Number.isFinite(seconds) && seconds !== store.todayStats.totalScreenTime) store.setScreenTime(seconds);
     },

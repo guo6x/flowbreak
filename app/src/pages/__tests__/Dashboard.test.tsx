@@ -22,6 +22,7 @@ vi.mock("../../backend/nativeFlow", () => ({
     getDashboardSummary: vi.fn().mockRejectedValue(new Error("not native")),
     getUsageStats: vi.fn().mockResolvedValue({ screenTimeSeconds: 0 }),
     saveDailyReflection: vi.fn(),
+    openLocalBreak: vi.fn().mockResolvedValue(undefined),
     getProtectionStatus: vi.fn(),
     saveSettings: vi.fn().mockResolvedValue(undefined),
     startService: vi.fn().mockResolvedValue(undefined),
@@ -320,7 +321,7 @@ describe("Dashboard", () => {
     expect(screen.queryByText("悬浮窗权限已失效")).toBeNull();
   });
 
-  it("unsupported OEM显示阻断状态且不能开启保护", () => {
+  it("unsupported OEM显示阻断状态，保留独立计时且不能开启保护", async () => {
     mockIsNative = true;
     mockUnsupported = true;
     renderDashboard({ isMonitoring: true, blockState: "IDLE" });
@@ -328,6 +329,12 @@ describe("Dashboard", () => {
     expect(screen.getAllByText("当前版本暂不支持在此设备上开启保护").length).toBeGreaterThanOrEqual(1);
     const button = screen.getByRole("button", { name: "当前版本暂不支持在此设备上开启保护" });
     expect(button).toBeDisabled();
+    expect(screen.queryByText("开始休息")).toBeNull();
+    const local = screen.getByRole("button", { name: /独立计时与后台检查/ });
+    fireEvent.click(local);
+    await waitFor(() => expect(local).toBeEnabled());
+    expect(NativeFlow.openLocalBreak).toHaveBeenCalledOnce();
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
   });
 
   it("点击去授权导航到permissions", () => {

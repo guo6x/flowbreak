@@ -102,7 +102,8 @@ try {
     const context = await browser.newContext({ viewport, reducedMotion: 'reduce', locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     await context.addInitScript(() => {
       const profile = { name: '慢慢来', type: 'worker', dailyGoal: 120, sessionLimit: 25, restDuration: 120, selectedBackground: 0, onboardingDone: true, targetApps: ['com.ss.android.ugc.aweme', 'tv.danmaku.bili'], allowEmergencyUnlock: true, strongBlockingEnabled: false };
-      localStorage.setItem('fb_profile', JSON.stringify(profile));
+      if (location.search === '?initial') localStorage.removeItem('fb_profile');
+      else localStorage.setItem('fb_profile', JSON.stringify(profile));
       localStorage.setItem('fb_monitoring_enabled', 'false');
     });
     const page = await context.newPage();
@@ -120,6 +121,21 @@ try {
     page.on('requestfailed', request => {
       failedResources.add(`${request.failure()?.errorText ?? 'Request failed'} ${request.url()}`);
     });
+    for (const [suffix, path] of [['?initial', '/onboarding'], ['', '/dashboard']]) {
+      const check = 'startup' + path;
+      try {
+        await page.goto(url + '/' + suffix);
+        await page.getByRole('heading', { name: expectedHeadings[path], exact: true }).waitFor({ timeout: 10_000 });
+        await page.waitForLoadState('networkidle');
+        assert.equal(new URL(page.url()).pathname, path, 'Unexpected cold start route');
+        assert.equal(await page.locator('#opening').count(), 0);
+        assert.equal(await page.getByText('正在打开…').count(), 0);
+        results.push({ viewport: viewport.width, route: check, status: 'PASS' });
+      } catch (error) {
+        failures.push(`${viewport.width}-${check}: ${error.message}`);
+        results.push({ viewport: viewport.width, route: check, status: 'FAIL', error: error.message });
+      }
+    }
     for (const route of routes) {
       const label = `${viewport.width}-${route.slice(1)}`;
       try {
@@ -130,7 +146,14 @@ try {
         await page.evaluate(() => document.fonts.ready);
         const metrics = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth, headings: [...document.querySelectorAll('h1,h2')].map(n => n.textContent), images: [...document.images].filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src) }));
         assert.ok(metrics.scrollWidth <= metrics.width + 1, `Horizontal overflow ${metrics.scrollWidth} > ${metrics.width}`);
-        if (route === '/dashboard') assert.equal(metrics.headings[0], '把时间，留给自己');
+        if (route === '/dashboard') {
+          assert.equal(metrics.headings[0], '把时间，留给自己');
+          const source = await page.locator('img.landscape').evaluate(img => new URL(img.currentSrc).pathname);
+          assert.equal(source, '/scenes/home-800.webp');
+          const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+          assert.match(policy, /connect-src 'none'/);
+          assert.match(policy, /font-src 'self'/);
+        }
         assert.deepEqual(metrics.images, [], 'Broken image');
         if (route === '/help' || route === '/privacy') {
           const mailLinks = page.locator('a[href^="mailto:"]');

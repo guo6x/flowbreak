@@ -42,7 +42,7 @@ public class BlockActivity extends ComponentActivity {
                 finish();
                 return;
             }
-            Intent intent = new Intent(this, MainActivity.class);
+            Intent intent = new Intent(this, FlowActivity.class);
             intent.putExtra("navigateTo", "rest");
             startActivity(intent);
             finish();

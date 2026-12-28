@@ -57,7 +57,7 @@ public final class FlowNotificationController {
 
     /** 构建常驻前台通知。 */
     public Notification buildServiceNotification(State snapshot) {
-        Intent open = new Intent(context, MainActivity.class);
+        Intent open = new Intent(context, FlowActivity.class);
         PendingIntent pending = PendingIntent.getActivity(
                 context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
@@ -120,7 +120,7 @@ public final class FlowNotificationController {
     /** Keep a tray entry, but don't put a second banner over the active overlay. */
     void alert(String title, String body, boolean blocked, boolean overlayVisible) {
         if (!canPostNotifications()) return;
-        Intent open = new Intent(context, MainActivity.class);
+        Intent open = new Intent(context, FlowActivity.class);
         open.putExtra("navigateTo", blocked ? "rest" : "dashboard");
         PendingIntent pending = PendingIntent.getActivity(
                 context, 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE

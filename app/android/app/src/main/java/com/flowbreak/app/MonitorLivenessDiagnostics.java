@@ -70,6 +70,35 @@ final class MonitorLivenessDiagnostics {
     private long maxCallbackLatenessMs;
     private long callbackLatenessOver3000Count;
     private long callbackLatenessOver5000Count;
+    private long observedDue;
+    private Delay longestDelay;
+    private Delay recentDelay;
+
+    /** Only real deadlines get a window. Keep the anchors even after the
+     * 64-tick ring rolls over. They never leave local diagnostics. */
+    static final class Delay {
+        final long due;
+        final long resumed;
+        final long previousEndWall;
+        final long previousEndElapsed;
+        final long resumedWall;
+        final boolean verified;
+        final boolean replayed;
+        final boolean interactive;
+
+        Delay(MonitorLivenessDiagnostics source, boolean interactive, boolean verified, boolean replayed) {
+            due = source.observedDue;
+            resumed = source.lastMonitorStartElapsedMs;
+            previousEndWall = source.lastMonitorEndWallMs;
+            previousEndElapsed = source.lastMonitorEndElapsedMs;
+            resumedWall = source.lastMonitorStartWallMs;
+            this.interactive = interactive;
+            this.verified = verified;
+            this.replayed = verified && replayed;
+        }
+
+        long elapsed() { return resumed - due; }
+    }
 
     MonitorLivenessDiagnostics(int processPid, long processInstanceStartedElapsedMs,
             long processInstanceStartedWallMs) {
@@ -149,6 +178,10 @@ final class MonitorLivenessDiagnostics {
             return;
         }
         monitorLoopStopCount++;
+        cancelPendingCallbackDeadline(serviceGeneration);
+        observedDue = 0L;
+        recentDelay = null;
+        lastMonitorEndElapsedMs = lastMonitorEndWallMs = 0L;
         monitorLoopActive = false;
         lastMonitorLoopStopReason = normalizeLoopReason(reason);
     }
@@ -158,6 +191,9 @@ final class MonitorLivenessDiagnostics {
             return;
         }
         monitorLoopShutdownCount++;
+        cancelPendingCallbackDeadline(serviceGeneration);
+        observedDue = 0L;
+        recentDelay = null;
         monitorLoopActive = false;
         monitorLoopShutdown = true;
         lastMonitorLoopShutdownReason = normalizeLoopReason(reason);
@@ -187,6 +223,7 @@ final class MonitorLivenessDiagnostics {
             return false;
         }
         actualMonitorStartElapsedMs = elapsedMs;
+        observedDue = callbackDeadlinePending ? pendingCallbackDueElapsedMs : 0L;
         lastMonitorStartElapsedMs = elapsedMs;
         lastMonitorStartWallMs = wallMs;
 
@@ -207,6 +244,24 @@ final class MonitorLivenessDiagnostics {
         return true;
     }
 
+    // Called once on the serialized worker, before recordMonitorEnd replaces the prior anchors.
+    synchronized void finishObservation(long generation, boolean interactive, boolean verified, boolean replayed) {
+        if (!isCurrentServiceGeneration(generation) || observedDue <= 0L) return;
+        if (lastMonitorStartElapsedMs - observedDue >= 10_000L) {
+            Delay delay = new Delay(this, interactive, verified, replayed);
+            if (longestDelay == null || delay.elapsed() > longestDelay.elapsed()) longestDelay = delay;
+            if (interactive) recentDelay = delay;
+        }
+        observedDue = 0L;
+    }
+
+    synchronized Delay longestDelay() { return longestDelay; }
+
+    synchronized Delay recentDelay(long now) {
+        return recentDelay != null && now >= recentDelay.resumed && now - recentDelay.resumed <= 300_000L
+                ? recentDelay : null;
+    }
+
     synchronized boolean recordMonitorEnd(long serviceGeneration, long elapsedMs, long wallMs) {
         if (!isCurrentServiceGeneration(serviceGeneration)) {
             return false;
@@ -216,7 +271,13 @@ final class MonitorLivenessDiagnostics {
         return true;
     }
 
+    synchronized void clearDelayHistory() {
+        observedDue = 0L;
+        recentDelay = longestDelay = null;
+    }
+
     private void resetCurrentServiceState() {
+        clearDelayHistory();
         monitorLoopActive = false;
         monitorLoopShutdown = false;
         monitorLoopStartCount = 0L;

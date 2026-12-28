@@ -101,6 +101,8 @@ export interface RecentRuntimeTick {
 }
 
 export interface RuntimeTrackingDiagnostics {
+  recentDelayMs?: number;
+  recentDelayReplayed?: boolean;
   tickCount: number;
   detectorNonEmptyTickCount: number;
   targetTrueTickCount: number;
@@ -301,6 +303,7 @@ export interface NativeFlowPlugin {
   restoreBackup(options: { token: string }): Promise<RestoreResult>;
   acknowledgeBackup(options: { id: string }): Promise<void>;
   reportReady(): Promise<void>;
+  openLocalBreak(): Promise<void>;
   clearLocalData(): Promise<void>;
   getBuildInfo(): Promise<{
     versionName: string;

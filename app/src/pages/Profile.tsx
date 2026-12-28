@@ -9,6 +9,7 @@ import {
 import Brand from '../components/Brand';
 import { version } from '../../package.json';
 import Landscape from '../components/Landscape';
+import LocalBreakLink from '../components/LocalBreakLink';
 import { NativeFlow } from '../backend/nativeFlow';
 import { useStore } from '../hooks/useStore';
 import { useNativePermissions } from '../hooks/useNativePermissions';
@@ -54,7 +55,7 @@ export default function Profile() {
   }, [isNative]);
 
   const requestNotifications = async () => {
-    if (isNative && checking) return;
+    if (isNative && (checking || permissions.unsupportedDevice)) return;
     setActionError('');
     try {
       if (isNative) {
@@ -88,7 +89,9 @@ export default function Profile() {
           color: '#247353',
           action: () => navigate('/profile-preferences') 
         },
-        { icon: Bell, label: '通知权限', desc: notificationStatus, disabled: isNative && checking, color: '#A36519', action: requestNotifications },
+        ...(isNative && permissions.unsupportedDevice ? [] : [
+          { icon: Bell, label: '通知权限', desc: notificationStatus, disabled: isNative && checking, color: '#A36519', action: requestNotifications },
+        ]),
       ],
     },
     {
@@ -138,6 +141,7 @@ export default function Profile() {
       </button>
 
       {/* Menu Sections */}
+      {isNative && <LocalBreakLink />}
       {sections.map((section, si) => (
         <div key={si} className="mb-5">
           <h3 className="text-[15px] font-bold text-gray-700 mb-2 px-1">{section.title}</h3>

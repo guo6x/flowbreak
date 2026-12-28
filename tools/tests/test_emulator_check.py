@@ -34,6 +34,33 @@ class LabTest(unittest.TestCase):
         device.tap.assert_called_once_with(lab.PACKAGES["domestic"], "跳过")
         self.assertEqual(device.controls.call_count, 3)
 
+    def test_activity_binding_keeps_fresh_launch_separate_from_webview(self):
+        pkg = lab.PACKAGES["domestic"]
+        for name in ("MainActivity", "FlowActivity", "LocalBreakActivity"):
+            window = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.{name}}}"
+            self.assertEqual(lab.focused_screen(window, pkg), name)
+            self.assertIsNone(lab.focused_screen(window, lab.PACKAGES["play"]))
+        self.assertIsNone(lab.focused_screen(f"mCurrentFocus=Window{{aaa u0 {pkg}/.Private}}", pkg))
+        self.assertIsNone(lab.focused_screen(f"mCurrentFocus=Window{{aaa u0 {pkg}}}", pkg))
+        self.assertEqual("MainActivity", lab.focused_screen(
+            "mCurrentFocus=Window{aaa u0 com.flowbreak.app/.MainActivity}", lab.PACKAGES["play"]))
+
+    @patch("emulator_check.time.sleep")
+    def test_full_entry_is_explicit_and_must_not_grant_permissions(self, _sleep):
+        pkg = lab.PACKAGES["domestic"]
+        native = f"mCurrentFocus=Window{{aaa u0 {pkg}/com.flowbreak.app.MainActivity}}"
+        full = native.replace("MainActivity", "FlowActivity")
+        device = Mock()
+        device.shell.return_value = full
+        with self.assertRaisesRegex(RuntimeError, "local first"):
+            lab.Lab.full(device, "domestic", "check")
+        device.tap.assert_not_called()
+        device.shell.side_effect = [native, native, full]
+        lab.Lab.full(device, "domestic", "check")
+        device.tap.assert_called_once_with(pkg, "打开完整功能")
+        device.screen.assert_called_once_with("check", pkg)
+        self.assertTrue(all(c.args == ("dumpsys", "window") for c in device.shell.call_args_list))
+
     def test_only_the_exact_activity_or_overlay_owner_counts(self):
         window = "mCurrentFocus=Window{aaa u0 com.flowbreak.app.cn}"
         self.assertTrue(lab.focused(window, "com.flowbreak.app.cn"))

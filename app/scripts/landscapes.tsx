@@ -71,7 +71,7 @@ function Garden() {
   </>;
 }
 
-function LandscapeArt({ theme }: { theme: number }) {
+function LandscapeArt({ theme, home }: { theme: number; home?: boolean }) {
   const c = palettes[theme];
   const water = theme === 1 || theme === 4;
   return (
@@ -83,6 +83,17 @@ function LandscapeArt({ theme }: { theme: number }) {
         <radialGradient id="light">
           <stop stopColor={c[7]} stopOpacity=".4" /><stop offset="1" stopColor={c[7]} stopOpacity="0" />
         </radialGradient>
+        {home && <>
+          <linearGradient id="caption" x1="0" y1=".412" x2="1" y2=".588">
+            <stop stopColor="#0c4036" stopOpacity=".93" />
+            <stop offset=".38" stopColor="#103e33" stopOpacity=".74" />
+            <stop offset=".79" stopColor="#103e33" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="base" x1="0" y1="1" x2="0" y2=".46">
+            <stop stopColor="#0b302b" stopOpacity=".79" />
+            <stop offset="1" stopColor="#0b302b" stopOpacity="0" />
+          </linearGradient>
+        </>}
       </defs>
       <path fill="url(#sky)" d="M0 0H400V200H0Z" />
       <g transform={`translate(310 ${theme === 4 ? 77 : 58})`}>
@@ -106,6 +117,10 @@ function LandscapeArt({ theme }: { theme: number }) {
         </g>
         <path fill={c[2]} opacity=".55" d="M236 137c48 14-27 15-17 23s80 11 84 40h-59c-4-26-57-28-41-41 8-7 61-9 33-22Z" />
       </>}
+      {home && <>
+        <path fill="url(#base)" d="M0 0H400V200H0Z" />
+        <path fill="url(#caption)" d="M0 0H400V200H0Z" />
+      </>}
     </svg>
   );
 }
@@ -119,9 +134,16 @@ async function renderScene(theme: number, small: boolean) {
 }
 
 export function landscapes(): Plugin {
+  // The home illustration never changes themes. Bake both caption gradients
+  // into it to avoid compositing extra layers on every WebView repaint.
+  const home = (width: number) => sharp(Buffer.from(renderToStaticMarkup(<LandscapeArt theme={0} home />)))
+    .resize(width).webp({ lossless: true }).toBuffer();
   return {
     name: 'flowbreak-landscapes',
     async generateBundle() {
+      for (const width of [800, 1440]) {
+        this.emitFile({ type: 'asset', fileName: `scenes/home-${width}.webp`, source: await home(width) });
+      }
       for (let theme = 0; theme < palettes.length; theme++) {
         for (const small of [false, true]) {
           const fileName = `scenes/${theme}${small ? '-small' : ''}.webp`;
@@ -131,10 +153,12 @@ export function landscapes(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const image = /^\/scenes\/(\d+)(-small)?\.webp$/.exec(req.url?.split('?')[0] ?? '');
-        if (!image || !palettes[Number(image[1])]) return next();
+        const path = req.url?.split('?')[0] ?? '';
+        const image = /^\/scenes\/(\d+)(-small)?\.webp$/.exec(path);
+        const header = /^\/scenes\/home-(800|1440)\.webp$/.exec(path);
+        if (!header && (!image || !palettes[Number(image[1])])) return next();
         try {
-          const data = await renderScene(Number(image[1]), Boolean(image[2]));
+          const data = header ? await home(Number(header[1])) : await renderScene(Number(image![1]), Boolean(image![2]));
           res.setHeader('Content-Type', 'image/webp');
           res.end(data);
         } catch (error) { next(error); }

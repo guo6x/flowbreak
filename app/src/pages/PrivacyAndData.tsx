@@ -11,7 +11,7 @@ type CrashLog = { filename: string; timestamp: number; content: string };
 type BuildInfo = Awaited<ReturnType<typeof NativeFlow.getBuildInfo>>;
 
 const privacyPromises = [
-  { icon: HardDrive, title: '产品数据保存在本机', detail: '设置、应用选择、使用记录、休息和进度保存在本机。Android 版不申请联网权限。主动分享文件或发送邮件时，内容由你选择的其他应用处理。' },
+  { icon: HardDrive, title: '产品数据保存在本机', detail: '设置、应用选择和使用记录保存在本机。Android 版不申请联网权限。首次打开完整功能时，系统可能下载字体等资源并计入应用流量。主动分享文件或发送邮件时，内容由你选择的其他应用处理。' },
   { icon: LockKeyhole, title: '不用账号，也没有广告', detail: '无需注册。应用没有接入第三方广告或统计服务。' },
   { icon: ShieldCheck, title: '权限有明确的边界', detail: '使用情况访问在本机识别前台应用并计时，不读取页面文字。国内版可选无障碍服务会处理窗口事件中的应用包名及必要的窗口类名。遇到微信时还会在本机保存“是否为视频号页面”的判断值和检测时间，不保存页面文字、聊天或输入内容。Google Play 版不含该服务。' },
 ];

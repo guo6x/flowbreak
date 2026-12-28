@@ -192,8 +192,8 @@ public class NativeFlowPlugin extends Plugin {
     @PluginMethod public void reportReady(PluginCall call) {
         dispatchRestResult(() -> {
             android.app.Activity activity = getActivity();
-            if (activity != null && !activity.isDestroyed() && !activity.isFinishing()) {
-                activity.reportFullyDrawn();
+            if (activity instanceof FlowActivity && !activity.isDestroyed() && !activity.isFinishing()) {
+                ((FlowActivity) activity).firstRouteCommitted();
             }
             call.resolve();
         });
@@ -258,6 +258,22 @@ public class NativeFlowPlugin extends Plugin {
         call.resolve(permissions.permissionState());
     }
 
+    @PluginMethod public void openLocalBreak(PluginCall call) {
+        dispatchRestResult(() -> {
+            android.app.Activity host = getActivity();
+            if (host == null || host.isFinishing() || host.isDestroyed()) {
+                call.reject("请回到 FlowBreak 后重试。");
+                return;
+            }
+            try {
+                host.startActivity(new Intent(host, LocalBreakActivity.class));
+                call.resolve();
+            } catch (RuntimeException error) {
+                call.reject("暂时无法打开独立计时，请稍后重试。", error);
+            }
+        });
+    }
+
     @PluginMethod public void requestUsageStatsPermission(PluginCall call) {
         openSettings(call, permissions.usageStatsSettingsIntent(),
                 "无法打开使用情况访问设置，请到系统设置中手动为 FlowBreak 开启使用情况访问权限");
@@ -274,6 +290,7 @@ public class NativeFlowPlugin extends Plugin {
     }
 
     @PluginMethod public void requestNotificationPermission(PluginCall call) {
+        if (rejectUnsupportedPermissionRequest(call)) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestPermissionForAlias("notifications", call, "checkPermissions");
         } else {
@@ -295,6 +312,10 @@ public class NativeFlowPlugin extends Plugin {
 
     @PluginMethod public void startService(PluginCall call) {
         if (restoring(call)) return;
+        if (!permissions.isProtectionRuntimeAvailable()) {
+            call.reject("PROTECTION_PREREQUISITE_UNSUPPORTED_DEVICE: 当前设备暂不支持自动保护。");
+            return;
+        }
         try {
             boolean monitoringEnabled = call.getBoolean("monitoringEnabled", true);
             Set<String> requestedTargets = null;
@@ -341,6 +362,10 @@ public class NativeFlowPlugin extends Plugin {
 
     @PluginMethod public void beginRest(PluginCall call) {
         if (restoring(call)) return;
+        if (!permissions.isProtectionRuntimeAvailable()) {
+            call.reject("UNSUPPORTED_DEVICE: 当前设备仅支持独立休息计时。");
+            return;
+        }
         String beginRequestToken = null;
         try {
             String persistedState = prefs().getString(
@@ -960,8 +985,15 @@ public class NativeFlowPlugin extends Plugin {
         openSettings(call, java.util.Collections.singletonList(preferred), failureMessage);
     }
 
+    private boolean rejectUnsupportedPermissionRequest(PluginCall call) {
+        if (permissions.isProtectionRuntimeAvailable()) return false;
+        call.reject("这台设备暂不支持自动保护，无需额外授权。");
+        return true;
+    }
+
     private void openSettings(PluginCall call, java.util.List<Intent> preferred,
             String failureMessage) {
+        if (rejectUnsupportedPermissionRequest(call)) return;
         java.util.List<Intent> candidates = new java.util.ArrayList<>(preferred);
         candidates.add(permissions.appDetailFallbackIntent());
         candidates.add(permissions.generalSettingsFallbackIntent());

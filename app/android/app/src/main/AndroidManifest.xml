@@ -33,22 +33,34 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
-        <!-- API 36 can update resource overlays during boot. Keep the bundled
-             WebView alive and pass configuration changes through BridgeActivity. -->
-        <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|assetsPaths"
-            android:name=".MainActivity"
-            android:label="@string/title_activity_main"
-            android:theme="@style/AppTheme.NoActionBarLaunch"
-            android:launchMode="singleTask"
-            android:exported="true">
+        <!-- Opt out of WebView usage metrics. Keep Safe Browsing enabled. -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
 
+        <!-- Only the launcher is public. Fresh installs can use it without loading WebView. -->
+        <activity
+            android:name=".MainActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:launchMode="singleTop"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
         </activity>
+        <activity
+            android:name=".LocalBreakActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+
+        <!-- API 36 can update resource overlays during boot. Keep the bundled
+             WebView alive and pass configuration changes through BridgeActivity. -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|assetsPaths"
+            android:name=".FlowActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:exported="false" />
 
         <activity
             android:name=".BlockActivity"

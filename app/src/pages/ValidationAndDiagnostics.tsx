@@ -7,6 +7,7 @@ import { nativeRead } from '../backend/nativeRead';
 import { getReflectionCounts, getWeekStats } from '../backend/storage';
 import { UNSUPPORTED_DEVICE_DETAIL, UNSUPPORTED_DEVICE_MESSAGE } from '../utils/backgroundStability';
 import { timingCheck } from '../utils/timingCheck';
+import LocalBreakLink from '../components/LocalBreakLink';
 
 type ValidationSummary = Awaited<ReturnType<typeof NativeFlow.getValidationSummary>>;
 type Diagnostics = Awaited<ReturnType<typeof NativeFlow.getDiagnostics>>;
@@ -109,6 +110,7 @@ export default function ValidationAndDiagnostics() {
     ? Math.round(summary.successfulPullbackCount * 100 / summary.outcomeCount)
     : null;
   const permissionReady = !!diagnostics && diagnostics.permissions.hasUsageStats && diagnostics.permissions.hasOverlay;
+  const supported = diagnostics?.protectionRuntimeAvailable === true && !diagnostics.permissions.unsupportedDevice;
   const monitorThreadHealthy = diagnostics?.runtimeTracking.monitorThreadAlive === true && diagnostics.runtimeTracking.monitorLooperIsMain === false;
   const unavailable = loading ? '读取中' : '暂不可用';
   const metricValue = (value: number | undefined, nativeOnly = false) => loading ? '—' : !summary || (nativeOnly && !isNative) ? '—' : value;
@@ -118,11 +120,11 @@ export default function ValidationAndDiagnostics() {
   const setupPending = diagnostics?.targetCount === 0 || diagnostics?.monitoringConfigured === false;
   const awaitingStart = diagnostics?.protectionRuntimeAvailable && diagnostics.targetCount > 0
     && !diagnostics.monitoringConfigured && !diagnostics.monitoringEnabled;
-  const showRuntime = diagnostics && (restPending || diagnostics.serviceAlive
+  const showRuntime = diagnostics && supported && (restPending || diagnostics.serviceAlive
     || diagnostics.runtimeTracking.monitorThreadAlive || !!diagnostics.protectionIntegrityFailureReason
     || (diagnostics.protectionRuntimeAvailable && !setupPending && diagnostics.monitoringEnabled !== false));
   let serviceNote = '';
-  if (diagnostics?.protectionRuntimeAvailable && !diagnostics.protectionIntegrityFailureReason) {
+  if (diagnostics && supported && !diagnostics.protectionIntegrityFailureReason) {
     if (restPending) serviceNote = diagnostics.serviceAlive ? '正在核对休息' : '休息状态待确认';
     else if (awaitingStart) serviceNote = permissionReady
       ? '已选受限应用，请回首页开启保护。' : '已选受限应用，请回首页补齐权限。';
@@ -136,11 +138,13 @@ export default function ValidationAndDiagnostics() {
         ? '检测到服务心跳' : diagnostics.heartbeatFresh ? '有心跳，运行异常' : '未检测到心跳' },
       { label: '监控线程', good: monitorThreadHealthy, detail: monitorThreadHealthy ? '独立线程运行中' : '线程状态需检查' },
     ] : []),
-    { label: '保护能力', good: diagnostics.protectionRuntimeAvailable, detail: diagnostics.protectionRuntimeAvailable ? '设备支持运行' : '设备暂不支持' },
-    { label: '监控配置', good: diagnostics.monitoringConfigured,
-      detail: diagnostics.monitoringConfigured ? '已配置'
-        : awaitingStart ? (permissionReady ? '待开启' : '待授权') : '未配置' },
-    { label: '关键权限', good: permissionReady, detail: permissionReady ? '已具备' : '需要检查' },
+    { label: '保护能力', good: supported, detail: supported ? '设备支持运行' : '设备暂不支持' },
+    ...(supported ? [
+      { label: '监控配置', good: diagnostics.monitoringConfigured,
+        detail: diagnostics.monitoringConfigured ? '已配置'
+          : awaitingStart ? (permissionReady ? '待开启' : '待授权') : '未配置' },
+      { label: '关键权限', good: permissionReady, detail: permissionReady ? '已具备' : '需要检查' },
+    ] : []),
     { label: '本地数据库', good: diagnostics.databaseSchemaCurrent, detail: `Room v${diagnostics.databaseVersion} · ${diagnostics.databaseSchemaCurrent ? '正常' : '需检查'}` },
     { label: '受限应用', good: diagnostics.targetCount > 0, detail: `${diagnostics.targetCount} 个` },
   ] : [];
@@ -202,6 +206,7 @@ export default function ValidationAndDiagnostics() {
           {check.action && <button type="button" className="min-h-11" onClick={() => navigate(check.action!.path)}>{check.action.label}</button>}
         </div>
       </section>}
+      {isNative && <LocalBreakLink />}
       {diagnostics ? (
         <div className="card overflow-hidden mb-4">
           {serviceNote && <div role="status" className="flex items-center gap-3 bg-secondary/8 px-4 py-3.5 text-[14px] text-secondary font-medium">
@@ -218,7 +223,7 @@ export default function ValidationAndDiagnostics() {
         </div>
       ) : <div className="card p-5 mb-4"><div className="w-11 h-11 rounded-2xl bg-secondary/8 text-secondary flex items-center justify-center mb-3"><ShieldCheck size={22} /></div><h3 className="text-[15px] font-semibold">{isNative ? `运行诊断${unavailable}` : '原生诊断仅在 Android 提供'}</h3><p className="text-[14px] text-gray-600 leading-relaxed mt-2">{isNative ? loading ? '正在读取保护服务、关键权限和本地数据库状态。' : '未取得设备状态，请点击右上角刷新。' : '在手机上可查看保护服务、关键权限和最近心跳。'}</p></div>}
 
-      {diagnostics && !diagnostics.protectionRuntimeAvailable ? <div role="status" className="mb-4 rounded-2xl border border-error/20 bg-error/5 p-4 text-[14px] text-error"><p className="font-semibold">{UNSUPPORTED_DEVICE_MESSAGE}</p><p className="mt-2 leading-relaxed">{UNSUPPORTED_DEVICE_DETAIL}</p></div> : null}
+      {diagnostics && !supported ? <div role="status" className="mb-4 rounded-2xl bg-secondary/5 p-4 text-[14px] text-secondary"><p className="font-semibold">{UNSUPPORTED_DEVICE_MESSAGE}</p><p className="mt-2 leading-relaxed">{UNSUPPORTED_DEVICE_DETAIL}</p></div> : null}
 
       <section className="rounded-2xl bg-gray-100/80 p-4 mb-5" aria-labelledby="export-privacy">
         <h3 id="export-privacy" className="flex items-center gap-2 text-[14px] font-semibold mb-2"><ShieldCheck size={17} className="text-primary" />导出前请确认</h3>

@@ -128,6 +128,7 @@ public class FlowForegroundService extends Service {
     private static final RuntimeTrackingCounters runtimeTracking = new RuntimeTrackingCounters();
     private static final RestCheatEvidence restCheatEvidence = new RestCheatEvidence();
     private final TimingCheck timingCheck = new TimingCheck();
+    private boolean replayedThisTick;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private HandlerThread monitorThread;
@@ -217,7 +218,11 @@ public class FlowForegroundService extends Service {
             if (!runtimeTracking.recordMonitorStart(serviceGeneration, startElapsed, startWall)) {
                 return;
             }
+            boolean wasInteractive = interactionAvailable && screenOn;
+            replayedThisTick = false;
             boolean tickVerified = tick(startWall, startElapsed);
+            runtimeTracking.liveness.finishObservation(serviceGeneration,
+                    wasInteractive && interactionAvailable && screenOn, tickVerified, replayedThisTick);
             if (!tickVerified) timingCheck.breakContinuity();
             long endElapsed = SystemClock.elapsedRealtime();
             long endWall = System.currentTimeMillis();
@@ -378,7 +383,7 @@ public class FlowForegroundService extends Service {
         if (ACTION_STOP.equals(action)) {
             boolean keepRest = BlockStateMachine.State.RESTING.name().equals(
                     stateStore.preferences().getString("blockState", ""))
-                    && !NativeFlowPermissionManager.requiresUnsupportedOemFailClosed(Build.MANUFACTURER);
+                    && !NativeFlowPermissionManager.isUnsupportedDevice();
             if (keepRest) {
                 try {
                     promoteToForeground();
@@ -392,7 +397,7 @@ public class FlowForegroundService extends Service {
             return keepRest ? START_STICKY : START_NOT_STICKY;
         }
 
-        if (NativeFlowPermissionManager.requiresUnsupportedOemFailClosed(Build.MANUFACTURER)) {
+        if (NativeFlowPermissionManager.isUnsupportedDevice()) {
             Log.w("FlowForegroundService",
                     NativeFlowPermissionManager.UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING);
             if (ACTION_BEGIN_REST.equals(action)) {
@@ -789,8 +794,7 @@ public class FlowForegroundService extends Service {
                 // checked from its frozen start and grace keeps its original deadline.
                 anchorCheckpointToNow(false, false, "");
                 persistStateLocked(true);
-                if (resting && !NativeFlowPermissionManager.requiresUnsupportedOemFailClosed(
-                        Build.MANUFACTURER)) {
+                if (resting && !NativeFlowPermissionManager.isUnsupportedDevice()) {
                     notificationController.updateServiceNotification(snapshot());
                     startMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
                     return;
@@ -2155,6 +2159,7 @@ public class FlowForegroundService extends Service {
         staticLastReconciledMs = reconciledMs;
         staticLastReconciliationCoverageMs = coverageMs;
         if ("SUCCESS".equals(result)) {
+            replayedThisTick = true;
             staticHistoricalTargetMsRecovered += reconciledMs;
         }
     }
@@ -3285,6 +3290,7 @@ public class FlowForegroundService extends Service {
     static void invalidateForDataClear() {
         synchronized (runtimeTracking) {
             runtimeTracking.clearedGeneration = runtimeTracking.currentServiceGeneration();
+            runtimeTracking.liveness.clearDelayHistory();
             runtimeTracking.deactivateServiceGeneration(runtimeTracking.clearedGeneration);
             activeService = null;
             staticState = BlockStateMachine.State.IDLE;
@@ -4028,6 +4034,23 @@ public class FlowForegroundService extends Service {
         scheduler.put("maxCallbackLatenessMs", liveness.maxCallbackLatenessMs);
         scheduler.put("callbackLatenessOver3000Count", liveness.callbackLatenessOver3000Count);
         scheduler.put("callbackLatenessOver5000Count", liveness.callbackLatenessOver5000Count);
+        // These anchors stay local, outside the shareable diagnostics whitelist.
+        MonitorLivenessDiagnostics.Delay longest = runtimeTracking.liveness.longestDelay();
+        if (longest != null) {
+            scheduler.put("longestDelayDueElapsedMs", longest.due);
+            scheduler.put("longestDelayResumedElapsedMs", longest.resumed);
+            scheduler.put("longestDelayPreviousEndWallMs", longest.previousEndWall);
+            scheduler.put("longestDelayPreviousEndElapsedMs", longest.previousEndElapsed);
+            scheduler.put("longestDelayResumedWallMs", longest.resumedWall);
+            scheduler.put("longestDelayVerified", longest.verified);
+            scheduler.put("longestDelayReplayed", longest.replayed);
+            scheduler.put("longestDelayInteractive", longest.interactive);
+        }
+        MonitorLivenessDiagnostics.Delay delay = runtimeTracking.liveness.recentDelay(SystemClock.elapsedRealtime());
+        if (delay != null && staticServiceRuntimeActive) {
+            result.put("recentDelayMs", delay.elapsed());
+            result.put("recentDelayReplayed", delay.replayed);
+        }
         result.put("scheduler", scheduler);
         result.put("platform", getPlatformDiagnostics());
 
@@ -4190,7 +4213,17 @@ public class FlowForegroundService extends Service {
         }
 
         synchronized long recordServiceCreate(long wallMs, long elapsedMs) {
+            resetTickAnchors();
             return liveness.recordServiceCreate(wallMs, elapsedMs);
+        }
+
+        // Keep the measured samples but never count time deliberately spent
+        // paused or between two service instances as a scheduler freeze.
+        private void resetTickAnchors() {
+            previousMonitorEndElapsed = 0L;
+            lastMonitorStartElapsed = 0L;
+            lastTickAt = 0L;
+            currentTick = null;
         }
 
         synchronized long currentServiceGeneration() {
@@ -4214,7 +4247,9 @@ public class FlowForegroundService extends Service {
             liveness.recordMonitorLoopStart(serviceGeneration, reason);
         }
 
-        void recordMonitorLoopStop(long serviceGeneration, String reason) {
+        synchronized void recordMonitorLoopStop(long serviceGeneration, String reason) {
+            if (!liveness.isCurrentServiceGeneration(serviceGeneration)) return;
+            resetTickAnchors();
             liveness.recordMonitorLoopStop(serviceGeneration, reason);
         }
 
@@ -4731,7 +4766,7 @@ public class FlowForegroundService extends Service {
             overlayController.dismissAll();
             return;
         }
-        Intent intent = new Intent(this, MainActivity.class);
+        Intent intent = new Intent(this, FlowActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         intent.putExtra("navigateTo", "rest");
         startActivity(intent);

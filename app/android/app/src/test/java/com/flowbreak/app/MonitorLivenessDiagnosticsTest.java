@@ -56,6 +56,79 @@ public class MonitorLivenessDiagnosticsTest {
         assertFalse(snapshot.callbackDeadlinePending);
     }
 
+    @Test public void recordsDeadlineAnchorsWithoutInferringAPackageOrSuccessfulReplay() {
+        MonitorLivenessDiagnostics log = new MonitorLivenessDiagnostics(1, 10L, 20L);
+        long generation = log.recordServiceCreate(100L, 1_000L);
+        log.recordMonitorStart(generation, 1_000L, 105L);
+        log.recordMonitorEnd(generation, 1_200L, 305L);
+        log.recordCallbackScheduled(generation, 1_200L, 3_200L);
+        log.recordMonitorStart(generation, 125_774L, 124_879L);
+        log.finishObservation(generation, true, false, true);
+        log.recordMonitorEnd(generation, 125_780L, 124_885L);
+        assertEquals(1_200L, log.longestDelay().previousEndElapsed);
+        assertEquals(305L, log.longestDelay().previousEndWall);
+        assertEquals(124_879L, log.longestDelay().resumedWall);
+        assertEquals(122_574L, log.longestDelay().elapsed());
+        assertFalse(log.longestDelay().replayed);
+        assertFalse(log.longestDelay().verified);
+        long now = 125_780L;
+        for (int i = 0; i < 80; i++) {
+            log.recordCallbackScheduled(generation, now, now + 2000);
+            now += 2000;
+            log.recordMonitorStart(generation, now, now);
+            log.finishObservation(generation, true, true, false);
+            log.recordMonitorEnd(generation, now, now);
+        }
+        assertEquals(122_574L, log.recentDelay(now).elapsed());
+        assertTrue(log.recentDelay(425_775L) == null);
+        assertEquals(122_574L, log.longestDelay().elapsed());
+        log.recordCallbackScheduled(generation, now, now + 2_000L);
+        log.recordMonitorStart(generation, now + 100_635L, now);
+        log.finishObservation(generation, true, true, true);
+        assertEquals(98_635L, log.recentDelay(now + 101_000L).elapsed());
+        assertTrue(log.recentDelay(now + 101_000L).replayed);
+        assertFalse(log.longestDelay().replayed);
+        log.recordServiceCreate(1L, now + 110_000L);
+        log.finishObservation(generation, true, true, true);
+        assertTrue(log.longestDelay() == null);
+    }
+
+    @Test public void cancelledOrScreenOffDeadlineIsNeverPresentedAsALiveStall() {
+        MonitorLivenessDiagnostics log = new MonitorLivenessDiagnostics(1, 10L, 20L);
+        long generation = log.recordServiceCreate(100L, 1_000L);
+        log.recordCallbackScheduled(generation, 1_000L, 3_000L);
+        log.cancelPendingCallbackDeadline(generation);
+        log.recordMonitorStart(generation, 90_000L, 90_000L);
+        log.finishObservation(generation, true, true, true);
+        assertTrue(log.longestDelay() == null);
+        log.recordCallbackScheduled(generation, 91_000L, 93_000L);
+        log.recordMonitorStart(generation, 190_000L, 190_000L);
+        log.finishObservation(generation, false, true, true);
+        assertEquals(97_000L, log.longestDelay().elapsed());
+        assertTrue(log.recentDelay(190_100L) == null);
+        log.clearDelayHistory();
+        assertTrue(log.longestDelay() == null);
+    }
+
+    @Test public void stoppingDiscardsTheActiveWarningAndPendingWindowButKeepsHistoricalEvidence() {
+        MonitorLivenessDiagnostics log = new MonitorLivenessDiagnostics(123, 10L, 20L);
+        long generation = log.recordServiceCreate(1_000L, 1_000L);
+        log.recordCallbackScheduled(generation, 1_000L, 3_000L);
+        log.recordMonitorStart(generation, 13_000L, 13_000L);
+        log.finishObservation(generation, true, true, false);
+        log.recordMonitorEnd(generation, 13_100L, 13_100L);
+        assertEquals(10_000L, log.recentDelay(14_000L).elapsed());
+        log.recordMonitorLoopStop(generation, MonitorLivenessDiagnostics.LOOP_REASON_USER_STOP);
+        assertTrue(log.recentDelay(14_000L) == null);
+        assertEquals(10_000L, log.longestDelay().elapsed());
+        log.recordMonitorLoopStart(generation, MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
+        log.recordCallbackScheduled(generation, 50_000L, 52_000L);
+        log.recordMonitorStart(generation, 72_000L, 72_000L);
+        log.finishObservation(generation, true, true, true);
+        assertEquals(0L, log.longestDelay().previousEndElapsed);
+        assertEquals(0L, log.longestDelay().previousEndWall);
+    }
+
     @Test public void t4_stopAndRearmDoNotBecomeAFalseDelayedCallback() {
         MonitorLivenessDiagnostics diagnostics = new MonitorLivenessDiagnostics(123, 10L, 20L);
         long generation = diagnostics.recordServiceCreate(100L, 1_000L);

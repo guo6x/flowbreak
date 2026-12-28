@@ -52,6 +52,20 @@ describe('native state polling', () => {
     restStartedAt: 0, restRequiredSeconds: 0, interruptedRestSessionId: 77,
   };
 
+  it('lets the mounted dashboard own usage reads without losing block or foreground updates', async () => {
+    vi.mocked(NativeFlow.getBlockState).mockResolvedValue({ ...interrupted, sessionSeconds: 18 });
+    vi.mocked(NativeFlow.getCurrentApp).mockResolvedValue({ packageName: 'tv.danmaku.bili', label: '示例' });
+    const stop = startNativeStatePolling(15, 1000, true);
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(useStore.getState().continuousSessionSeconds).toBe(18);
+      expect(useStore.getState().currentAppName).toBe('示例');
+      expect(NativeFlow.getUsageStats).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
   it('recovers a recent interruption once on Home, including after a restart', async () => {
     vi.mocked(NativeFlow.getCurrentApp).mockResolvedValue({ packageName: '' });
     vi.mocked(NativeFlow.getUsageStats).mockResolvedValue({ screenTimeSeconds: 7 });

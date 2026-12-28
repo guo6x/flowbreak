@@ -680,6 +680,56 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         assertEquals(7_500L, currentSession());
     }
 
+    @Test public void sparseCheckAfterThirtyThreeSecondsInterruptsRestBeforeAnyUnlock() throws Exception {
+        RestWindow rest = persistActiveRest(950L, 33_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 500L);
+        createServiceAndAwaitInitialLoad();
+        assertTrue(tickWithScreenOn());
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(950L, preferences.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        assertEquals(0L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
+        assertEquals(0L, preferences.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
+        assertTrue(tickWithScreenOn());
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
+    }
+
+    @Test public void workerGapAcrossSelfAndBackDoesNotCreditFlowBreakOrDoubleTheTail() throws Exception {
+        long gap = 124_574L;
+        ShadowSystemClock.advanceBy(gap + 10_000L, TimeUnit.MILLISECONDS);
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - gap;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        addUsageEvent(context.getPackageName(), UsageEvents.Event.ACTIVITY_RESUMED, start + 77_505L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + gap - 5_000L);
+        ShadowSystemClock.advanceBy(gap, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + gap));
+        // The real return to FlowBreak lasted more than 30s. Only the
+        // final 5s belong to the new continuous session.
+        assertEquals(5_000L, currentSession());
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + gap + 2_000L));
+        assertEquals(7_000L, currentSession());
+    }
+
+    @Test public void suspendedWorkerReplaysTheTargetAndDoesNotInventUseOnHome() throws Exception {
+        long gap = 100_635L;
+        ShadowSystemClock.advanceBy(gap + 10_000L, TimeUnit.MILLISECONDS);
+        createServiceAndAwaitInitialLoad();
+        long start = System.currentTimeMillis() - gap;
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start - 1_000L);
+        assertTrue(tickAt(start));
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, start + 1_000L);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, start + 79_459L);
+        ShadowSystemClock.advanceBy(gap, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + gap));
+        assertEquals(78_459L, currentSession());
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        assertTrue(tickAt(start + gap + 2_000L));
+        assertEquals(78_459L, currentSession());
+    }
+
     @Test public void aWallClockJumpCannotInflateReplayedUsage() throws Exception {
         ShadowSystemClock.advanceBy(40_000L, TimeUnit.MILLISECONDS);
         createServiceAndAwaitInitialLoad();

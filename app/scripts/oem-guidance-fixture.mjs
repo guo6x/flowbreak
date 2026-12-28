@@ -32,12 +32,13 @@ export async function checkOemGuidance(browser, url, output, observePage, record
             backgroundRestriction: restricted ? 'restricted' : 'unknown',
           };
           window.__settingsCalls = 0;
+          window.__localCalls = 0;
           window.androidBridge = {}; // Deliberately synthetic; never forwards to a device.
           window.Capacitor = {
             PluginHeaders: [{ name: 'NativeFlow', methods: [
               ...['checkPermissions', 'loadSettings', 'getProtectionStatus', 'getBlockState',
                 'getDashboardSummary', 'consumePendingNavigation', 'stopService', 'startService',
-                'openAutoStartSettings'].map(name => ({ name, rtype: 'promise' })),
+                'openLocalBreak', 'openAutoStartSettings'].map(name => ({ name, rtype: 'promise' })),
               { name: 'addListener', rtype: 'callback' }, { name: 'removeListener', rtype: 'callback' },
             ] }],
             nativeCallback: () => Promise.resolve('fixture-listener'),
@@ -52,6 +53,7 @@ export async function checkOemGuidance(browser, url, output, observePage, record
               if (method === 'getDashboardSummary') return {};
               if (method === 'consumePendingNavigation') return { path: '' };
               if (method === 'openAutoStartSettings') { window.__settingsCalls++; return; }
+              if (method === 'openLocalBreak') { window.__localCalls++; return; }
               if (method === 'stopService' || method === 'startService') return;
               throw new Error(`Unimplemented synthetic method: ${method}`);
             },
@@ -65,6 +67,8 @@ export async function checkOemGuidance(browser, url, output, observePage, record
         if (scenario.unsupported) {
           await page.getByRole('button', { name: '当前版本暂不支持在此设备上开启保护' }).waitFor();
           assert.equal(await page.getByText('提升后台稳定性（可稍后设置）').count(), 0);
+          await page.getByRole('button', { name: /独立计时与后台检查/ }).click();
+          assert.equal(await page.evaluate(() => window.__localCalls), 1);
           await page.getByRole('button', { name: '查看使用指南和支持范围' }).click();
           await page.getByText(/vivo.*iQOO.*不支持/).waitFor();
           await page.getByRole('button', { name: '返回权限页' }).click();

@@ -18,6 +18,7 @@ vi.mock("../../backend/nativeFlow", () => ({
     loadSettings: vi.fn().mockResolvedValue({ limitMinutes: 15, restDuration: 120, targetApps: [], allowEmergencyUnlock: false, strongBlockingEnabled: false }),
     getDashboardSummary: vi.fn().mockResolvedValue({ blockCount: 0, restCount: 0, unlockSeconds: 0, pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0, postRestTargetSeconds: 0, reflectionValue: 0, points: 0, streak: 0 }),
     consumePendingNavigation: vi.fn().mockResolvedValue({ path: "" }),
+    reportReady: vi.fn().mockResolvedValue(undefined),
     getUsageStats: vi.fn().mockResolvedValue({ screenTimeSeconds: 0 }),
     getCurrentApp: vi.fn().mockResolvedValue({ packageName: "" }),
     getBlockState: vi.fn().mockResolvedValue({ state: "IDLE", sessionSeconds: 0, graceUntil: 0, blockedPackage: "" }),
@@ -117,6 +118,24 @@ describe("Login路由重定向-使用生产AppRouter", () => {
     // and should not render old Login content
     expect(screen.queryByText("先认识一下你")).toBeNull();
   });
+});
+
+it("新安装的引导页保留设置恢复路径，不轮询保护与统计", async () => {
+  vi.clearAllMocks();
+  vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+  const page = render(<MemoryRouter initialEntries={["/onboarding"]}><AppRouter /></MemoryRouter>);
+  try {
+    await screen.findByText("刷了多久，心里有数");
+    await waitFor(() => expect(NativeFlow.loadSettings).toHaveBeenCalled());
+    expect(NativeFlow.consumePendingNavigation).toHaveBeenCalled();
+    expect(NativeFlow.reportReady).toHaveBeenCalledTimes(1);
+    expect(NativeFlow.getBlockState).not.toHaveBeenCalled();
+    expect(NativeFlow.getUsageStats).not.toHaveBeenCalled();
+    expect(NativeFlow.getDashboardSummary).not.toHaveBeenCalled();
+  } finally {
+    page.unmount();
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+  }
 });
 
 it("启动补交恢复后的个人资料并保持暂停，已迁移数据不再全量读取", async () => {

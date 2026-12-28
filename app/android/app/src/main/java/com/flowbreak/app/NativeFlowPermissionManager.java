@@ -64,7 +64,7 @@ public final class NativeFlowPermissionManager {
         result.put("channel", BuildConfig.CHANNEL);
         result.put("manufacturer", Build.MANUFACTURER == null
                 ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT));
-        boolean unsupported = requiresUnsupportedOemFailClosed(Build.MANUFACTURER);
+        boolean unsupported = isUnsupportedDevice();
         result.put("unsupportedDevice", unsupported);
         result.put("protectionRuntimeAvailable", !unsupported);
         return result;
@@ -136,24 +136,29 @@ public final class NativeFlowPermissionManager {
         return !requiresUnsupportedOemFailClosed(manufacturer);
     }
 
+    /** Some ROMs report the selling brand separately from the manufacturer. */
+    static boolean isUnsupportedDevice() {
+        return requiresUnsupportedOemFailClosed(Build.MANUFACTURER)
+                || requiresUnsupportedOemFailClosed(Build.BRAND);
+    }
+
     /**
      * Device evidence currently covers vivo/iQOO only. Keep this allowlist
      * narrow until another OEM has the same observed freezer failure.
      */
     public static boolean requiresBackgroundStability(String manufacturer) {
-        String normalized = manufacturer == null ? "" : manufacturer.trim().toLowerCase(Locale.ROOT);
-        return normalized.contains("vivo") || normalized.contains("iqoo");
+        return requiresUnsupportedOemFailClosed(manufacturer);
     }
 
     /** Whether this device can safely run continuous foreground monitoring. */
     public boolean isBackgroundStabilitySatisfied() {
-        if (!requiresBackgroundStability(Build.MANUFACTURER)) return true;
+        if (!isUnsupportedDevice()) return true;
         return permissionState().optBoolean("isIgnoringBattery", false);
     }
 
     /** Whether protection may truthfully be presented as runtime-available. */
     public boolean isProtectionRuntimeAvailable() {
-        return isProtectionRuntimeAvailable(Build.MANUFACTURER);
+        return !isUnsupportedDevice();
     }
 
     public Intent usageStatsSettingsIntent() {

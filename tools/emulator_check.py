@@ -241,6 +241,14 @@ def focused(windows, pkg):
     return bool(re.search(r"\bu\d+\s+" + re.escape(pkg) + r"(?=[/}\s])", focus))
 
 
+def focused_screen(windows, pkg):
+    """Only report known FlowBreak activities. Never record unrelated window titles."""
+    focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
+    match = re.search(r"\bu\d+\s+" + re.escape(pkg)
+                      + r"/(?:com\.flowbreak\.app)?\.(Main|LocalBreak|Flow|Block)Activity(?=[}\s])", focus)
+    return match[1] + "Activity" if match else None
+
+
 def controls(raw):
     """Only visible bounds, never tap on hidden WebView nodes at (0, 0)."""
     rows = []
@@ -450,7 +458,7 @@ class Lab:
         result = self.shell("am", "instrument", "-w", "-e", "class",
                             "com.flowbreak.app.ApplicationIdentityInstrumentedTest", runner, timeout=160)
         match = re.search(r"OK \((\d+) tests?\)", result)
-        require(match and int(match[1]) >= 7 and "FAILURES" not in result, result[-450:])
+        require(match and int(match[1]) >= 8 and "FAILURES" not in result, result[-450:])
         print("IDENTITY_TESTS", pkg, match[0])
         self.append("identity", {"channel": channel, "source": source, "artifact": digest(expected),
                                  "tests": int(match[1]), "testApk": digest(test)})
@@ -491,6 +499,7 @@ class Lab:
         if "mCurrentFocus=" not in windows:
             windows = self.shell("dumpsys", "window")
         foreground = next((key for key, pkg in PACKAGES.items() if focused(windows, pkg)), None)
+        activity = focused_screen(windows, PACKAGES[foreground]) if foreground else None
         boot = self.shell("settings", "get", "global", "boot_count")
         require(re.fullmatch("[0-9]+", boot), "No emulator boot counter")
         rows = self.shell("pm", "list", "packages", "-U")
@@ -519,7 +528,7 @@ class Lab:
                 "Emulator restarted during sample")
         self.append("network", dict(label=label, bootCount=int(boot), uids=uids, packages=packages,
                                     apks=apks, source=source,
-                                    running=running, foreground=foreground, counters=counters))
+                                    running=running, foreground=foreground, activity=activity, counters=counters))
         print("UID [rxBytes, rxPackets, txBytes, txPackets, rows]", label, counters, flush=True)
 
     def performance(self, channel, label):
@@ -586,6 +595,22 @@ class Lab:
                 self.shell("input", "swipe", "511", "1175", "511", "510", "410")
             time.sleep(.7)
         raise RuntimeError(f"Could not identify one visible button: {label}")
+
+    def full(self, channel, label):
+        """Deliberately opt in to the WebView on a fresh, disposable image."""
+        self.identity()
+        pkg = PACKAGES[channel]
+        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                "Start on the local first screen")
+        self.tap(pkg, "打开完整功能")
+        for _ in range(24):
+            if focused_screen(self.shell("dumpsys", "window"), pkg) == "FlowActivity":
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Full activity did not appear")
+        time.sleep(5)
+        self.screen(label, pkg)
 
     def setup(self, channel, label):
         """For an isolated, English SDK image with no preexisting setup, no system-wide edits."""
@@ -745,7 +770,9 @@ class Lab:
         self.identity()
         pkg = PACKAGES[channel]
         start = time.monotonic()
-        summary = self.shell("am", "start", "-W", "-n", pkg + "/com.flowbreak.app.MainActivity",
+        summary = self.shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
+                             "-c", "android.intent.category.LAUNCHER", "-f", "0x10200000",
+                             "-n", pkg + "/com.flowbreak.app.MainActivity",
                              timeout=70)
         print([s for s in summary.splitlines() if s.startswith(("Status:", "LaunchState:", "TotalTime:"))])
         total = re.search(r"TotalTime:\s*(\d+)", summary)
@@ -761,7 +788,7 @@ class Lab:
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("command", choices=["start", "boot", "stop", "remove", "install", "launch", "instrument", "sample", "network", "performance", "clock", "setup", "observe", "interrupt", "verify-network", "status"])
+    cli.add_argument("command", choices=["start", "boot", "stop", "remove", "install", "launch", "full", "instrument", "sample", "network", "performance", "clock", "setup", "observe", "interrupt", "verify-network", "status"])
     cli.add_argument("--api", type=int, required=True, choices=range(24, 37))
     cli.add_argument("--port", type=int, default=5574)
     cli.add_argument("--tag", choices=["default", "google_apis", "google_apis_playstore"])
@@ -792,6 +819,8 @@ def main():
         lab.clock()
     elif args.command == "setup":
         lab.setup(args.channel, args.label)
+    elif args.command == "full":
+        lab.full(args.channel, args.label)
     elif args.command == "interrupt":
         lab.interrupt(args.channel, args.label)
     elif args.command == "observe":

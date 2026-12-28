@@ -46,6 +46,17 @@ describe('ValidationAndDiagnostics', () => {
     expect(screen.getByRole('button', { name: '重新检查' })).toBeEnabled();
   });
 
+  it.each([true, false])('恢复心跳仍报告近期延迟，不推断历史已经全部补齐 %s', async replayed => {
+    mocks.diagnostics.mockResolvedValueOnce({
+      ...diagnostics, timingObservation: 'TIMER_MOVED',
+      runtimeTracking: { ...diagnostics.runtimeTracking, recentDelayMs: 122574, recentDelayReplayed: replayed },
+    });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('后台计时曾有延迟')).toBeInTheDocument();
+    expect(screen.getByText(/晚了 123 秒/)).toHaveTextContent(replayed ? '已核对可用的历史记录' : '无法确认');
+    expect(screen.queryByText('最近观察到计时推进')).toBeNull();
+  });
+
   it('仍有心跳时，不能把计时停滞说成心跳缺失', async () => {
     mocks.diagnostics.mockResolvedValueOnce({
       ...diagnostics, serviceAlive: false, heartbeatFresh: true, timingObservation: 'TIMER_STALLED',
@@ -231,8 +242,24 @@ describe('ValidationAndDiagnostics', () => {
     render(<ValidationAndDiagnostics />);
     expect(await screen.findByText('设备暂不支持')).toBeInTheDocument();
     expect(screen.getByText('当前版本暂不支持在此设备上开启保护')).toBeInTheDocument();
+    expect(screen.queryByText('关键权限')).toBeNull();
+    expect(screen.queryByText('监控配置')).toBeNull();
+    expect(screen.queryByText('检测到服务心跳')).toBeNull();
+    expect(screen.getByRole('button', { name: /独立计时与后台检查/ })).toBeEnabled();
     fireEvent.click(screen.getByTestId('export-diagnostics'));
     await waitFor(() => expect(mocks.share).toHaveBeenCalledTimes(1));
+  });
+
+  it('honours the device restriction when an older runtime snapshot still looks healthy', async () => {
+    mocks.diagnostics.mockResolvedValueOnce({
+      ...diagnostics,
+      permissions: { ...diagnostics.permissions, unsupportedDevice: true, hasOverlay: false },
+    });
+    render(<ValidationAndDiagnostics />);
+    expect(await screen.findByText('设备暂不支持')).toBeInTheDocument();
+    expect(screen.queryByText('需要检查')).toBeNull();
+    expect(screen.queryByText('设备支持运行')).toBeNull();
+    expect(screen.queryByText('已配置')).toBeNull();
   });
 
   it('shows an actionable export failure and allows another export', async () => {

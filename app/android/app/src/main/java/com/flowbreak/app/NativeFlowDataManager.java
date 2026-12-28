@@ -184,6 +184,9 @@ public final class NativeFlowDataManager {
             settings.put("restDuration", prefs.getInt("restDuration", 180));
         } else for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             if (BackupRestore.PREPARED.equals(entry.getKey()) || BackupRestore.PROFILE.equals(entry.getKey())
+                    || LocalBreakTimer.isTimerKey(entry.getKey())
+                    || LocalBreakActivity.LOCAL_FIRST.equals(entry.getKey())
+                    || LocalBreakActivity.FULL_MODE.equals(entry.getKey())
                     || "pendingInterruptedRest".equals(entry.getKey()) || "pendingNavigation".equals(entry.getKey())) continue;
             Object value = entry.getValue();
             if (value instanceof Set) {

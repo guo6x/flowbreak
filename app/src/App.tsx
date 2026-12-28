@@ -11,16 +11,16 @@ import { exportLegacyPayload } from './backend/storage';
 import { acceptRestore } from './backend/restoreProfile';
 import BottomNav from './components/BottomNav';
 import Brand from './components/Brand';
+import Onboarding from './pages/Onboarding';
+import Dashboard from './pages/Dashboard';
 import './App.css';
 
 // Web-only reminders must not load the animation runtime at Android startup.
 const InterventionOverlay = lazy(() => import('./components/InterventionOverlay'));
-const Onboarding = lazy(() => import('./pages/Onboarding'));
 const Backup = lazy(() => import('./pages/Backup'));
 const Permissions = lazy(() => import('./pages/Permissions'));
 const Personalize = lazy(() => import('./pages/Personalize'));
 const ProfilePreferences = lazy(() => import('./pages/ProfilePreferences'));
-const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Statistics = lazy(() => import('./pages/Statistics'));
 const Profile = lazy(() => import('./pages/Profile'));
 const loadRestMode = () => import('./pages/RestMode');
@@ -150,7 +150,9 @@ function GlobalMonitor() {
   // state so the UI never starts a second competing usage tracker.
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
-      if (location.pathname !== '/rest') {
+      // The launcher, introduction and setup screens have no live counter.
+      // Pending notification routes and backup recovery are handled separately.
+      if (!['/', '/rest', '/login', '/onboarding', '/permissions', '/personalize', '/backup'].includes(location.pathname)) {
         return startNativeStatePolling(profile.sessionLimit, undefined, location.pathname === '/dashboard');
       }
       return;
@@ -334,7 +336,10 @@ export function AppRouter() {
       if (settings && !settings.migrated) {
         await NativeFlow.migrateLegacyData({ payload: exportLegacyPayload() }).catch(() => {});
       }
-      if (!active) return;
+      // Home refreshes progress with its visible counters. Re-read after a
+      // migration, which may have committed after the first screen rendered.
+      if (!active || currentRoute.current.pathname === '/onboarding'
+        || (settings?.migrated && ['/', '/dashboard'].includes(currentRoute.current.pathname))) return;
       void nativeRead(NativeFlow.getDashboardSummary()).then(summary => {
         const current = useStore.getState();
         if (active && current.points === before.points && current.streak === before.streak) {
@@ -444,12 +449,11 @@ function ReadySignal() {
   const sent = useRef(false);
   useEffect(() => {
     if (sent.current || !Capacitor.isNativePlatform() || pathname === '/' || pathname === '/login') return;
-    if (typeof NativeFlow.reportReady !== 'function' || typeof requestAnimationFrame !== 'function') return;
-    const frame = requestAnimationFrame(() => {
-      sent.current = true;
-      void NativeFlow.reportReady().catch(() => {});
-    });
-    return () => cancelAnimationFrame(frame);
+    if (typeof NativeFlow.reportReady !== 'function') return;
+    // An attached, initially invisible WebView can defer requestAnimationFrame.
+    // Android waits for this DOM update to be drawable before reporting it.
+    sent.current = true;
+    void NativeFlow.reportReady().catch(() => {});
   }, [pathname]);
   return null;
 }
