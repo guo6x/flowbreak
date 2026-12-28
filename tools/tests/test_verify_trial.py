@@ -64,6 +64,30 @@ class TrialAudit(unittest.TestCase):
         with patch.object(trial, "run", side_effect=self.tool):
             trial.verify(self.base, self.sha, 7, "trial-demo", self.cert, self.base, "java", self.dist)
 
+    def test_local_web_policy_accepts_encoded_quotes_but_no_connect_exception(self):
+        meta = ('<meta http-equiv="Content-Security-Policy" '
+                'content="default-src &#39;self&#39;; connect-src &#39;none&#39;; '
+                'object-src &#39;none&#39;; frame-src &#39;none&#39;">')
+        trial.check_local_policy(meta)
+        for invalid in (meta + meta, "<!--" + meta + "-->", meta.replace("connect-src", "style-src"),
+                        meta.replace("connect-src", "connect-src *; connect-src"),
+                        meta.replace("default-src", "default-src *; img-src"),
+                        meta.replace("frame-src", "frame-src https:; font-src")):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                trial.check_local_policy(invalid)
+
+    def test_local_entry_manifest_requires_metrics_opt_out_and_private_webview(self):
+        tree = ('E: meta-data\n A: android:name(0x01)="android.webkit.WebView.MetricsOptOut"\n'
+                ' A: android:value(0x02)=true\n')
+        for activity, exported in (("Main", "true"), ("Flow", "false"), ("LocalBreak", "false")):
+            tree += (f'E: activity\n A: android:name(0x01)="com.flowbreak.app.{activity}Activity"\n'
+                     f' A: android:exported(0x03)={exported}\n')
+        trial.check_local_manifest(tree)
+        for invalid in (tree.replace("=true", "=false"), tree.replace("FlowActivity", "MainActivity"),
+                        tree.replace("=false", "=true"), tree.replace("LocalBreakActivity", "Other")):
+            with self.assertRaises(RuntimeError):
+                trial.check_local_manifest(invalid)
+
     def test_matching_pair_and_empty_cordova_padding(self):
         self.verify()
 

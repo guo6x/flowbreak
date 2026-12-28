@@ -1,5 +1,6 @@
 """Read-only audit of two locally generated FlowBreak trial APKs. No device or signing keys."""
 import argparse
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,46 @@ def check_signer(report, certificate):
             "Expected one previously trusted Debug certificate and a valid v2 signature")
 
 
+def check_local_manifest(tree):
+    """Read only attributes of the specified aapt2 node, never a sibling's flags."""
+    nodes = re.split(r"(?m)^\s*E:\s+", tree)
+    for kind, name, attr, enabled in (
+            ("meta-data", "android.webkit.WebView.MetricsOptOut", "value", True),
+            ("activity", "com.flowbreak.app.MainActivity", "exported", True),
+            ("activity", "com.flowbreak.app.FlowActivity", "exported", False),
+            ("activity", "com.flowbreak.app.LocalBreakActivity", "exported", False)):
+        matches = [node for node in nodes if re.match(re.escape(kind) + r"\s", node)
+                   and re.search(r'android:name\(\w+\)="' + re.escape(name) + '"', node)]
+        expected = r"(?:true|0xffffffff)" if enabled else r"(?:false|0x0)"
+        require(len(matches) == 1 and re.search(r"android:" + attr + r"\(\w+\)=" + expected + r"\b",
+                                               matches[0]), "Unexpected launcher or metric setting: " + name)
+
+
+def check_local_policy(source):
+    policies = []
+
+    class MetaTags(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            if tag == "meta" and (values.get("http-equiv") or "").lower() == "content-security-policy":
+                policies.append(values.get("content") or "")
+
+    # Vite encodes apostrophes as HTML entities. Parse attributes like a browser.
+    parser = MetaTags()
+    parser.feed(source)
+    parser.close()
+    require(len(policies) == 1, "Expected one packaged content policy")
+    directives = [row.split() for row in policies[0].split(";") if row.strip()]
+    for name in ("default-src", "connect-src", "object-src", "frame-src"):
+        values = [row[1:] for row in directives if row[0].lower() == name]
+        require(values == [["'self'" if name == "default-src" else "'none'"]],
+                "Unexpected packaged policy for " + name)
+
+
 def check_manifest(channel, metadata, badging, tree):
     package = PACKAGES[channel]
+    if int(metadata["versionCode"]) >= 15:
+        check_local_manifest(tree)
     prefix = (f"package: name='{package}' versionCode='{metadata['versionCode']}' "
               f"versionName='{metadata['versionName']}'")
     require(badging.startswith(prefix) and "minSdkVersion:'24'" in badging.splitlines()
@@ -43,6 +82,8 @@ def check_archive(apk, metadata, dist):
         require(len(names) == len(set(names)) and archive.testzip() is None, "Invalid APK contents")
         require(json.loads(archive.read(PUBLIC + "build-provenance.json")) == metadata,
                 "APK provenance differs from trial manifest")
+        if int(metadata["versionCode"]) >= 15:
+            check_local_policy(archive.read(PUBLIC + "index.html").decode("utf-8"))
         android = json.loads(archive.read("assets/capacitor.config.json"))["android"]
         require(android["loggingBehavior"] == "none" and android["webContentsDebuggingEnabled"] is False,
                 "Unexpected bridge logging or web debugging")

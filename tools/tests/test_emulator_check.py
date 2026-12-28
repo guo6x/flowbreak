@@ -247,6 +247,21 @@ class LabTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 lab.check_network([first, play, invalid, domestic, last])
 
+    def test_local_entry_observation_requires_the_native_launcher_on_both_channels(self):
+        first, last = self.evidence()
+        play = dict(first, running=["play"], foreground="play", activity="MainActivity")
+        domestic = dict(first, running=["domestic"], foreground="domestic", activity="MainActivity")
+        rows = [first, play, domestic, last]
+        self.assertEqual(4, lab.check_network(rows, local_entry_only=True))
+        for activity in ("FlowActivity", "LocalBreakActivity", "BlockActivity", None):
+            with self.subTest(activity=activity), self.assertRaises(RuntimeError):
+                lab.check_network([first, play, dict(domestic, activity=activity), last],
+                                  local_entry_only=True)
+        for item in rows:
+            del item["bootCount"]
+        with self.assertRaises(RuntimeError):
+            lab.check_network(rows, local_entry_only=True)
+
     def test_network_reboot_or_counter_reset_requires_a_new_baseline(self):
         first, last = self.evidence()
         play = dict(first, running=["play"], foreground="play")
@@ -363,6 +378,16 @@ class LabTest(unittest.TestCase):
                "---PROFILEDATA---")
         self.assertEqual({"sampledFrames": 2, "maxFrameMs": 6500.8, "maxDrawToSwapMs": 5937.7},
                          lab.frame_durations(raw))
+
+    def test_frame_duration_cannot_exceed_time_since_boot_but_real_stalls_count(self):
+        header = ("Uptime: 618577 Realtime: 618577\n"
+                  "Flags,IntendedVsync,IssueDrawCommandsStart,SwapBuffers,FrameCompleted,\n")
+        # API 33 returned a bogus 83-hour completion timestamp after a rapid Home press.
+        corrupt = "0,605575817775,607142860110,607154431609,299552494129264,\n"
+        slow = "0,580000000000,580300000000,599146000000,599731000000,\n"
+        self.assertEqual(dict(sampledFrames=1, maxFrameMs=19731.0, maxDrawToSwapMs=18846.0,
+                              impossibleFrames=1), lab.frame_durations(header + corrupt + slow))
+        self.assertIsNone(lab.frame_durations(header + corrupt)["maxFrameMs"])
 
     def test_incomplete_or_unavailable_frame_timings_are_not_reported_as_zero(self):
         empty = {"sampledFrames": 0, "maxFrameMs": None, "maxDrawToSwapMs": None}

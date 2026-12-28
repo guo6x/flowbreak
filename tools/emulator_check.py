@@ -121,7 +121,7 @@ def package_uid(rows, pkg):
     return uid
 
 
-def check_network(samples):
+def check_network(samples, *, local_entry_only=False):
     require(len(samples) >= 2, "Need a baseline and at least one later sample")
     changed = False
     exercised = set()
@@ -132,6 +132,13 @@ def check_network(samples):
     # Older saved windows lack bootCount. Do not mix the two formats.
     with_boot = "bootCount" in samples[0]
     for sample in samples:
+        if local_entry_only:
+            require(with_boot, "Local entry comparison requires a boot counter")
+            if sample.get("foreground"):
+                require(sample.get("activity") == "MainActivity",
+                        "Expected only the local launcher in foreground samples")
+            else:
+                require(sample.get("activity") is None, "Unexpected activity without foreground app")
         if with_boot or "bootCount" in sample:
             require(with_boot and type(sample.get("bootCount")) is int
                     and sample["bootCount"] >= 0 and sample["bootCount"] == samples[0]["bootCount"],
@@ -203,6 +210,11 @@ def check_timeline(samples):
 
 def frame_durations(raw):
     """Bounded gfxinfo frame history, independent of am start and aggregate jank totals."""
+    # Realtime includes sleep, so it is an upper bound on *duration* even
+    # when the guest's graphics timestamps use a different time origin.
+    uptime = re.search(r"(?m)^\s*Uptime:\s*\d+\s+Realtime:\s*(\d+)\b", raw)
+    boot_ns = (int(uptime[1]) + 1) * 1_000_000 if uptime else None
+    impossible = 0
     count = 0
     max_frame = max_draw = None
     columns = []
@@ -221,6 +233,9 @@ def frame_durations(raw):
             continue
         if not 0 < start < end < 2**63 - 1:
             continue
+        if boot_ns is not None and end - start > boot_ns:
+            impossible += 1
+            continue
         count += 1
         max_frame = max(max_frame or 0, end - start)
         try:
@@ -230,7 +245,8 @@ def frame_durations(raw):
             continue
         if start <= draw < swap <= end:
             max_draw = max(max_draw or 0, swap - draw)
-    return {"sampledFrames": count,
+    return {**({"impossibleFrames": impossible} if impossible else {}),
+            "sampledFrames": count,
             "maxFrameMs": round(max_frame / 1e6, 1) if max_frame else None,
             "maxDrawToSwapMs": round(max_draw / 1e6, 1) if max_draw else None}
 
@@ -740,14 +756,15 @@ class Lab:
         print("Observed stage times (ms)", check_timeline(samples))
         print("Check presence and legibility of the two alerts and blocker in the three screenshots.")
 
-    def verify_network(self, label):
+    def verify_network(self, label, *, local_entry_only=False):
         data = (self.receipts / "network.jsonl").read_text(encoding="utf-8").splitlines()
         samples = [row for row in map(json.loads, data) if row["label"].startswith(label + "-")]
         require(samples and samples[0]["label"] == label + "-baseline"
                 and samples[-1]["label"] == label + "-end", "Missing baseline or end sample")
         require(len({s["label"] for s in samples}) == len(samples), "Use a fresh observation label")
         require(all(s.get("api") == self.api for s in samples), "Evidence for a different emulator API")
-        print("No app UID bytes or packets observed in", check_network(samples), "samples with positive control")
+        count = check_network(samples, local_entry_only=local_entry_only)
+        print("No app UID bytes or packets observed in", count, "samples with positive control")
 
     def foreground(self, pkg, overlay=None):
         windows = self.shell("dumpsys", "window", "windows")
@@ -798,7 +815,11 @@ def main():
     cli.add_argument("--apk", type=Path)
     cli.add_argument("--source")
     cli.add_argument("--label", default="launch")
+    cli.add_argument("--local-entry-only", action="store_true",
+                     help="Require both channels at the native launcher during verify-network")
     args = cli.parse_args()
+    if args.local_entry_only and args.command != "verify-network":
+        cli.error("--local-entry-only only applies to verify-network")
     lab = Lab(args.api, args.port, args.tag)
     if args.command == "start":
         lab.start(args.ram, args.cores)
@@ -826,7 +847,7 @@ def main():
     elif args.command == "observe":
         lab.observe(args.channel, args.label)
     elif args.command == "verify-network":
-        lab.verify_network(args.label)
+        lab.verify_network(args.label, local_entry_only=args.local_entry_only)
     elif args.command == "sample":
         lab.sample(args.channel, args.label)
     elif args.command == "network":

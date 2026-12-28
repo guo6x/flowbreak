@@ -126,10 +126,10 @@ public class NativeFlowSettingsNavigationTest {
         }
     }
 
-    @Test public void autoStartPreservesEveryExistingOemCandidateBeforeBothFallbacks() {
+    @Test public void supportedAutoStartPreservesEveryOemCandidateBeforeBothFallbacks() {
         context.failure = intent -> Settings.ACTION_SETTINGS.equals(intent.getAction()) ? null
                 : new ActivityNotFoundException("OEM entry absent");
-        for (String manufacturer : new String[]{"xiaomi", "huawei", "honor", "oppo", "vivo",
+        for (String manufacturer : new String[]{"xiaomi", "huawei", "honor", "oppo",
                 "meizu", "samsung", "letv", "asus", "zte", "lenovo", "unknown"}) {
             ShadowBuild.setManufacturer(manufacturer);
             context.attempts.clear();
@@ -148,6 +148,29 @@ public class NativeFlowSettingsNavigationTest {
             assertEquals(Settings.ACTION_SETTINGS,
                     context.attempts.get(expected.length + 1).getAction());
             assertResolved(call);
+        }
+    }
+
+    @Test public void unsupportedManufacturerOrBrandRejectsWithoutOpeningAnyPermissionSettings() {
+        List<Consumer<PluginCall>> requests = new ArrayList<>();
+        requests.add(plugin::openAutoStartSettings);
+        requests.add(plugin::requestUsageStatsPermission);
+        requests.add(plugin::requestOverlayPermission);
+        requests.add(plugin::requestIgnoreBatteryOptimizations);
+        requests.add(plugin::requestNotificationPermission);
+        if ("domestic".equals(BuildConfig.CHANNEL)) requests.add(plugin::requestAccessibilityPermission);
+        for (String[] device : new String[][]{{"vivo", "other"}, {"other", "iQOO"}}) {
+            ShadowBuild.setManufacturer(device[0]);
+            ShadowBuild.setBrand(device[1]);
+            for (Consumer<PluginCall> request : requests) {
+                RecordingCall call = new RecordingCall();
+                request.accept(call);
+
+                assertTrue(context.attempts.isEmpty());
+                assertEquals(0, call.resolutions);
+                assertEquals(1, call.rejections);
+                assertEquals("这台设备暂不支持自动保护，无需额外授权。", call.message);
+            }
         }
     }
 
@@ -206,6 +229,7 @@ public class NativeFlowSettingsNavigationTest {
 
         RecordingCall() { super(null, "NativeFlow", "settings-test", "settings", new JSObject()); }
         @Override public void resolve() { resolutions++; }
+        @Override public void reject(String message) { reject(message, (Exception) null); }
         @Override public void reject(String message, Exception error) {
             rejections++;
             this.message = message;
