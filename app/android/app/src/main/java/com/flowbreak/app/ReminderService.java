@@ -323,6 +323,8 @@ public final class ReminderService extends Service {
 
     private synchronized void publish(String label, long next) {
         if (!current() || !eligible(prefs) || !matchesConfig()) return;
+        // Keep the status notification. The alert belongs to just one visit.
+        if (latest.reminded && !session.reminded()) notifications.cancel(ALERT);
         latest = new Snapshot(label, SystemClock.elapsedRealtime(), session);
         // SystemUI draws a countdown even if the app's worker is briefly delayed.
         boolean shifted = (next == 0) != (alarmAt == 0) || Math.abs(alarmAt - next) > 1_000L;
@@ -342,17 +344,22 @@ public final class ReminderService extends Service {
             catch (RuntimeException ignored) { /* The listener still checks owner and session. */ }
         }
         if (next == 0L) return;
-        // A non-wakeup, process-bound second chance to check a deadline.
-        // No exact-alarm permission or exemption requested. Polling remains primary.
+        // The process-bound listener doesn't require exact-alarm access on Android 14+.
+        // It only rechecks current usage. Never wake the phone or request an exemption.
         try {
-            if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) {
-                alarms.set(AlarmManager.ELAPSED_REALTIME, next, "FlowBreak", deadline, worker);
-            } else {
+            if (Build.VERSION.SDK_INT < 31 || Build.VERSION.SDK_INT >= 34 || alarms.canScheduleExactAlarms()) {
                 alarms.setExact(AlarmManager.ELAPSED_REALTIME, next, "FlowBreak", deadline, worker);
+                alarmScheduled = true;
+                return;
             }
+        } catch (RuntimeException unsupported) {
+            // Some devices impose stricter restrictions. Try a batched check.
+        }
+        try {
+            alarms.set(AlarmManager.ELAPSED_REALTIME, next, "FlowBreak", deadline, worker);
             alarmScheduled = true;
         } catch (RuntimeException unavailable) {
-            // Some systems disallow listener scheduling. Keep the worker.
+            // The worker continues checking without an alarm.
         }
     }
 

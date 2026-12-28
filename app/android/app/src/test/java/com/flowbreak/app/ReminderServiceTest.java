@@ -3,6 +3,7 @@ package com.flowbreak.app;
 import static org.junit.Assert.*;
 
 import android.Manifest;
+import android.app.AlarmManager;
 import android.app.AppOpsManager;
 import android.app.Application;
 import android.app.NotificationChannel;
@@ -11,6 +12,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import androidx.test.core.app.ApplicationProvider;
 import java.util.Collections;
 import java.util.HashSet;
@@ -22,7 +24,10 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlarmManager;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -140,6 +145,67 @@ public class ReminderServiceTest {
         boot.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
         assertNull(Shadows.shadowOf(app).getNextStartedService());
         BackupRestore.requirePaused(prefs);
+    }
+
+    @Test public void anExpiredNoticeDoesNotOutliveItsVisitOrSuppressTheNextVisit() {
+        // Drive the worker callbacks in order without starting a background thread.
+        allow();
+        var instance = Robolectric.buildService(ReminderService.class).create();
+        ReminderService service = instance.get();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        var notifications = Shadows.shadowOf(manager);
+        try {
+            new FlowNotificationController(service).createChannels();
+            ReminderSession session = new ReminderSession(Set.of("test.feed"), 1);
+            ReflectionHelpers.setStaticField(ReminderService.class, "owner", service);
+            ReflectionHelpers.setField(service, "session", session);
+            ReflectionHelpers.setField(service, "minutes", 1);
+            ReflectionHelpers.setField(service, "targets", Set.of("test.feed"));
+            for (int start : new int[]{1000, 101000}) {
+                for (int t = start; t < start + 60000; t += 2000) {
+                    assertFalse(session.sample(t, t, "test.feed", null));
+                }
+                int end = start + 60000;
+                assertTrue(session.sample(end, end, "test.feed", null));
+                assertTrue((boolean) ReflectionHelpers.callInstanceMethod(service, "notifyIfCurrent"));
+                publish(service, "notified");
+                assertNotNull(notifications.getNotification(ReminderService.ALERT));
+                if (start == 1000) {
+                    for (int t = end + 2000; t <= end + 34000; t += 2000) {
+                        assertFalse(session.sample(t, t, "home", null));
+                    }
+                } else {
+                    session.interrupt();
+                }
+                publish(service, "waiting");
+                assertFalse(session.reminded());
+                assertNull(notifications.getNotification(ReminderService.ALERT));
+                assertNotNull(notifications.getNotification(ReminderService.ONGOING));
+            }
+        } finally { instance.destroy(); }
+    }
+
+    private void publish(ReminderService service, String label) {
+        ReflectionHelpers.callInstanceMethod(service, "publish",
+                ClassParameter.from(String.class, label),
+                ClassParameter.from(long.class, 0L));
+    }
+
+    @Test public void usesNonWakeupListenerForTheDeadlineAndCancelsItOnStop() {
+        var instance = Robolectric.buildService(ReminderService.class).create();
+        var alarms = Shadows.shadowOf(app.getSystemService(AlarmManager.class));
+        try {
+            ShadowAlarmManager.setCanScheduleExactAlarms(false);
+            long due = SystemClock.elapsedRealtime() + 25000;
+            ReflectionHelpers.callInstanceMethod(instance.get(), "schedule",
+                    ClassParameter.from(long.class, due));
+            var requests = alarms.getScheduledAlarms();
+            assertEquals(1, requests.size());
+            assertEquals(AlarmManager.ELAPSED_REALTIME, requests.get(0).getType());
+            assertEquals(due, requests.get(0).getTriggerAtMs());
+            assertEquals(0L, requests.get(0).getWindowLengthMs());
+        } finally { instance.destroy(); }
+        assertTrue(alarms.getScheduledAlarms().isEmpty());
     }
 
     @Test public void snapshotCannotConfuseAbsenceOfRecordsWithAnObservedSession() {

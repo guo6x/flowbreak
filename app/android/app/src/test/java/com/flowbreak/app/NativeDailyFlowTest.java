@@ -215,6 +215,47 @@ public class NativeDailyFlowTest {
         assertFalse(prefs.contains("graceUntil"));
     }
 
+    @Test public void pausedProtectionWaitsForExistingAccessBeforeOfferingGuidedRest() {
+        android.provider.Settings.Global.putInt(context.getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT, 3);
+        SharedPreferences.Editor saved = prefs.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", false)
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, java.util.Set.of("test.feed"))
+                .putString("blockState", "GRACE").putLong("graceUntil", System.currentTimeMillis() + 60000L);
+        new AccessWindowClock(android.os.SystemClock.elapsedRealtime(), 3, 60000L, 216L).write(saved);
+        saved.apply();
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity home = host.get();
+            assertNull(find(home.page, "开始引导休息"));
+            assertNotNull(find(home.page, "访问时间结束后可再开始引导休息。"));
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(62));
+            assertNotNull(find(home.page, "开始引导休息"));
+            assertNull(find(home.page, "访问时间结束后可再开始引导休息。"));
+            assertNull(Shadows.shadowOf(home).getNextStartedService());
+        }
+    }
+
+    @Test public void returningToTheSameRestKeepsTheExerciseButANewRestStartsFresh() {
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(80).put("restSessionId", 217L), true, true, true);
+            tap(rest, "深呼吸");
+            tap(rest, "返回首页");
+        }
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(64).put("restSessionId", 217L), true, true, true);
+            assertNotNull(find(rest.page, "慢慢吸气，再慢慢呼气"));
+            assertTrue(find(rest.page, "深呼吸").isSelected());
+        }
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(90).put("restSessionId", 218L), true, true, true);
+            assertNotNull(find(rest.page, "放松眼睛，看看远处"));
+            assertTrue(find(rest.page, "看远处").isSelected());
+        }
+    }
+
     @Test public void restBackGoesHomeWithoutIssuingAnAccessOrCancellationRequest() {
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();

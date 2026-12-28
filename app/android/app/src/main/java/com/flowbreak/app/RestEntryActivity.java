@@ -28,6 +28,10 @@ public final class RestEntryActivity extends NativePage {
     private TextView clock;
     private TextView hint;
     private TextView message;
+    // UI only. This process remembers a choice for the same verified session, never an access grant.
+    private static long breathingSession;
+    private Button eye;
+    private Button breath;
     private Button confirm;
     private Button cancel;
     private Button home;
@@ -67,24 +71,12 @@ public final class RestEntryActivity extends NativePage {
             requestedAt = state.getLong("at");
             exercise = state.getString("exercise", "eye");
         }
-        Button eye = option("看远处", "eye".equals(exercise), v -> {});
-        Button breath = option("深呼吸", "breathe".equals(exercise), v -> {});
+        eye = option("看远处", true, v -> selectExercise(false));
+        breath = option("深呼吸", false, v -> selectExercise(true));
         pair(page, eye, breath, 16);
         exercises = (View) eye.getParent();
         exercises.setVisibility(View.GONE);
         clock.setVisibility(View.GONE);
-        eye.setOnClickListener(v -> {
-            exercise = "eye";
-            style(eye, true);
-            style(breath, false);
-            if (!done && !ready) update(heading, "放松眼睛，看看远处");
-        });
-        breath.setOnClickListener(v -> {
-            exercise = "breathe";
-            style(eye, false);
-            style(breath, true);
-            if (!done && !ready) update(heading, "慢慢吸气，再慢慢呼气");
-        });
         message = text(page, "", 15, INK, 10, true);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         message.setVisibility(View.GONE);
@@ -118,6 +110,22 @@ public final class RestEntryActivity extends NativePage {
             boolean fromBlocker = getIntent().getBooleanExtra(BLOCKER, false);
             worker.execute(() -> enter(fromBlocker));
         }
+    }
+
+    private void selectExercise(boolean breathe) {
+        if (done || ready || id <= 0) return;
+        breathingSession = breathe ? id : 0L;
+        updateExercise(breathe);
+        update(heading, breathe ? "慢慢吸气，再慢慢呼气" : "放松眼睛，看看远处");
+    }
+
+    private void updateExercise(boolean breathe) {
+        if (eye.isSelected() == !breathe && breath.isSelected() == breathe) return;
+        exercise = breathe ? "breathe" : "eye";
+        eye.setSelected(!breathe);
+        breath.setSelected(breathe);
+        style(eye, !breathe);
+        style(breath, breathe);
     }
 
     private void goHome() {
@@ -241,6 +249,7 @@ public final class RestEntryActivity extends NativePage {
             }
             return;
         }
+        updateExercise(breathingSession == id || "breathe".equals(exercise));
         boolean valid = value.optBoolean("restClockValid") && !value.optBoolean("restCancellationPending")
                 && value.optLong("restRequiredSeconds") > 0L;
         long seconds = value.optLong("restRemainingSeconds", -1L);

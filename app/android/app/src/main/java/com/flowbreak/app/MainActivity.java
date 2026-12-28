@@ -25,6 +25,9 @@ public final class MainActivity extends LocalBreakActivity {
     private Button primary;
     private Button toggle;
     private Button configure;
+    private Button pausedRest;
+    private TextView accessNotice;
+    private final Runnable recheckAccess = this::updatePausedRest;
     private volatile boolean visible;
     private boolean busy;
     private boolean triedRestore;
@@ -101,7 +104,9 @@ public final class MainActivity extends LocalBreakActivity {
                     : "选几个想少刷的应用。可以只发通知，也可以在超时后拦下来休息。", 15, MUTED, 6, false);
             action(page, restricted() ? "设置自动提醒" : "设置使用限额", true, 16, v -> setup(reminder));
             if (configured && !restricted() && !reminder) {
-                action(page, "开始引导休息", false, 10, v -> rest());
+                pausedRest = action(page, "开始引导休息", false, 10, v -> rest());
+                accessNotice = text(page, "访问时间结束后可再开始引导休息。", 15, MUTED, 10, false);
+                updatePausedRest();
             }
             return;
         }
@@ -124,6 +129,24 @@ public final class MainActivity extends LocalBreakActivity {
         }
         if (!reminder) today = text(page, "", 14, MUTED, 12, false);
         if (visible) main.post(poll);
+    }
+
+    private void updatePausedRest() {
+        main.removeCallbacks(recheckAccess);
+        if (pausedRest == null) return;
+        SharedPreferences data = prefs();
+        long remaining = 0L;
+        if ("GRACE".equals(data.getString("blockState", ""))) {
+            long wall = System.currentTimeMillis();
+            long now = SystemClock.elapsedRealtime();
+            long end = data.getLong("graceUntil", 0L);
+            AccessWindowClock clock = AccessWindowClock.read(data, end, wall, now,
+                    RestSessionClock.currentBootCount(this));
+            if (clock != null) remaining = clock.wallEnd(end, wall, now) - wall;
+        }
+        accessNotice.setVisibility(remaining > 0 ? View.VISIBLE : View.GONE);
+        pausedRest.setVisibility(remaining > 0 ? View.GONE : View.VISIBLE);
+        if (visible && remaining > 0) main.postDelayed(recheckAccess, remaining);
     }
 
     private String summary(boolean reminder) {
@@ -364,7 +387,9 @@ public final class MainActivity extends LocalBreakActivity {
     @Override void leavingHome() {
         rendered = null;
         title = detail = progress = today = null;
-        primary = toggle = configure = null;
+        primary = toggle = configure = pausedRest = null;
+        accessNotice = null;
+        main.removeCallbacks(recheckAccess);
         visit++;
         main.removeCallbacks(poll);
     }
@@ -383,6 +408,7 @@ public final class MainActivity extends LocalBreakActivity {
         if (rendered == null) return;
         if ((!initial && !busy) || !rendered.equals(screen())) showHome();
         else {
+            if (pausedRest != null) updatePausedRest();
             if (today != null) today.setText("");
             refresh();
         }
@@ -392,6 +418,7 @@ public final class MainActivity extends LocalBreakActivity {
         visible = false;
         visit++;
         main.removeCallbacks(poll);
+        main.removeCallbacks(recheckAccess);
         super.onPause();
     }
 
