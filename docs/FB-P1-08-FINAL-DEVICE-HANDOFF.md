@@ -8,7 +8,7 @@
 
 The current implementation reconciles usage against the targets captured at rest start, checks the interval up to native confirmation, retries interrupted cancellations by session ID and preserves manual rest when monitoring is paused. See [testing evidence](TESTING.md) for exact build identities and scope. These changes do not establish the cause of the historical Redmi failure. The device-specific instructions below remain historical. Do not expand the sanitized diagnostic export.
 
-The current trial rebuilds foreground detection after a clock rollback, checks for stalled usage and failed checkpoints, and binds a fresh restart from a blocker to the interrupted session. The isolated emulator results in [TESTING](TESTING.md#第-14-版) establish neither OEM scheduling nor the missing historical native timeline. No timed soak or loan of a daily phone is requested.
+The current trial rebuilds foreground detection after a clock rollback, checks for stalled usage and failed checkpoints, and binds a fresh restart from a blocker to the interrupted session. [Trial 15 on Android 13](TESTING.md#android-13-人工停顿复查) caught the interrupted rest after a deliberate process pause spanning at least 33 seconds of clock use. [Android 16](TESTING.md#第-15-版计时与后台检查) also showed a session-matched interruption. These isolated emulator checks cannot reconstruct the missing Redmi timeline or certify OEM scheduling. No timed soak or loan of a daily phone is requested.
 
 ## Acceptance policy update — 2026-10-25
 

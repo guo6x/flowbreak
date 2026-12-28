@@ -17,6 +17,7 @@
 - 唯一可编辑图形源：`app/src/assets/icon.svg`，矢量 `viewBox="0 0 64 64"`。
 - React 入口：`app/src/components/Brand.tsx`；标志与文字组合使用 `Brand`，纯装饰标志使用 `BrandMark`。
 - 浏览器、Android 各密度启动器、圆形图标、adaptive foreground、单色主题图标、状态栏小图标和启动图由同一源派生。 系统通知使用紧凑的单色双叶图形 `ic_stat_flowbreak`。 启动页用一份带留白的方形矢量 `ic_splash_flowbreak`，避免在系统方形图标位中拉伸整屏位图。
+- 原生首屏展示圆形启动标志和本地山景，首次加载完整功能的流量说明紧邻操作按钮。计时页面使用等宽数字，先展示剩余时间。计费提示优先提供「先用独立计时」。准备完整功能时可以返回，切换窗口时使用原生图标过渡，首页用预先合成的插画减少绘制。
 - 不直接编辑派生 PNG / XML。修改源之后，在 `app/` 执行：
 
 ```bash

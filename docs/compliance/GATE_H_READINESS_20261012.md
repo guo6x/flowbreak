@@ -10,7 +10,7 @@
 
 | 项 | 代码事实与证据 | 申报判断 |
 |---|---|---|
-| 应用 | 工程第 14 版，Android 7/API 24 起、目标 API 36。Play 与 Domestic 双渠道。旧版 WebView 另有兼容限制 | 已核工程包。正式版本名和版本号以实际构建为准 |
+| 应用 | 工程第 15 版，Android 7/API 24 起、目标 API 36。Play 与 Domestic 双渠道。旧版 WebView 另有兼容限制 | 已核工程包。正式版本名和版本号以实际构建为准 |
 | 核心用途 | 用户选择应用，基于 Android 使用情况事件估算前台时长，超时提示/拦截，经休息恢复访问；统计存设备本地；`docs/PRODUCT.md`、`PRIVACY.md` | CONFIRMED_SOURCE；不宣传系统限制下的实时绝对保证 |
 | 账号/广告/云同步 | 当前公开隐私声明为不设账号、不接广告/第三方统计、不主动向服务器上传本地使用数据；`PRIVACY.md` | SOURCE_CLAIM；最终 AAB/APK 的 SDK 行为和网络动态检查 **PENDING** |
 | 本地使用信息 | 目标包名、用时、休息和阻断、反馈、积分、成就、偏好等。完整导出与换机备份是两种不同文件。完整导出仍可能含 `restStartForegroundPackage`，排除内部恢复及导航字段。便携备份选取可迁移字段，不含临时访问、紧急资格、监控状态或系统授权 | 仅在用户请求时打开系统分享或文件选择器。文件未加密，可能经所选应用或存储服务离端。隐私政策中说明删除、保存、导入及外部文件风险 |
@@ -18,7 +18,7 @@
 | Android Manifest | 通用 PACKAGE_USAGE_STATS、SYSTEM_ALERT_WINDOW、RECEIVE_BOOT_COMPLETED、FOREGROUND_SERVICE、FOREGROUND_SERVICE_SPECIAL_USE、POST_NOTIFICATIONS、VIBRATE；`app/android/app/src/main/AndroidManifest.xml` | 当前候选移除 INTERNET，发行包需逐项复核权限与实际用途 |
 | FGS | `FlowForegroundService` 声明 `specialUse`，manifest 的 subtype 字符串为“健康提醒：监控连续使用时长” | 须提供 Play 特殊用途说明、用户可感知通知、演示视频、任务推迟/中断影响；**PLAY_APPROVAL=UNVERIFIED** |
 | Accessibility | **仅 Domestic manifest** 声明 FlowAccessibilityService；Play manifest 应当完全不包含该 service。实际 service 读取窗口切换事件中的 `packageName` 与必要的 `className`；针对微信视频号从类名派生 `wechatInVideoChannel` 布尔值并在 SharedPreferences 保留检测时间戳（不获取页面文字、聊天内容或输入文本） | 国内版须独立明确披露窗口类名及本地派生信号；不能把辅助阻断表述为残障辅助工具；最终两渠道 manifest CI 审核 |
-| 设备支持边界 | Redmi/Xiaomi 有历史成功和未关闭失败。vivo/iQOO 拒绝启动保护。其余 OEM 未逐一通过 | 不承诺覆盖全机型或始终精准阻断 |
+| 设备支持边界 | Redmi/Xiaomi 有历史成功和未关闭失败。vivo/iQOO 可以独立计时、检查后台间隔和查阅原有设置，自动保护仍不可用。其余 OEM 未逐一通过 | 不承诺覆盖全机型或始终精准阻断 |
 | 隐私政策 | 仓库 `PRIVACY.md` 已有中文文稿；支持邮箱 `15015091629@163.com` 已由负责人提供，收发尚未验证；**公开可访问政策 URL 未配置** | 补齐发行主体与公开 URL，验证邮箱能收信，再确认实际表单 |
 | 合规资质 | APP 主办者、账号/实体、版权授权、备案编号、渠道材料均未由当前仓库提供 | **OWNER_REQUIRED**；不得伪造备案号、应用资质、主体或审核截图 |
 
@@ -29,10 +29,10 @@
 ### Data safety（草案，不可直接当作已确认表单）
 
 - 关键定义：Google Play 将“收集”定义为将数据从设备传送到设备外；只在设备上访问与处理且不离端的数据，不按「已收集」报告。**前提是最终安装包不存在 SDK/联网例外。**
-- **暂拟工作假设：** FlowBreak 基础保护数据只在设备上处理，工程候选已移除联网权限。第 14 版两个渠道仍有未归因的收发计数，不能直接据此选择 *collected = No*。用户主动导出/分享、WebView 或三方 SDK 的传输行为必须单独核实。不存在最终网络证据前，不签字确认“无收集/无分享”。
+- **暂拟工作假设：** FlowBreak 基础保护数据只在设备上处理，工程候选已移除联网权限。第 14 版两个渠道以及第 15 版双渠道试用包 `99e9db2`、Play 中间包 `f0f7672` 与 `8616a14` 均有未归因的收发计数。候选增加 `ACCESS_NETWORK_STATE` 普通权限，首次主动进入完整界面前用来判断是否按流量计费，需纳入材料。仍不能直接据此选择 *collected = No*。用户主动导出/分享、WebView 或三方 SDK 的传输行为必须单独核实。不存在最终网络证据前，不签字确认“无收集/无分享”。
 - 用户主动调用 Android 分享面板是重要边界。Google 官方定义还讨论“设备上向另一 App 转交”及用户明确发起的转交例外；需按实际实现、Play Console 问答判断，不得直接将“主动分享”误报为“自动向服务端收集”。
 - **数据访问事实**：使用情况、用户所选目标包、设置和反馈保存在本地；至少在隐私政策与权限前置说明中解释访问、使用、保存及用户控制方式，即使 Data safety 不要求标为离端收集。
-- 按最终 Play 安装集复核依赖与 SDK、用户选择的文件提供方/分享、崩溃日志、WebView 的实际行为以及离端连接。记录构建来源、签名、版本、安装哈希、UID、对照组和操作窗口。第 14 版试用证据见[本轮复验](../TESTING.md#第-14-版)，不能代替正式签名产物。
+- 按最终 Play 安装集复核依赖与 SDK、用户选择的文件提供方/分享、崩溃日志、WebView 的实际行为以及离端连接。记录构建来源、签名、版本、安装哈希、UID、对照组和操作窗口。第 15 版试用证据见[本轮复验](../TESTING.md#第-15-版)，不能代替正式签名产物。
 - Google Play 隐私政策须提供可公开访问、不要求登录的链接，并且在应用内可找到该政策；最终应包括开发者/主体联系、访问的数据、用途、共享/留存、用户删除方法、政策更新时间。
 
 ### 前台服务声明（specialUse）
@@ -66,7 +66,7 @@
 | Google Play Data safety 草表 | 本地/离端判定准则及可复查清单 | DRAFT_UNVERIFIED | 最终 AAB 网络/SDK证据后人工提交 |
 | FGS `specialUse` 说明 | 用途、影响、中英文字幕实录和录制环境 | INTERNAL_DRAFT | 与正式包核对，必要时重录，提供审核可访问的链接，等待 Play 审查 |
 | 用户隐私政策 | 政策草稿已写、支持邮箱已由负责人提供 | REVIEW_REQUIRED | 核验邮箱收信，确认发行主体并准备/验证公开政策 URL |
-| 网络行为 | 核对 Manifest、运行依赖及[第 14 版双 UID 观察](../TESTING.md#双渠道运行时观察)。两个渠道分别首次启动有非零计数，尚未归因。[旧版非零记录](../TESTING.md#运行时网络观察)仍保留 | FINAL_BINARY_RUNTIME_NETWORK_PENDING | 核对发行安装集的 SDK、操作路径和网络行为 |
+| 网络行为 | 核对 Manifest、运行依赖和[原生入口与完整功能](../TESTING.md#第-15-版)。[第 14 版](../TESTING.md#双渠道运行时观察)两渠道和第 15 版试用包的两个渠道均有非零计数，尚未归因。[旧版非零记录](../TESTING.md#运行时网络观察)仍保留 | FINAL_BINARY_RUNTIME_NETWORK_PENDING | 核对发行安装集的 SDK、操作路径和网络行为 |
 | 商店图文 | [双渠道文案](STORE_CONTENT_DRAFT.md)、图标、宣传图、模拟器应用截图和视频 | INTERNAL_DRAFT | 核对授权、最终版本与渠道实际表单，未提交 |
 | 国内版无障碍披露 | PR #33 已合并共享的独立告知及明确选择，含窗口类名用途 | IMPLEMENTED_IN_MERGED_SOURCE; final candidate verification pending | 在最终 Domestic 候选核验两个入口及授权路径；不等于国内商店审核批准 |
 | APP 备案、主体、版权、资质 | 官方要求与待提交材料清单 | OWNER_REQUIRED | 发行主体/渠道决定并提供真实证据 |
