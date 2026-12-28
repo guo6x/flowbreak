@@ -577,6 +577,12 @@ class Lab:
             path = f"/sdcard/FlowBreakLab-{os.getpid()}-{time.monotonic_ns()}.xml"
             try:
                 self.shell("uiautomator", "dump", path, timeout=25)
+                if self.api <= 25:
+                    # On Android 7, shell cat can terminate mid-XML with exit 255.
+                    with tempfile.TemporaryDirectory(dir=self.receipts) as tmp:
+                        output = Path(tmp) / "controls.xml"
+                        self.adb("pull", path, output)
+                        return controls(output.read_text(encoding="utf-8-sig"))
                 return controls(self.shell("cat", path))
             except RuntimeError as error:
                 if attempt == 2 or not re.search(r"exit 137:|No such file or directory", str(error)):

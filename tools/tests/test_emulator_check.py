@@ -120,6 +120,7 @@ class LabTest(unittest.TestCase):
         valid = '<hierarchy><node text="完成休息" enabled="true" bounds="[42,1351][679,1448]"/></hierarchy>'
         device = lab.Lab.__new__(lab.Lab)
         device.foreground = Mock()
+        device.api = 33
         device.shell = Mock(side_effect=[
             RuntimeError("adb.exe exit 137: Killed"), "",
             "", RuntimeError("cat: FlowBreakLab.xml: No such file or directory"), "",
@@ -143,6 +144,30 @@ class LabTest(unittest.TestCase):
                 device.tap(lab.PACKAGES["play"], "完成休息")
             self.assertEqual(device.shell.call_count, 2 if changed else 6)
             self.assertFalse(any(call.args[0] == "input" for call in device.shell.call_args_list))
+
+    @patch("emulator_check.time.sleep")
+    def test_android_7_taps_only_after_pulling_a_complete_control_tree(self, _sleep):
+        pkg = lab.PACKAGES["domestic"]
+        tree = '<hierarchy><node text="检查后台计时" enabled="true" bounds="[10,20][40,60]"/></hierarchy>'
+        with tempfile.TemporaryDirectory() as tmp:
+            device = lab.Lab.__new__(lab.Lab)
+            device.api = 24
+            device.receipts = Path(tmp)
+            device.foreground = Mock()
+            device.shell = Mock(return_value="")
+            device.adb = Mock(side_effect=lambda action, src, dest: Path(dest).write_text(tree, encoding="utf-8"))
+            device.tap(pkg, "检查后台计时")
+            dump = device.shell.call_args_list[0].args[2]
+            self.assertEqual(("pull", dump), device.adb.call_args.args[:2])
+            self.assertEqual([("rm", "-f", dump), ("input", "tap", 25, 40)],
+                             [c.args for c in device.shell.call_args_list[1:]])
+            self.assertFalse(list(device.receipts.iterdir()))
+            device.shell.reset_mock()
+            device.adb.side_effect = RuntimeError("transport")
+            with self.assertRaisesRegex(RuntimeError, "transport"):
+                device.tap(pkg, "检查后台计时")
+            self.assertEqual(["uiautomator", "rm"], [c.args[0] for c in device.shell.call_args_list])
+            self.assertFalse(list(device.receipts.iterdir()))
 
     def test_avoid_taps_on_hidden_or_disabled_controls(self):
         tree = """<hierarchy>
