@@ -44,7 +44,7 @@ function mockPermissions(native: boolean, domestic: boolean, unsupportedDevice =
 }
 function renderBlockingSettings() {
   useStore.setState({
-    profile: { ...useStore.getState().profile, sessionLimit: 15, restDuration: 120, allowEmergencyUnlock: false, strongBlockingEnabled: false, onboardingDone: true },
+    profile: { ...useStore.getState().profile, allowNaturalRest: true, restFinishCue: false, sessionLimit: 15, restDuration: 120, allowEmergencyUnlock: false, strongBlockingEnabled: false, onboardingDone: true },
   });
   return render(<BrowserRouter><BlockingSettings /></BrowserRouter>);
 }
@@ -74,8 +74,24 @@ describe("BlockingSettings", () => {
   it("15分钟=12/15/18换算", () => {
     renderBlockingSettings();
     expect(screen.getByRole("group", { name: "轻提醒时间" })).toHaveTextContent("12分钟轻提醒");
-    expect(screen.getByRole("group", { name: "强提醒时间" })).toHaveTextContent("15分钟强提醒");
+    expect(screen.getByRole("group", { name: "主动选择时间" })).toHaveTextContent("15分钟主动选择");
     expect(screen.getByRole("group", { name: "暂停访问时间" })).toHaveTextContent("18分钟暂停访问");
+  });
+
+  it("旧设置保留严格模式，标准模式和结束轻振在原生保存时一并落盘", async () => {
+    mockPermissions(true, false);
+    renderBlockingSettings();
+    const standard = await screen.findByRole("button", { name: "标准" });
+    await waitFor(() => expect(standard).toBeEnabled());
+    expect(standard).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(standard);
+    fireEvent.click(screen.getByRole("switch", { name: "结束时轻振一下" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并返回" }));
+    await waitFor(() => expect(NativeFlow.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      allowNaturalRest: true, restFinishCue: true,
+    })));
+    expect(useStore.getState().profile).toMatchObject({ allowNaturalRest: true, restFinishCue: true });
   });
 
   it("紧急解锁Toggle元素为BUTTON且role=switch", () => {
@@ -250,7 +266,7 @@ describe("BlockingSettings", () => {
     fireEvent.change(slider, { target: { value: "30" } });
     expect(slider).toHaveAttribute("aria-valuetext", "30 分钟");
     expect(screen.getByRole("group", { name: "暂停访问时间" })).toHaveTextContent("36分钟暂停访问");
-    expect(screen.getByRole("combobox", { name: "解锁所需休息" })).toHaveValue("120");
+    expect(screen.getByRole("combobox", { name: "引导休息时长" })).toHaveValue("120");
   });
 
   it("原生保存后服务重载失败会回读真实设置，不承诺原设置未更改", async () => {

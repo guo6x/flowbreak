@@ -28,7 +28,8 @@ final class BackupFile {
     private static final Pattern PACKAGE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static final Set<String> EVENTS = new HashSet<>(Arrays.asList(
             "rest_complete", "rest_cheat", "post_rest_return", "pullback_success",
-            "pullback_unresolved", "block_attempt", "emergency_unlock", "daily_reflection"));
+            "pullback_unresolved", "block_attempt", "emergency_unlock", "daily_reflection",
+            "early_stop", "natural_rest", "reminder_stop", "local_break"));
     static final class Problem extends RuntimeException {
         Problem(String message) { super(message); }
     }
@@ -198,6 +199,8 @@ final class BackupFile {
         profile.put("selectedBackground", count(person, "selectedBackground", 4));
         profile.put("sessionLimit", limit);
         profile.put("restDuration", duration);
+        if (settings.has(BreakPlan.NATURAL)) require(settings.get(BreakPlan.NATURAL) instanceof Boolean);
+        profile.put(BreakPlan.NATURAL, settings.optBoolean(BreakPlan.NATURAL, false));
         if (checked) require(settings.has("limitMinutes") && settings.has("restDuration") && settings.has("targetApps"));
         if (settings.has("targetApps")) {
             JSONArray list = settings.getJSONArray("targetApps");

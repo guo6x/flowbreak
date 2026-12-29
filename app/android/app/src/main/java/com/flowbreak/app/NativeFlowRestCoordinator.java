@@ -9,11 +9,11 @@ import com.getcapacitor.JSObject;
  * 负责休息完成和解锁逻辑的高风险协调器。
  *
  * 必须保持原有操作顺序：
- * 1. 先检查已经成功提交的重试（GRACE + expectedSessionId 匹配 completedRestSessionId）
+ * 1. 先检查成功提交的重试（IDLE 或升级前的 GRACE，匹配 completedRestSessionId）
  * 2. 再验证 RESTING/sessionId/休息时长
  * 3. Room 按休息会话去重，完成事件、每日次数和积分在同一事务中提交
  * 4. 兼容旧版本已写入的 dbRestRecordedSessionId
- * 5. 提交 SharedPreferences 的 GRACE 状态（commit）
+ * 5. 提交清零后的 IDLE 与独立的休息后观察起点（commit）
  * 6. commit 失败必须报错
  * 7. Service 刷新失败不能让已经成功的完成操作回滚
  * 8. 返回原有 graceUntil、points、streak、achievement
@@ -57,11 +57,6 @@ public final class NativeFlowRestCoordinator {
         return settle(prefs, normalizeActivity(requestedActivity), expectedSessionId);
     }
 
-    // A restarted monitor has no trustworthy record of the selected exercise.
-    Result completeRecovered(SharedPreferences prefs, long expectedSessionId) {
-        return settle(prefs, "recovered", expectedSessionId);
-    }
-
     private Result settle(SharedPreferences prefs, String activity, long expectedSessionId) {
         synchronized (RestSessionClock.LOCK) {
             synchronized (RestBeginRequestTokenStore.LOCK) {
@@ -94,7 +89,8 @@ public final class NativeFlowRestCoordinator {
 
         // A retry after a successful native commit must be idempotent:
         // expectedSessionId comes from the service only after its history gate accepts it.
-        if (BlockStateMachine.State.GRACE.name().equals(state)
+        if ((BlockStateMachine.State.GRACE.name().equals(state)
+                || BlockStateMachine.State.IDLE.name().equals(state))
                 && expectedSessionId > 0L
                 && expectedSessionId == prefs.getLong(
                         FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, -1L
@@ -114,8 +110,7 @@ public final class NativeFlowRestCoordinator {
         }
 
         // Legacy REST sessions did not bind the target set used by the
-        // completion-history gate. Never let a direct coordinator caller
-        // convert one of those sessions into GRACE without that evidence.
+        // completion-history gate. Do not settle one without that evidence.
         if (FlowServiceStateStore.readRestTargets(prefs, expectedSessionId) == null) {
             throw new RestPendingException();
         }
@@ -168,12 +163,13 @@ public final class NativeFlowRestCoordinator {
                 NativeFlowStatisticsService.day(now),
                 NativeFlowStatisticsService.day(previousDay.getTimeInMillis())
         );
+        String prompt = prefs.getString(BreakPlan.EARLY, "");
         ProgressEntity progress = dao.getProgress();
         if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
-        long graceUntil = now + FlowServiceStateStore.GRACE_MS;
+        // A new round starts at zero. The ten-minute observation is informational.
         SharedPreferences.Editor editor = prefs.edit()
                 .putLong("dbRestRecordedSessionId", sessionId)
-                .putString("blockState", BlockStateMachine.State.GRACE.name())
+                .putString("blockState", BlockStateMachine.State.IDLE.name())
                 .putLong("sessionMs", 0)
                 .putLong("leftTargetsAt", 0L)
                 .putLong("checkpointWallMs", now)
@@ -181,7 +177,7 @@ public final class NativeFlowRestCoordinator {
                 .putBoolean("checkpointTargetActive", false)
                 .putBoolean("checkpointInteractionAvailable", false)
                 .putString("checkpointForegroundPackage", "")
-                .putLong("graceUntil", graceUntil)
+                .putLong("graceUntil", 0L)
                 .putString("blockedPackage", "")
                 .remove(FlowForegroundService.PREF_REST_STARTED_AT)
                 .remove(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT)
@@ -189,6 +185,7 @@ public final class NativeFlowRestCoordinator {
                 .remove(FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID)
                 .remove(FlowForegroundService.PREF_REST_REQUIRED_MS)
                 .remove(FlowForegroundService.PREF_REST_SESSION_ID)
+                .remove(BreakPlan.EARLY)
                 .remove(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE)
                 .remove(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE)
                 .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
@@ -199,7 +196,9 @@ public final class NativeFlowRestCoordinator {
                 .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
                 .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
                 .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, sessionId)
-                .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, graceUntil)
+                .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, 0L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED, nowElapsed)
+                .putInt(FlowForegroundService.PREF_PULLBACK_BOOT, currentBootCount)
                 .putLong(FlowForegroundService.PREF_PULLBACK_SESSION_ID, sessionId)
                 .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_AT, now)
                 .putLong(FlowForegroundService.PREF_PULLBACK_TARGET_MS, 0L)
@@ -207,10 +206,8 @@ public final class NativeFlowRestCoordinator {
                 .putBoolean(FlowForegroundService.PREF_PULLBACK_SAW_TARGET, false)
                 .putBoolean(FlowForegroundService.PREF_PULLBACK_RETURN_REPORTED, false)
                 .putBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, false)
-                .putBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, false)
-                ;
-        new AccessWindowClock(nowElapsed, currentBootCount, FlowServiceStateStore.GRACE_MS,
-                sessionId).write(editor);
+                .putBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, false);
+        AccessWindowClock.clear(editor);
         // A newer BEGIN request may have been persisted while the WebView was
         // remounting. Keep that token alive so its queued command can create a
         // fresh session after this one settles; consume the token that created
@@ -224,9 +221,17 @@ public final class NativeFlowRestCoordinator {
             );
         }
         boolean committed = RestStateCommit.commit(prefs, editor);
-        if (!committed) throw new IllegalStateException("无法保存解锁状态");
+        if (!committed) throw new IllegalStateException("无法保存休息状态");
+        // This optional outcome must never precede a successful session commit.
+        if (!prompt.isEmpty()) {
+            try {
+                dao.recordPause("early_stop", now, "guided", duration, prompt);
+            } catch (RuntimeException unavailable) {
+                android.util.Log.w("NativeRest", "Pause statistic unavailable", unavailable);
+            }
+        }
         JSObject result = new JSObject();
-        result.put("graceUntil", graceUntil);
+        result.put("graceUntil", 0L);
         result.put("points", progress.points);
         result.put("streak", progress.streak);
         result.put("achievement", firstRest ? "health_guardian" : "");

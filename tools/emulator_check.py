@@ -636,6 +636,8 @@ class Lab:
         pkg = PACKAGES[channel]
         require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
                 "Start on the local first screen")
+        if not any(row[0] == "更多功能与备份" for row in self.controls(pkg)):
+            self.tap(pkg, "设置与工具", scroll=True)
         self.tap(pkg, "更多功能与备份", scroll=True)
         checked_prompt = False
         for _ in range(24):

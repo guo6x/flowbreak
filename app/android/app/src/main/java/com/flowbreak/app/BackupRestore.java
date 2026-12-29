@@ -125,6 +125,7 @@ final class BackupRestore {
                         .putBoolean(PreferenceUtils.PREF_STRONG_BLOCKING_ENABLED, false)
                         .putInt("limitMinutes", profile.getInt("sessionLimit"))
                         .putInt("restDuration", profile.getInt("restDuration"))
+                        .putBoolean(BreakPlan.NATURAL, profile.optBoolean(BreakPlan.NATURAL, false))
                         .putStringSet(PreferenceUtils.PREF_TARGET_APPS, apps)
                         .putInt("migrationVersion", 1).putString(PROFILE, receipt)
                         // The old floor was folded into Room inside the same transaction.

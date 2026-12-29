@@ -14,9 +14,7 @@ import org.junit.Test;
  * - 非 RESTING 保持状态
  * - RESTING 缺少 startedAt 回退 stateFor
  * - RESTING 未完成保持 RESTING
- * - RESTING 已完成自动进入 GRACE
- * - 自动完成生成 10 分钟 grace
- * - 自动完成保留原 restSessionId
+ * - RESTING 到时只允许请求核对，恢复时不发放访问时间
  * - beginRest 已有活动 session 不生成新 ID
  * - restDuration 最少 30 秒
  * - limit 最少 1
@@ -25,7 +23,6 @@ public class RestSessionManagerTest {
     private static final int LIMIT_MIN = 25;
     private static final long LIMIT_MS = LIMIT_MIN * 60_000L;
     private static final long NOW = 1_000_000L;
-    private static final long GRACE_MS = FlowServiceStateStore.GRACE_MS;
 
     // ==================== decideRestore: 非 RESTING ====================
 
@@ -33,7 +30,7 @@ public class RestSessionManagerTest {
         for (BlockStateMachine.State s : BlockStateMachine.State.values()) {
             if (s == BlockStateMachine.State.RESTING) continue;
             RestSessionManager.RestoreDecision d = decide(s, 0L, 0L, 0L, "", 0L, 0L, 0L);
-            assertFalse("非 RESTING 不应触发自动完成: " + s, d.autoCompletedRest);
+            assertFalse("非 RESTING 不应触发自动完成: " + s, d.restCompletionPending);
             assertEquals(s, d.restoredState);
         }
     }
@@ -48,11 +45,7 @@ public class RestSessionManagerTest {
                 0L, 0L, 0L
         );
         assertEquals(BlockStateMachine.State.BLOCKED, d.restoredState);
-        assertFalse(d.autoCompletedRest);
-        // Service 在非自动完成分支会原样使用 snapshot 字段构造 machine
-        // 这里仅校验决策本身未触发 autoComplete
-        assertEquals(0L, d.generatedGraceUntil);
-        assertEquals(0L, d.completedRestSessionId);
+        assertFalse(d.restCompletionPending);
     }
 
     // ==================== decideRestore: RESTING 缺少 startedAt ====================
@@ -66,7 +59,7 @@ public class RestSessionManagerTest {
                 0L, 0L, "",
                 0L, 0L, 0L
         );
-        assertFalse(d.autoCompletedRest);
+        assertFalse(d.restCompletionPending);
         assertEquals(BlockStateMachine.State.COGNITION, d.restoredState);
     }
 
@@ -102,7 +95,7 @@ public class RestSessionManagerTest {
                 startedAt, requiredMs, 42L
                 // 距 startedAt 仅 60 秒，未达 180 秒
         );
-        assertFalse(d.autoCompletedRest);
+        assertFalse(d.restCompletionPending);
         assertEquals(BlockStateMachine.State.RESTING, d.restoredState);
     }
 
@@ -114,13 +107,13 @@ public class RestSessionManagerTest {
                 0L, 0L, 0L, "",
                 startedAt, requiredMs, 42L
         );
-        assertFalse(d.autoCompletedRest);
+        assertFalse(d.restCompletionPending);
         assertEquals(BlockStateMachine.State.RESTING, d.restoredState);
     }
 
-    // ==================== decideRestore: RESTING 已完成 -> GRACE ====================
+    // 到时需要明确确认，先恢复原会话。
 
-    @Test public void restingExactlyCompleteAutoEntersGrace() {
+    @Test public void restingExactlyCompleteStillNeedsConfirmation() {
         long startedAt = NOW - 180_000L;
         long requiredMs = 180_000L;
         RestSessionManager.RestoreDecision d = decide(
@@ -128,11 +121,11 @@ public class RestSessionManagerTest {
                 0L, 0L, 0L, "",
                 startedAt, requiredMs, 42L
         );
-        assertTrue(d.autoCompletedRest);
-        assertEquals(BlockStateMachine.State.GRACE, d.restoredState);
+        assertTrue(d.restCompletionPending);
+        assertEquals(BlockStateMachine.State.RESTING, d.restoredState);
     }
 
-    @Test public void restingFarPastRequiredAutoEntersGrace() {
+    @Test public void restingFarPastRequiredStillNeedsConfirmation() {
         long startedAt = NOW - 600_000L;
         long requiredMs = 180_000L;
         RestSessionManager.RestoreDecision d = decide(
@@ -140,47 +133,18 @@ public class RestSessionManagerTest {
                 0L, 0L, 0L, "",
                 startedAt, requiredMs, 42L
         );
-        assertTrue(d.autoCompletedRest);
-        assertEquals(BlockStateMachine.State.GRACE, d.restoredState);
+        assertTrue(d.restCompletionPending);
+        assertEquals(BlockStateMachine.State.RESTING, d.restoredState);
     }
 
-    @Test public void autoCompleteGeneratesTenMinuteGrace() {
-        long startedAt = NOW - 180_000L;
-        long requiredMs = 180_000L;
+    @Test public void absentSessionIdCannotQualifyForConfirmation() {
         RestSessionManager.RestoreDecision d = decide(
-                BlockStateMachine.State.RESTING,
-                0L, 0L, 0L, "",
-                startedAt, requiredMs, 42L
+                BlockStateMachine.State.RESTING, 0L, 0L, 0L, "",
+                NOW - 180_000L, 180_000L, 0L
         );
-        assertEquals(NOW + GRACE_MS, d.generatedGraceUntil);
-        // GRACE_MS = 10 * 60_000L = 600_000L
-        assertEquals(600_000L, GRACE_MS);
+        assertFalse(d.restCompletionPending);
+        assertEquals(BlockStateMachine.State.RESTING, d.restoredState);
     }
-
-    @Test public void autoCompletePreservesOriginalRestSessionId() {
-        long startedAt = NOW - 180_000L;
-        long requiredMs = 180_000L;
-        RestSessionManager.RestoreDecision d = decide(
-                BlockStateMachine.State.RESTING,
-                0L, 0L, 0L, "",
-                startedAt, requiredMs, 12345L
-        );
-        assertEquals(12345L, d.completedRestSessionId);
-    }
-
-    @Test public void autoCompleteWithZeroSessionIdStillCompletes() {
-        // 原实现不要求 restSessionId > 0 才能自动完成
-        long startedAt = NOW - 180_000L;
-        long requiredMs = 180_000L;
-        RestSessionManager.RestoreDecision d = decide(
-                BlockStateMachine.State.RESTING,
-                0L, 0L, 0L, "",
-                startedAt, requiredMs, 0L
-        );
-        assertTrue(d.autoCompletedRest);
-        assertEquals(0L, d.completedRestSessionId);
-    }
-
     // ==================== decideRestore: requiredMs 边界 ====================
 
     @Test public void restingWithZeroRequiredMsAndStartedAtDoesNotAutoComplete() {
@@ -191,7 +155,7 @@ public class RestSessionManagerTest {
                 0L, 0L, 0L, "",
                 startedAt, 0L, 42L
         );
-        assertFalse(d.autoCompletedRest);
+        assertFalse(d.restCompletionPending);
         // startedAt > 0 但 requiredMs = 0：保持 RESTING（与原实现一致）
         assertEquals(BlockStateMachine.State.RESTING, d.restoredState);
     }

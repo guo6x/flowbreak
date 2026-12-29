@@ -5,10 +5,8 @@ import { formatCountdown } from '../../utils/protectionStatus';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, Check } from 'lucide-react';
 import Landscape from '../../components/Landscape';
-import type { ConfettiPiece } from './types';
 
 export interface RestCompleteViewProps {
-  confetti: ConfettiPiece[];
   selectedBackground: number;
   isMonitoring: boolean;
   deadline: number;
@@ -88,14 +86,13 @@ function useAccessWindow(deadline: number, sessionId: number | null, enabled: bo
 }
 
 export default function RestCompleteView({
-  confetti, selectedBackground, isMonitoring, deadline, sessionId,
+  selectedBackground, isMonitoring, deadline, sessionId,
   rewardContentVisible, rewardBadgeTitle, onFinish,
 }: RestCompleteViewProps) {
   const reduceMotion = useReducedMotion();
-  const remaining = useAccessWindow(deadline, sessionId, isMonitoring);
+  const remaining = useAccessWindow(deadline, sessionId, isMonitoring && deadline > 0);
   return (
     <div className="fixed inset-0 z-[100] bg-[#F4F7F3] overflow-y-auto text-center">
-      {!reduceMotion ? <div className="fixed inset-0 overflow-hidden pointer-events-none" aria-hidden="true">{confetti.slice(0, 14).map((item, index) => <motion.div key={index} initial={{ y: -80, opacity: 0.7, rotate: 0 }} animate={{ y: '100vh', rotate: item.rotate, opacity: 0 }} transition={{ duration: item.duration + 1, delay: item.delay }} className="absolute w-2 h-3 rounded-sm" style={{ backgroundColor: item.color, left: `${item.left}%` }} />)}</div> : null}
       <main className="relative min-h-dvh flex flex-col items-center justify-center px-6 py-12 w-full max-w-[460px] mx-auto">
         {rewardContentVisible ? <motion.div initial={reduceMotion ? false : { opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }} className="w-full">
           <div className="relative mb-12">
@@ -107,7 +104,11 @@ export default function RestCompleteView({
             </span>
           </div>
           <h1 className="page-heading mb-3">休息完成！</h1>
-          {!isMonitoring ? (
+          {deadline === 0 ? (
+            <p role="status" className="text-[16px] text-gray-600 leading-relaxed">
+              {isMonitoring ? '这次休息已记下。下一轮从零开始，不急着回去。' : '这次休息已记下。保护仍处于暂停状态。'}
+            </p>
+          ) : !isMonitoring ? (
             <p className="text-[16px] text-gray-600 leading-relaxed">这次休息已记录。保护仍处于暂停状态，可以回到首页重新开启。</p>
           ) : remaining === null ? (
             <p role="status" className="text-[16px] text-gray-600 leading-relaxed">休息已记录。暂时无法确认访问时间，请回首页查看。</p>
@@ -124,7 +125,7 @@ export default function RestCompleteView({
               <p className="mt-3 text-[15px] text-gray-600 leading-relaxed">窗口结束后，连续用时重新计算。</p>
             </>
           )}
-          {rewardBadgeTitle && <p className="text-[15px] font-medium text-primary bg-primary/10 p-3 rounded-2xl mt-4">获得新徽章 · {rewardBadgeTitle}</p>}
+          {deadline > 0 && rewardBadgeTitle && <p className="text-[15px] font-medium text-primary bg-primary/10 p-3 rounded-2xl mt-4">获得新徽章 · {rewardBadgeTitle}</p>}
           <button onClick={onFinish} className="btn-primary w-full mt-8 flex items-center justify-center gap-2">
             返回首页 <ArrowRight size={18} aria-hidden="true" />
           </button>

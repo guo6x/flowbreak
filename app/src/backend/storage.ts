@@ -8,6 +8,8 @@ export interface UserProfile {
   dailyGoal: number; // 分钟
   sessionLimit: number; // 分钟
   restDuration: number; // 秒
+  allowNaturalRest?: boolean;
+  restFinishCue?: boolean;
   selectedBackground: number;
   onboardingDone: boolean;
   targetApps: string[];
@@ -68,6 +70,8 @@ const DEFAULT_PROFILE: UserProfile = {
   dailyGoal: 240,
   sessionLimit: 25,
   restDuration: 180,
+  allowNaturalRest: true,
+  restFinishCue: false,
   selectedBackground: 0,
   onboardingDone: false,
   targetApps: [],

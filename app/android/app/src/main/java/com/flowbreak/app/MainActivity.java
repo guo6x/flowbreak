@@ -22,6 +22,9 @@ public final class MainActivity extends LocalBreakActivity {
     private TextView detail;
     private TextView progress;
     private TextView today;
+    private TextView comparison;
+    private long nextSummary;
+    private static final long SUMMARY_INTERVAL = 15_000L;
     private Button primary;
     private Button toggle;
     private Button configure;
@@ -70,6 +73,15 @@ public final class MainActivity extends LocalBreakActivity {
                 || (!restricted() && (wantsProtection(prefs()) || hasRest(prefs())));
     }
 
+    @Override boolean showWelcomeArt() {
+        return !showProtectionFirst() && !configured(wantsReminder());
+    }
+
+    private boolean configured(boolean reminder) {
+        return reminder ? prefs().contains(ReminderService.TARGETS)
+                : !PreferenceUtils.getMigratedTargetApps(prefs()).isEmpty();
+    }
+
     private String screen() {
         return pendingRestore(prefs()) ? "backup"
                 : ReminderService.enabled(prefs()) ? "reminders"
@@ -90,18 +102,25 @@ public final class MainActivity extends LocalBreakActivity {
         }
         if (!restricted()) showInterruption();
         boolean reminder = wantsReminder();
-        boolean configured = reminder ? prefs().contains(ReminderService.TARGETS)
-                : !PreferenceUtils.getMigratedTargetApps(prefs()).isEmpty();
+        boolean configured = configured(reminder);
+        if (configured || showProtectionFirst()) {
+            LinearLayout daily = landscapeCard();
+            text(daily, reminder ? "今天 · 只提醒" : "今天 · 所选应用累计", 14, 0xffe2f9ee, 0, true);
+            today = text(daily, "—", 29, 0xffffffff, 4, true);
+            comparison = text(daily, "正在读取本机记录", 14, 0xfff3fff5, 4, false);
+            nextSummary = 0;
+            if (visible) main.post(poll);
+        }
         if (!showProtectionFirst()) {
-            text(page, !configured ? "给注意力，留一点空白" : reminder ? "自动提醒已暂停" : "保护已暂停",
+            text(page, !configured ? "刷了一会儿，记得歇一歇" : reminder ? "自动提醒已暂停" : "保护已暂停",
                     24, INK, 18, true);
             if (configured) {
                 text(page, summary(reminder), 15, GREEN, 8, true);
             }
             text(page, configured ? reminder ? "开启后到时发通知，后台受限时可能延迟。"
                     : "可以调整限额，也可以先休息一下。"
-                    : restricted() ? "可以试用到时通知。后台可能延迟，这台设备暂不开启拦截。"
-                    : "选几个想少刷的应用。可以只发通知，也可以在超时后拦下来休息。", 15, MUTED, 6, false);
+                    : restricted() ? "选几个想少刷的应用，到时发通知。后台可能延迟，这台设备暂不支持拦截。"
+                    : "选几个想少刷的应用，让 FlowBreak 在你忘了时间时轻轻提醒。", 15, MUTED, 6, false);
             action(page, restricted() ? "设置自动提醒" : "设置使用限额", true, 16, v -> setup(reminder));
             if (configured && !restricted() && !reminder) {
                 pausedRest = action(page, "开始引导休息", false, 10, v -> rest());
@@ -111,7 +130,7 @@ public final class MainActivity extends LocalBreakActivity {
             return;
         }
 
-        LinearLayout status = card(18);
+        LinearLayout status = card(14);
         title = text(status, "正在核对状态", 21, INK, 0, true);
         text(status, summary(reminder), 15, MUTED, 5, false);
         progress = text(status, "", 31, GREEN, 8, true);
@@ -127,8 +146,6 @@ public final class MainActivity extends LocalBreakActivity {
         } else {
             action(status, "继续休息", true, 12, v -> rest());
         }
-        if (!reminder) today = text(page, "", 14, MUTED, 12, false);
-        if (visible) main.post(poll);
     }
 
     private void updatePausedRest() {
@@ -153,7 +170,8 @@ public final class MainActivity extends LocalBreakActivity {
         int count = reminder ? prefs().getStringSet(ReminderService.TARGETS, Collections.emptySet()).size()
                 : PreferenceUtils.getMigratedTargetApps(prefs()).size();
         int limit = prefs().getInt(reminder ? ReminderService.MINUTES : "limitMinutes", 25);
-        return count + " 个应用共用 " + limit + " 分钟" + (reminder ? " · 只提醒" : " · 提醒与拦截");
+        return count + (count == 1 ? " 个应用 " : " 个应用共用 ") + limit + " 分钟"
+                + (reminder ? " · 只提醒" : BreakPlan.standard(prefs()) ? " · 标准" : " · 严格");
     }
 
     private void showInterruption() {
@@ -162,7 +180,7 @@ public final class MainActivity extends LocalBreakActivity {
                 || hasRest(prefs())) return;
         LinearLayout note = card(14);
         text(note, "上次休息中断了", 17, INK, 0, true);
-        text(note, "那次没有获得访问时间。准备好后，可以重新休息。", 14, MUTED, 4, false);
+        text(note, "上次没有记为完成。准备好后，可以重新休息。", 14, MUTED, 4, false);
         action(note, "知道了", false, 10, v -> {
             note.setVisibility(View.GONE);
             worker.execute(() -> NativeFlowServiceController.acknowledgeRestInterruption(prefs(), id));
@@ -216,14 +234,18 @@ public final class MainActivity extends LocalBreakActivity {
             showHome();
             return;
         }
-        if (title == null) return;
         int version = visit;
+        if (today != null && SystemClock.elapsedRealtime() >= nextSummary) {
+            nextSummary = SystemClock.elapsedRealtime() + SUMMARY_INTERVAL;
+            boolean reminder = wantsReminder();
+            worker.execute(() -> readSummary(version, reminder));
+        }
+        if (title == null) return;
         boolean quiet = ReminderService.enabled(prefs());
         boolean attempt = !triedRestore || recovering;
         boolean explicit = recovering;
         recovering = false;
         triedRestore = true;
-        boolean readToday = today != null && today.length() == 0;
         worker.execute(() -> {
             try {
                 SharedPreferences data = prefs();
@@ -270,19 +292,41 @@ public final class MainActivity extends LocalBreakActivity {
                     main.postDelayed(poll, 2000L);
                 });
             }
-            if (readToday) readSummary(version);
         });
     }
 
-    private void readSummary(int version) {
+    private void readSummary(int version, boolean reminder) {
         try {
-            JSObject value = new NativeFlowStatisticsService(this).dashboardSummary();
-            String summary = "今天已休息 " + value.optInt("restCount") + " 次　·　拦截 "
-                    + value.optInt("blockCount") + " 次";
-            main.post(() -> { if (valid(version) && today != null) today.setText(summary); });
+            org.json.JSONArray days = new NativeFlowStatisticsService(this).statisticsHistory(2).optJSONArray("days");
+            org.json.JSONObject previous = days.optJSONObject(0);
+            org.json.JSONObject current = days.optJSONObject(1);
+            String key = reminder ? "reminderStopCount" : "earlyStopCount";
+            int stops = current.optInt(key);
+            String value = reminder ? "提醒后停下 " + stops + " 次"
+                    : HistoryActivity.duration(current.optLong("screenTimeSeconds"));
+            String detail = (reminder ? "昨天停下 " : "拦截前停下 " + stops + " 次   ·   昨天 ")
+                    + previous.optInt(key) + " 次";
+            if (stops > 0 && previous.optInt(key) == 0) {
+                detail = reminder ? "只统计提醒后离开所选应用的次数" : "拦截前停下 " + stops + " 次";
+            } else if (stops == 0 && previous.optInt(key) == 0) {
+                detail = reminder ? "到时离开所选应用 30 秒就记一次" : "提醒后离开 30 秒，记一次停下";
+            }
+            if (reminder && current.optInt("localBreakCount") > 0) {
+                detail = "主动记录休息 " + current.optInt("localBreakCount") + " 次"
+                        + (previous.optInt(key) > 0 ? "   ·   昨天停下 " + previous.optInt(key) + " 次" : "");
+            }
+            setSummary(version, value, detail);
         } catch (RuntimeException unavailable) {
-            main.post(() -> { if (valid(version) && today != null) today.setText("今日统计暂时不可用"); });
+            setSummary(version, "—", "今日统计暂时不可用");
         }
+    }
+
+    private void setSummary(int version, String value, String line) {
+        main.post(() -> {
+            if (!visible || !alive() || visit != version || today == null || !screen().equals(rendered)) return;
+            update(today, value);
+            update(comparison, line);
+        });
     }
 
     private boolean valid(int version) {
@@ -331,8 +375,8 @@ public final class MainActivity extends LocalBreakActivity {
         boolean confirmed = fresh && status.confirmed;
         update(title, !permitted ? "提醒缺少权限" : !fresh ? starting() ? "正在开启提醒" : "提醒可能已中断"
                 : !confirmed ? "暂时无法确认使用状态"
-                : status.reminded ? "已发出休息提醒" : !status.observed ? "等待使用所选应用" : "已检测到使用");
-        displayTime(confirmed ? time(status.used / 1000L) : "");
+                : status.reminded ? "已发出休息提醒" : !status.observed ? "提醒已开启" : "本轮已使用");
+        displayTime(confirmed && status.observed && !status.reminded ? time(status.used / 1000L) : "");
         String note = !permitted ? "请开启使用情况访问和提醒通知。" : !fresh
                 ? ReminderService.running() ? "未收到新的计时记录，请重新检查。" : status.state
                 : !confirmed ? status.state + "。切换应用后再查看。"
@@ -345,7 +389,7 @@ public final class MainActivity extends LocalBreakActivity {
         update(detail, note);
         if (configure != null) update(configure, permitted ? "调整设置" : "检查设置");
         if (permitted && !fresh && !starting() && !ReminderService.running()) buttonAction("恢复提醒", this::retry);
-        else primary.setVisibility(View.GONE);
+        else buttonAction("开始自由休息", this::startLocal);
     }
 
     private void showProgress(JSObject block, JSObject health) {
@@ -375,18 +419,22 @@ public final class MainActivity extends LocalBreakActivity {
         boolean blocked = "BLOCKED".equals(state);
         long seconds = grace ? Math.max(0L, (block.optLong("graceUntil") - System.currentTimeMillis() + 999L) / 1000L)
                 : block.optLong("sessionSeconds");
-        update(title, grace ? "还可使用" : blocked ? "该休息了" : "本轮已使用");
+        update(title, grace ? "还可使用" : blocked ? "该休息了" : seconds == 0 ? "保护已开启" : "保护中 · 本轮已用");
         if (configure != null) update(configure, "调整设置");
-        displayTime(time(seconds));
+        displayTime(grace || (!blocked && seconds > 0) ? time(seconds) : "");
         boolean degraded = health.optBoolean("strongBlockingRequested") && !health.optBoolean("strongBlockingOperational");
-        update(detail, degraded ? "基础保护已开启，强阻断暂不可用。" : grace ? "访问时间结束后恢复限额。"
-                : blocked ? "完成休息后，可以再用 10 分钟。" : "保护已开启。离开所选应用 30 秒后重新计时。");
-        if (!grace) buttonAction("开始引导休息", this::rest);
+        String rest = BreakPlan.rest(prefs().getInt("restDuration", 180));
+        String note = grace ? "访问时间结束后恢复限额。"
+                : blocked ? (BreakPlan.standard(prefs()) ? "锁屏或离开所选应用满 " + rest + "，核对后重新计时。"
+                        : "完成引导休息后，下一轮从零计时。")
+                : seconds == 0 ? "使用所选应用时开始计时。" : "离开所选应用 30 秒后重新计时。";
+        update(detail, (degraded ? "基础保护已开启，强阻断暂不可用。" : "") + note);
+        if (!grace) buttonAction("休息 " + rest, this::rest);
     }
 
     @Override void leavingHome() {
         rendered = null;
-        title = detail = progress = today = null;
+        title = detail = progress = today = comparison = null;
         primary = toggle = configure = pausedRest = null;
         accessNotice = null;
         main.removeCallbacks(recheckAccess);
@@ -409,7 +457,7 @@ public final class MainActivity extends LocalBreakActivity {
         if ((!initial && !busy) || !rendered.equals(screen())) showHome();
         else {
             if (pausedRest != null) updatePausedRest();
-            if (today != null) today.setText("");
+            nextSummary = 0;
             refresh();
         }
     }

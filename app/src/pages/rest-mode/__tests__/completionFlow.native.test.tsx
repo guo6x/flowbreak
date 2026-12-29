@@ -8,7 +8,7 @@
 // the reward view appears and no further settlement is possible.
 //
 // A second test verifies the failure path: when the first native call
-// rejects, the in-flight lock is released so the user can tap "重试解锁",
+// rejects, the in-flight lock is released so the user can tap "重新确认",
 // and the second call succeeds. Total native calls = 2 (one failed, one
 // successful), and settlement happens exactly once.
 
@@ -177,11 +177,29 @@ describe('RestMode completion flow (native concurrency)', () => {
     mockCompleteRestAndUnlock.mockResolvedValue({ graceUntil, points: 1, streak: 1, achievement: '' });
     const page = render(<RestMode />);
     await act(flushMicrotasks);
-    fireEvent.click(screen.getByRole('button', { name: '完成休息' }));
+    fireEvent.click(screen.getByRole('button', { name: '完成休息，回到桌面' }));
     await act(flushMicrotasks);
     act(() => vi.advanceTimersByTime(600));
     return { page, graceUntil };
   }
+
+  it('shows no access countdown and requests Home only on a confirmed user action', async () => {
+    seedNativeRest(Date.now());
+    mockCompleteRestAndUnlock.mockResolvedValue({ graceUntil: 0, points: 1, streak: 1, achievement: '' });
+    render(<RestMode />);
+    await act(flushMicrotasks);
+    expect(mockCompleteRestAndUnlock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '完成休息，回到桌面' }));
+    await act(flushMicrotasks);
+    act(() => vi.advanceTimersByTime(600));
+    expect(mockCompleteRestAndUnlock).toHaveBeenCalledWith({
+      activity: 'eye', duration: 2, restSessionId: 101, returnToDesktop: true,
+    });
+    expect(mockSetBlockState).toHaveBeenCalledWith('IDLE', 0, '');
+    expect(screen.getByText(/下一轮从零/)).toBeInTheDocument();
+    expect(screen.queryByText(/访问窗口/)).toBeNull();
+    expect(screen.queryByRole('timer')).toBeNull();
+  });
 
   it('shows the confirmed deadline and expires even when the completion view never unmounts', async () => {
     await finishNativeRest(3_000);
@@ -278,7 +296,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     expect(screen.getByText('等待设备确认休息已启动')).toBeInTheDocument();
     expect(screen.queryByRole('timer', { name: '剩余休息时间' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar', { name: '休息进度' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /完成休息|重试解锁|提前结束/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /完成休息|重新确认|提前结束/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '取消启动并返回' })).toBeInTheDocument();
 
     unmount();
@@ -297,7 +315,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     expect(screen.getByText('休息尚未确认')).toBeInTheDocument();
     expect(screen.queryByRole('timer', { name: '剩余休息时间' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar', { name: '休息进度' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /完成休息|重试解锁|提前结束/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /完成休息|重新确认|提前结束/ })).not.toBeInTheDocument();
     expect(mockGetBlockState).toHaveBeenCalledTimes(2);
   });
 
@@ -311,7 +329,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     expect(screen.getByText('休息尚未确认')).toBeInTheDocument();
     expect(screen.queryByRole('timer', { name: '剩余休息时间' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar', { name: '休息进度' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /完成休息|重试解锁|提前结束/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /完成休息|重新确认|提前结束/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '返回面板' })).toBeInTheDocument();
   });
 
@@ -386,7 +404,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('休息计时暂时无法确认');
     expect(screen.queryByRole('timer', { name: '剩余休息时间' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar', { name: '休息进度' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /完成休息|重试解锁|提前结束/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /完成休息|重新确认|提前结束/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '结束休息并返回' }));
     expect(screen.getByRole('group', { name: '计时正在恢复核验' })).toBeInTheDocument();
@@ -428,7 +446,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('休息计时暂时无法确认');
     expect(screen.queryByRole('timer', { name: '剩余休息时间' })).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar', { name: '休息进度' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /完成休息|重试解锁|提前结束/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /完成休息|重新确认|提前结束/ })).not.toBeInTheDocument();
 
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
@@ -469,14 +487,14 @@ describe('RestMode completion flow (native concurrency)', () => {
     const checked = seedNativeRest(Date.now());
     render(<RestMode />);
     await act(flushMicrotasks);
-    expect(screen.getByRole('button', { name: '完成休息' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '完成休息，回到桌面' })).toBeEnabled();
 
     let finishRead!: () => void;
     mockGetBlockState.mockReturnValueOnce(new Promise(resolve => {
       finishRead = () => resolve(checked);
     }));
     fireEvent.focus(window);
-    expect(screen.queryByRole('button', { name: '完成休息' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '完成休息，回到桌面' })).toBeNull();
     expect(screen.getByText('休息计时正在重新核验，请稍候。')).toBeInTheDocument();
     expect(mockCompleteRestAndUnlock).not.toHaveBeenCalled();
 
@@ -485,11 +503,11 @@ describe('RestMode completion flow (native concurrency)', () => {
     mockCompleteRestAndUnlock.mockResolvedValue({
       graceUntil: Date.now() + 600_000, points: 1, streak: 1, achievement: '',
     });
-    fireEvent.click(screen.getByRole('button', { name: '完成休息' }));
+    fireEvent.click(screen.getByRole('button', { name: '完成休息，回到桌面' }));
     await act(flushMicrotasks);
     expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(1);
     expect(mockCompleteRestAndUnlock).toHaveBeenCalledWith({
-      activity: 'eye', duration: 2, restSessionId: 101,
+      activity: 'eye', duration: 2, restSessionId: 101, returnToDesktop: true,
     });
   });
 
@@ -497,12 +515,12 @@ describe('RestMode completion flow (native concurrency)', () => {
     seedNativeRest(Date.now());
     render(<RestMode />);
     await act(flushMicrotasks);
-    expect(screen.getByRole('button', { name: '完成休息' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '完成休息，回到桌面' })).toBeEnabled();
     mockGetBlockState.mockResolvedValueOnce({
       ...nonRestingBeginState(), interruptedRestSessionId: 101,
     });
     fireEvent.focus(window);
-    expect(screen.queryByRole('button', { name: '完成休息' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '完成休息，回到桌面' })).toBeNull();
     await act(flushMicrotasks);
     expect(mockNavigate).toHaveBeenCalledWith('/dashboard', expect.objectContaining({ replace: true }));
     expect(mockCompleteRestAndUnlock).not.toHaveBeenCalled();
@@ -542,7 +560,7 @@ describe('RestMode completion flow (native concurrency)', () => {
     // First click — enters the async path, native call pending.
     fireEvent.click(completeButton);
     fireEvent.focus(window);
-    expect(screen.getByRole('button', { name: '正在解锁...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '正在确认…' })).toBeDisabled();
     // Second click while the first native call is still pending. The
     // synchronous `completionInFlightRef` must block this from issuing a
     // second completeRestAndUnlock.
@@ -553,6 +571,7 @@ describe('RestMode completion flow (native concurrency)', () => {
       activity: 'eye',
       duration: 2,
       restSessionId: 101,
+      returnToDesktop: true,
     });
 
     // Resolve the pending native completion.
@@ -607,7 +626,7 @@ describe('RestMode completion flow (native concurrency)', () => {
 
     // A successful status read cannot erase a settlement error.
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    const retryButton = screen.getByRole('button', { name: '重试解锁' });
+    const retryButton = screen.getByRole('button', { name: '重新确认' });
     expect(retryButton).toBeInTheDocument();
 
     // The first (failed) call has happened. Settlement has NOT happened.
@@ -640,8 +659,8 @@ describe('RestMode completion flow (native concurrency)', () => {
     act(() => vi.advanceTimersByTime(600));
     expect(screen.getByText('休息完成！')).toBeInTheDocument();
 
-    // The "完成休息"/"重试解锁" button is gone — cannot settle again.
-    expect(screen.queryByRole('button', { name: /完成休息|重试解锁/ })).toBeNull();
+    // The "完成休息"/"重新确认" button is gone — cannot settle again.
+    expect(screen.queryByRole('button', { name: /完成休息|重新确认/ })).toBeNull();
 
     // No further native calls.
     expect(mockCompleteRestAndUnlock).toHaveBeenCalledTimes(2);

@@ -120,6 +120,14 @@ public class RestCompletionHistoryGateTest {
                         BlockStateMachine.State.GRACE.name(), SESSION_ID, 0L, SESSION_ID,
                         0L, 0L, NOW, false, -1L
                 ));
+        assertEquals(RestCompletionHistoryGate.Decision.ALLOW,
+                RestCompletionHistoryGate.evaluate(
+                        "IDLE", SESSION_ID, 0L, SESSION_ID,
+                        0L, 0L, NOW, false, -1L));
+        assertEquals(RestCompletionHistoryGate.Decision.NOT_READY,
+                RestCompletionHistoryGate.evaluate(
+                        "IDLE", SESSION_ID, 0L, SESSION_ID + 1,
+                        0L, 0L, NOW, false, -1L));
     }
 
     private static RestCompletionHistoryGate.Decision evaluate(

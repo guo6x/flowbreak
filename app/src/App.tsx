@@ -50,19 +50,16 @@ function GlobalMonitor() {
   const location = useLocation();
   const isMonitoring = useStore(s => s.isMonitoring);
   const profile = useStore(s => s.profile);
-  const snoozeUntil = useStore(s => s.snoozeUntil);
   const logIntervention = useStore(s => s.logIntervention);
   const setFatigue = useStore(s => s.setFatigue);
-  const setSnoozeUntil = useStore(s => s.setSnoozeUntil);
+  const [dismissed, setDismissed] = useState<InterventionLevel>('NONE');
   const continuousSeconds = useStore(s => s.continuousSessionSeconds);
   const incrementContinuousSession = useStore(s => s.incrementContinuousSession);
   const resetContinuousSession = useStore(s => s.resetContinuousSession);
-  const snoozeContinuousSession = useStore(s => s.snoozeContinuousSession);
   const graceUntil = useStore(s => s.graceUntil);
 
   const lastActiveTimeRef = useRef(Date.now());
   const [isDocumentVisible, setIsDocumentVisible] = useState(true);
-  const exitTimerRef = useRef<any>(null);
 
   // Web fallback: activity detection & page visibility
   useEffect(() => {
@@ -88,54 +85,20 @@ function GlobalMonitor() {
     };
   }, []);
 
-  // Web fallback: 30 seconds pause grace period for anti-cheat reset
+  // A browser can preview leaving the page. This never writes Android pause evidence.
+  const level = useStore(s => s.fatigueLevel);
+  const viewingRest = location.pathname === '/rest';
+  const previewBlocked = level === 'ACTION';
+  const previewActive = isMonitoring && isDocumentVisible && !viewingRest && !SETTINGS_PATHS.includes(location.pathname);
   useEffect(() => {
-    if (Capacitor.isNativePlatform()) return;
-
-    const isOnSettingsPage = SETTINGS_PATHS.includes(location.pathname);
-    const isInTargetScenario = isMonitoring && location.pathname !== '/rest' && !isOnSettingsPage;
-
-    if (location.pathname === '/rest') {
-      // Opening the rest page does not settle the current session.
-      if (exitTimerRef.current) {
-        clearTimeout(exitTimerRef.current);
-        exitTimerRef.current = null;
-      }
-      return;
-    }
-
-    if (!isInTargetScenario) {
-      if (!exitTimerRef.current) {
-        exitTimerRef.current = setTimeout(() => {
-          resetContinuousSession();
-          exitTimerRef.current = null;
-        }, 30000);
-      }
-    } else {
-      if (exitTimerRef.current) {
-        clearTimeout(exitTimerRef.current);
-        exitTimerRef.current = null;
-      }
-    }
-  }, [isMonitoring, location.pathname, resetContinuousSession]);
-
-  useEffect(() => {
-    return () => {
-      if (exitTimerRef.current) {
-        clearTimeout(exitTimerRef.current);
-      }
-    };
-  }, []);
+    if (Capacitor.isNativePlatform() || previewActive || viewingRest) return;
+    if (level === 'ACTION' && !profile.allowNaturalRest && isMonitoring) return;
+    const wait = level === 'ACTION' && isMonitoring ? profile.restDuration : 30;
+    const timer = window.setTimeout(resetContinuousSession, wait * 1000);
+    return () => window.clearTimeout(timer);
+  }, [previewActive, viewingRest, isMonitoring, level, profile.allowNaturalRest, profile.restDuration, resetContinuousSession]);
 
   const prevLevelRef = useRef<InterventionLevel>('NONE');
-  const [now, setNow] = useState(Date.now());
-
-  // Tick now every 10s to reactivate overlay after snooze
-  useEffect(() => {
-    if (Capacitor.isNativePlatform()) return;
-    const timer = setInterval(() => setNow(Date.now()), 10000);
-    return () => clearInterval(timer);
-  }, []);
 
   // Only an explicit user action writes Android's monitoring intent. On
   // remount, a stale WebView preference must never stop an active manual REST.
@@ -158,10 +121,7 @@ function GlobalMonitor() {
     }
 
     // Web fallback
-    const isOnSettingsPage = SETTINGS_PATHS.includes(location.pathname);
-    const isInTargetScenario = isMonitoring && location.pathname !== '/rest' && !isOnSettingsPage;
-
-    if (!isInTargetScenario || !isDocumentVisible) return;
+    if (!previewActive || previewBlocked) return;
     let anchor = performance.now();
     let remainder = 0;
     const timer = setInterval(() => {
@@ -182,7 +142,8 @@ function GlobalMonitor() {
     isMonitoring,
     location.pathname,
     incrementContinuousSession,
-    isDocumentVisible,
+    previewActive,
+    previewBlocked,
     profile.sessionLimit,
     setFatigue,
   ]);
@@ -193,6 +154,7 @@ function GlobalMonitor() {
     if (Capacitor.isNativePlatform()) return;
     if (!isMonitoring) {
       setFatigue(0, 'NONE');
+      useStore.getState().setBlockState('IDLE', 0, '');
       prevLevelRef.current = 'NONE';
       return;
     }
@@ -200,41 +162,36 @@ function GlobalMonitor() {
     const limit = profile.sessionLimit || 60;
     const percent = (mins / limit) * 100;
     const l = getLevelByPercent(percent);
-    const s = Math.min(1, Math.max(0, mins / limit));
-    setFatigue(s, l);
+    useStore.getState().setBlockState(l === 'ACTION' ? 'BLOCKED' : l === 'NONE' ? 'IDLE' : l, 0, '');
+    setFatigue(Math.min(1, Math.max(0, mins / limit)), l);
   }, [isMonitoring, continuousSeconds, profile.sessionLimit, setFatigue]);
 
-  const level = useStore(s => s.fatigueLevel);
-
-  // Intervention notifications
+  // Dismiss a single stage. Closing a hint must never rewind usage or suppress the next stage.
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
       prevLevelRef.current = level;
       return;
     }
+    if (prevLevelRef.current !== level) setDismissed('NONE');
     if (level === 'NONE') {
       prevLevelRef.current = level;
       return;
     }
-    if (now < snoozeUntil) return;
     if (prevLevelRef.current !== level) {
       logIntervention(level);
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         const msg =
-          level === 'ACTION' ? '连续使用已达到阻断阶段，先放下屏幕，休息一下。' :
-          level === 'COGNITION' ? '连续使用已达到设定限额，给注意力一个短暂的休息。' :
-          '快到连续使用限额了，可以准备休息一下。';
-        new Notification('FlowBreak 提醒', { body: msg });
+          level === 'ACTION' ? '先在这里停一下。准备好了，再开始休息。' :
+          level === 'COGNITION' ? '到时间了。现在休息，还是留一点时间收尾？' :
+          '快到时间了，先想想还想看多久。';
+        try { new Notification('FlowBreak 提醒', { body: msg }); } catch { /* the page still shows the prompt */ }
       }
       prevLevelRef.current = level;
     }
-  }, [level, snoozeUntil, now, logIntervention]);
+  }, [level, logIntervention]);
 
-  const showOverlay = !Capacitor.isNativePlatform()
-    && isMonitoring
-    && level !== 'NONE'
-    && now >= Math.max(snoozeUntil, graceUntil)
-    && location.pathname !== '/rest';
+  const showOverlay = !Capacitor.isNativePlatform() && previewActive && level !== 'NONE'
+    && (level === 'ACTION' || level !== dismissed) && Date.now() >= graceUntil;
 
   if (!showOverlay) return null;
 
@@ -243,12 +200,9 @@ function GlobalMonitor() {
       <InterventionOverlay
         level={level}
         elapsed={continuousSeconds}
-        onDismiss={() => setSnoozeUntil(Date.now() + 10 * 60 * 1000)}
-        onSnooze={() => {
-          const snoozeLimit = 10 * 60 * 1000;
-          setSnoozeUntil(Date.now() + snoozeLimit);
-          snoozeContinuousSession(600);
-        }}
+        limit={profile.sessionLimit}
+        rest={profile.restDuration}
+        onDismiss={() => setDismissed(level)}
       />
     </Suspense>
   );
@@ -325,6 +279,8 @@ export function AppRouter() {
             ...(settings.nativeSetup ? { onboardingDone: true } : {}),
             sessionLimit: settings.limitMinutes,
             restDuration: settings.restDuration,
+            allowNaturalRest: settings.allowNaturalRest === true,
+            restFinishCue: settings.restFinishCue === true,
             targetApps: settings.targetApps,
             allowEmergencyUnlock: settings.allowEmergencyUnlock,
             strongBlockingEnabled: settings.strongBlockingEnabled,

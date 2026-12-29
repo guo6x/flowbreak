@@ -79,7 +79,8 @@ public final class RestCompletionHistoryGate {
             long unverifiedTailMs
     ) {
         if (expectedSessionId <= 0L) return Decision.SESSION_MISMATCH;
-        if (BlockStateMachine.State.GRACE.name().equals(persistedState)
+        if ((BlockStateMachine.State.GRACE.name().equals(persistedState)
+                || BlockStateMachine.State.IDLE.name().equals(persistedState))
                 && expectedSessionId == completedSessionId) {
             return Decision.ALLOW;
         }

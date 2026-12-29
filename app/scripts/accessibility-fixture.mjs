@@ -36,15 +36,24 @@ async function checkBounds(page) {
   assert.deepEqual(errors, [], 'Clipped controls: ' + JSON.stringify(errors));
 }
 
-async function nativeFixture(context) {
-  await context.addInitScript(() => {
+async function nativeFixture(context, mode = 'paused') {
+  await context.addInitScript(mode => {
+    const quiet = mode === 'quiet';
+    const active = mode === 'standard';
+    localStorage.setItem('fb_profile', JSON.stringify({ onboardingDone: true, targetApps: [] }));
     const settings = { migrated: true, limitMinutes: 25, restDuration: 120, allowEmergencyUnlock: true,
-      strongBlockingEnabled: false, monitoringEnabled: false, channel: 'domestic', targetApps: [] };
+      strongBlockingEnabled: false, allowNaturalRest: true, monitoringEnabled: active, nativeSetup: true, reminderEnabled: quiet, channel: 'domestic', targetApps: active ? ['com.example.clock'] : [] };
     const permissions = { hasUsageStats: true, hasOverlay: true, protectionRuntimeAvailable: true, isDomestic: true };
+    const summary = { points: 0, streak: 0, earlyStopCount: quiet ? 0 : 3, localBreakCount: 1, naturalRestCount: quiet ? 0 : 1,
+      reminderStopCount: quiet ? 2 : 0, restCount: quiet ? 0 : 2, interventionCount: quiet ? 0 : 4,
+      blockCount: quiet ? 0 : 1, screenTimeSeconds: quiet ? 0 : 1800, reflectionValue: 0 };
     const values = {
-      loadSettings: settings, consumePendingNavigation: { path: '' }, getUsageStats: { screenTimeSeconds: 0 },
+      loadSettings: settings, consumePendingNavigation: { path: '' }, getUsageStats: summary,
+      getProtectionStatus: { status: active ? 'ACTIVE' : 'PAUSED', coreProtectionOperational: active, permissions,
+        targetCount: active ? 1 : 0, monitoringEnabled: active, reminderEnabled: quiet, monitoringConfigured: active },
+      getStatisticsHistory: { days: [{ date: '2026-10-17', ...summary }] }, getAppUsageList: { apps: [] },
       getCurrentApp: { packageName: '' }, getBlockState: { state: 'IDLE', sessionSeconds: 0, graceUntil: 0 },
-      getDashboardSummary: { points: 0, streak: 0 }, reportReady: {}, checkPermissions: permissions,
+      getDashboardSummary: summary, reportReady: {}, checkPermissions: permissions,
       getValidationSummary: { days: 7, restCount: 3, outcomeCount: 2, successfulPullbackCount: 1, postRestReturnCount: 1,
         postRestTargetSeconds: 65, helpedDays: 2, neutralDays: 1, notHelpedDays: 0 },
       getDiagnostics: { state: 'IDLE', protectionRuntimeAvailable: true, serviceAlive: false,
@@ -58,10 +67,14 @@ async function nativeFixture(context) {
     };
     window.androidBridge = {};
     window.Capacitor = {
-      PluginHeaders: [{ name: 'NativeFlow', methods: Object.keys(values).map(name => ({ name, rtype: 'promise' })) }],
+      PluginHeaders: [{ name: 'NativeFlow', methods: [
+        ...Object.keys(values).map(name => ({ name, rtype: 'promise' })),
+        { name: 'addListener', rtype: 'callback' }, { name: 'removeListener', rtype: 'callback' },
+      ] }],
+      nativeCallback: () => Promise.resolve('fixture-listener'),
       nativePromise: async (_, method) => values[method],
     };
-  });
+  }, mode);
 }
 
 export async function checkAccessibleScreens(browser, url, output, observe, record) {
@@ -123,4 +136,91 @@ export async function checkAccessibleScreens(browser, url, output, observe, reco
     }
   }
   await context.close();
+}
+
+// Exercise the production monitor with the browser's virtual clock. No native evidence is generated.
+export async function checkInterventionJourney(browser, url, output, observe, record) {
+  for (const width of [320, 393]) {
+    const context = await browser.newContext({
+      viewport: { width, height: width === 320 ? 568 : 852 }, reducedMotion: 'reduce', locale: 'zh-CN',
+    });
+    const page = await context.newPage();
+    observe(page);
+    page.setDefaultTimeout(6500);
+    await page.clock.install();
+    await page.addInitScript(() => {
+      localStorage.setItem('fb_profile', JSON.stringify({ name: '平常心', onboardingDone: true, dailyGoal: 120,
+        allowNaturalRest: true, restDuration: 120, sessionLimit: 5, targetApps: ['com.example.clock'] }));
+      localStorage.setItem('fb_monitoring_enabled', 'true');
+    });
+    let step = 'hint';
+    try {
+      await page.goto(url + '/dashboard');
+      await page.waitForLoadState('networkidle');
+      async function useFor(minutes) {
+        for (let i = 0; i < minutes * 2; i++) {
+          await page.mouse.move(25, 12 + i);
+          await page.clock.runFor(30000);
+        }
+      }
+      for (const [minutes, name, text] of [[4, 'hint', /已用 4 分钟 · 还有 1 分钟/],
+        [1, 'choice', /5 分钟到了，歇一下吗/], [1, 'pause', '先在这里停一下']]) {
+        step = name;
+        await useFor(minutes);
+        const title = page.getByText(text);
+        await title.waitFor();
+        if (width === 320 && name === 'choice') await enlarge(page);
+        await checkBounds(page);
+        await page.screenshot({ path: path.join(output, width + '-stage-' + name + '.png') });
+        if (name === 'hint') {
+          assert.equal(await title.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+        } else if (name === 'choice') {
+          await page.getByRole('button', { name: '现在休息 2 分钟' }).click({ trial: true });
+          await page.getByRole('button', { name: '用最后 1 分钟收尾' }).click();
+          await title.waitFor({ state: 'hidden' });
+        } else {
+          await page.getByRole('button', { name: '开始休息 2 分钟' }).click();
+          await page.waitForURL('**/rest');
+          await page.getByRole('timer', { name: '剩余休息时间' }).waitFor();
+          await page.getByRole('button', { name: '取消静音' }).waitFor();
+        }
+        record({ viewport: width, route: 'browser-stage-' + name, status: 'PASS' });
+      }
+    } catch (error) {
+      record({ viewport: width, route: 'browser-stage-' + step, status: 'FAIL', error: error.message });
+    } finally { await context.close(); }
+  }
+}
+
+export async function checkPauseFeedback(browser, url, output, observe, record) {
+  for (const quiet of [false, true]) {
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 568 }, reducedMotion: 'reduce', locale: 'zh-CN',
+    });
+    await nativeFixture(context, quiet ? 'quiet' : 'standard');
+    const page = await context.newPage();
+    observe(page);
+    page.setDefaultTimeout(6500);
+    for (const route of ['dashboard', 'stats']) {
+      const name = 'fixture-' + (quiet ? 'quiet-' : 'standard-') + route;
+      try {
+        await page.goto(url + '/' + route);
+        await page.waitForLoadState('networkidle');
+        const value = page.getByText(quiet ? '提醒后停下' : '拦截前停下', { exact: true });
+        await value.waitFor();
+        assert.equal(await value.evaluate(el => el.nextElementSibling.textContent), quiet ? '2次' : '3次');
+        if (quiet) {
+          assert.equal(await page.getByText('今日阻断').count(), 0);
+          assert.equal(await page.getByText('使用时间趋势').count(), 0);
+        }
+        await enlarge(page);
+        await checkBounds(page);
+        await page.screenshot({ path: path.join(output, name + '.png'), fullPage: true });
+        record({ viewport: 320, route: name, status: 'PASS' });
+      } catch (error) {
+        record({ viewport: 320, route: name, status: 'FAIL', error: error.message });
+      }
+    }
+    await context.close();
+  }
 }

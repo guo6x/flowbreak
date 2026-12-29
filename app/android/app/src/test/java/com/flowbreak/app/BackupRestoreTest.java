@@ -81,6 +81,26 @@ public class BackupRestoreTest {
         assertThrows(BackupFile.Problem.class, () -> read("{\"formatVersion\":2}"));
     }
 
+    @Test public void standardAndPauseEventsTravelButDeviceCuesAndRunningStateDoNot() throws Exception {
+        JSONObject settings = payload.getJSONObject("settings");
+        settings.put(BreakPlan.NATURAL, "false");
+        assertThrows(BackupFile.Problem.class, () -> read(payload.toString()));
+        settings.put(BreakPlan.NATURAL, true).put(BreakPlan.CUE, true);
+        JSONArray events = payload.getJSONArray("events");
+        for (String type : new String[] {"early_stop", "natural_rest", "reminder_stop", "local_break"}) {
+            events.put(new JSONObject().put("id", events.length() + 1).put("timestamp", 61 + events.length())
+                    .put("packageName", "").put("type", type).put("activity", "").put("durationSeconds", 30));
+        }
+        for (int i = 0; i < 2; i++) {
+            JSObject result = staged().apply(db, prefs);
+            BackupRestore.acknowledge(prefs, result.getString("id"));
+            assertTrue(BreakPlan.standard(prefs));
+            assertFalse(prefs.getBoolean(BreakPlan.CUE, false));
+            assertFalse(prefs.getBoolean("monitoringEnabled", true));
+            assertEquals(5, dao.eventCount());
+        }
+    }
+
     @Test public void rejectsUntrustedSyntaxAndOversize() {
         String raw = payload.toString();
         assertThrows(BackupFile.Problem.class, () -> read(raw + "[]"));
@@ -125,7 +145,7 @@ public class BackupRestoreTest {
     }
 
     @Test public void mergeTwicePreservesProgressAndNeverReplaysPermissionsOrRuntime() throws Exception {
-        prefs.edit().putBoolean("monitoringEnabled", false).putBoolean("serviceConfigured", true)
+        prefs.edit().putBoolean(BreakPlan.NATURAL, true).putBoolean("monitoringEnabled", false).putBoolean("serviceConfigured", true)
                 .putBoolean("allowEmergencyUnlock", false).putBoolean("strongBlockingEnabled", true)
                 .putString("emergencyDay", "local").putStringSet(UsageCheckpoint.KEY,
                         Collections.singleton(DAY + "|" + APP + "|3000")).commit();
@@ -148,6 +168,7 @@ public class BackupRestoreTest {
             assertEquals(80, dao.getProgress().points);
             assertEquals(2, dao.getProgress().streak);
             assertFalse(prefs.getBoolean("monitoringEnabled", true));
+            assertFalse(BreakPlan.standard(prefs));
             assertFalse(prefs.getBoolean("strongBlockingEnabled", true));
             assertFalse(prefs.getBoolean("allowEmergencyUnlock", true));
             assertFalse(prefs.contains("graceUntil"));

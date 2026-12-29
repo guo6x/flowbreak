@@ -67,7 +67,7 @@ export async function checkOemGuidance(browser, url, output, observePage, record
         if (scenario.unsupported) {
           await page.getByRole('button', { name: '这台设备暂不支持自动拦截' }).waitFor();
           assert.equal(await page.getByText('提升后台稳定性（可稍后设置）').count(), 0);
-          await page.getByRole('button', { name: /独立计时与后台检查/ }).click();
+          await page.getByRole('button', { name: /自由休息与后台检查/ }).click();
           assert.equal(await page.evaluate(() => window.__localCalls), 1);
           await page.getByRole('button', { name: '查看使用指南和支持范围' }).click();
           await page.getByText(/vivo.*iQOO.*不支持/).waitFor();

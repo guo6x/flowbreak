@@ -11,7 +11,7 @@ export async function acceptRestore(result: RestoreResult) {
     points: result.points ?? current.points,
     streak: result.streak ?? current.streak,
     blockState: 'IDLE', graceUntil: 0, blockedPackage: '', continuousSessionSeconds: 0,
-    serviceError: '', restNotice: '', snoozeUntil: 0,
+    serviceError: '', restNotice: '',
   });
   await NativeFlow.acknowledgeBackup({ id: result.id });
 }

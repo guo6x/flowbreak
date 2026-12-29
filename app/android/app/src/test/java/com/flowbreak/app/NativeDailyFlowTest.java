@@ -82,7 +82,7 @@ public class NativeDailyFlowTest {
             assertNotNull(find(setup.page, "允许提醒通知"));
             assertNotNull(find(setup.page, "允许使用情况访问"));
             assertNull(find(setup.page, "允许悬浮窗"));
-            assertNull(find(setup.page, "提醒与拦截"));
+            assertNull(find(setup.page, "标准"));
             assertNull(find(setup.page, "开启保护"));
             tap(setup, "开启自动提醒");
             assertNotNull(find(setup.page, "请选择 1 到 30 个应用。"));
@@ -95,6 +95,24 @@ public class NativeDailyFlowTest {
         assertFalse(ReminderService.enabled(prefs));
     }
 
+    @Test public void existingProtectionStaysStrictUnlessTheUserOptsIn() {
+        prefs.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        try (var host = Robolectric.buildActivity(SetupActivity.class).create()) {
+            assertTrue(find(host.get().page, "严格").isSelected());
+            tap(host.get(), "标准");
+            assertTrue(find(host.get().page, "标准").isSelected());
+            assertFalse(prefs.contains(BreakPlan.NATURAL));
+        }
+    }
+
+    @Test public void breathingExpandsGentlyAndReturnsToRest() {
+        assertEquals(0f, RestScene.breath(0), .01f);
+        assertEquals(.5f, RestScene.breath(2_000), .01f);
+        assertEquals(1f, RestScene.breath(4_000), .01f);
+        assertEquals(.5f, RestScene.breath(7_000), .01f);
+        assertEquals(0f, RestScene.breath(10_000), .01f);
+    }
+
     @Test public void draftsSurviveRotationButDoNotEnableEitherMode() {
         try (var activity = Robolectric.buildActivity(SetupActivity.class).setup()) {
             SetupActivity setup = activity.get();
@@ -105,11 +123,16 @@ public class NativeDailyFlowTest {
             setup = activity.get();
             assertTrue(find(setup.page, "1 分").isSelected());
             assertNotNull(find(setup.page, "开启自动提醒"));
-            tap(setup, "提醒与拦截");
+            tap(setup, "标准");
             assertNotNull(find(setup.page, "允许悬浮窗"));
             assertNull(find(setup.page, "1 分"));
             assertTrue(find(setup.page, "25 分").isSelected());
+            assertTrue(find(setup.page, "标准").isSelected());
+            assertNotNull(find(setup.page, "20 分钟轻提醒 · 25 分钟问你 · 30 分钟暂停"));
+            tap(setup, "严格");
+            assertTrue(find(setup.page, "严格").isSelected());
             tap(setup, "5 分");
+            assertNotNull(find(setup.page, "4 分钟轻提醒 · 5 分钟问你 · 6 分钟暂停"));
             assertTrue(find(setup.page, "3 分钟").isSelected());
             tap(setup, "5 分钟");
             assertTrue(find(setup.page, "5 分").isSelected());
@@ -144,7 +167,7 @@ public class NativeDailyFlowTest {
         prefs.edit().putBoolean(ReminderService.ENABLED, true).apply();
         try (var host = Robolectric.buildActivity(SetupActivity.class).setup()) {
             SetupActivity setup = host.get();
-            tap(setup, "提醒与拦截");
+            tap(setup, "标准");
             assertNotNull(find(setup.page, "如需切换，请先回首页暂停当前模式。"));
             assertNull(find(setup.page, "允许悬浮窗"));
             assertNull(find(setup.page, "只保存，暂不开启"));
@@ -167,34 +190,41 @@ public class NativeDailyFlowTest {
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();
             rest.render(sample(0).put("restBeginRequestToken", "old"), true, true, true);
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(91), true, true, true);
             assertNotNull(find(rest.page, "1:31"));
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             tap(rest, "深呼吸");
             rest.render(sample(58), true, true, true);
             assertNotNull(find(rest.page, "0:58"));
             assertNotNull(find(rest.page, "慢慢吸气，再慢慢呼气"));
+            tap(rest, "松肩颈");
+            assertNotNull(find(rest.page, "让肩膀慢慢放松"));
+            assertTrue(find(rest.page, "松肩颈").isSelected());
             rest.render(sample(0), false, true, true);
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(0), true, false, true);
             assertNotNull(find(rest.page, "检查使用情况访问"));
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(0), true, true, false);
             assertNotNull(find(rest.page, "检查悬浮窗权限"));
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(0).put("restClockValid", false), true, true, true);
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(0).put("restCancellationPending", true), true, true, true);
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(0), true, true, true);
-            assertNotNull(find(rest.page, "完成休息"));
+            assertNotNull(find(rest.page, "确认完成，回到桌面"));
             assertNull(find(rest.page, "深呼吸"));
+            assertNull(find(rest.page, "结束本次休息"));
+            assertNull(find(rest.page, "返回首页"));
+            assertNotNull(find(rest.page, "2 分钟到了"));
             assertFalse(prefs.contains("graceUntil"));
         }
     }
 
     @Test public void staleConfirmationCannotConsumeANewerSessionAndResultSurvivesRecreation() {
+        prefs.edit().putLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 71L).commit();
         Bundle saved = new Bundle();
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();
@@ -203,13 +233,16 @@ public class NativeDailyFlowTest {
                     .put("interruptedRestSessionId", 71L), true, true, true);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertNotNull(find(rest.page, "本次休息中断了"));
-            assertNull(find(rest.page, "完成休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
             assertNull(find(rest.page, "结束本次休息"));
             assertNull(find(rest.page, "看远处"));
             rest.onSaveInstanceState(saved);
+            assertFalse(prefs.contains(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN));
         }
         try (var next = Robolectric.buildActivity(RestEntryActivity.class, request()).create(saved)) {
             assertNotNull(find(next.get().page, "本次休息中断了"));
+            tap(next.get(), "返回首页");
+            assertEquals(71L, prefs.getLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, 0L));
             assertNull(Shadows.shadowOf(next.get()).getNextStartedService());
         }
         assertFalse(prefs.contains("graceUntil"));
@@ -251,7 +284,7 @@ public class NativeDailyFlowTest {
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();
             rest.render(sample(90).put("restSessionId", 218L), true, true, true);
-            assertNotNull(find(rest.page, "放松眼睛，看看远处"));
+            assertNotNull(find(rest.page, "把目光放远一点"));
             assertTrue(find(rest.page, "看远处").isSelected());
         }
     }

@@ -155,8 +155,17 @@ describe("Dashboard", () => {
     vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
       reminderEnabled: true, status: "PAUSED", monitoringEnabled: false, coreProtectionOperational: false,
     }));
+    vi.mocked(NativeFlow.getDashboardSummary).mockResolvedValueOnce({
+      blockCount: 1, restCount: 1, rescuedSeconds: 0, unlockSeconds: 0, points: 0, streak: 0,
+      pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0,
+      postRestTargetSeconds: 0, reflectionValue: 0, reminderStopCount: 4, localBreakCount: 2,
+    });
     renderDashboard({ isMonitoring: false });
     expect(await screen.findByText("已选择自动提醒")).toBeInTheDocument();
+    expect(screen.getByText("提醒后停下").nextElementSibling).toHaveTextContent("4次");
+    expect(screen.getByText("自由休息").nextElementSibling).toHaveTextContent("2次");
+    expect(screen.queryByText("今日阻断")).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
     expect(screen.queryByText("开启保护")).toBeNull();
     expect(screen.queryByText("开始休息")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "回到首页管理提醒" }));
@@ -204,14 +213,14 @@ describe("Dashboard", () => {
 
   it("COGNITION状态显示", () => {
     renderDashboard({ blockState: "COGNITION", continuousSessionSeconds: 900 });
-    expect(screen.getByText("强提醒阶段")).toBeInTheDocument();
+    expect(screen.getByText("到点选一选")).toBeInTheDocument();
   });
 
   it("BLOCKED状态显示开始休息入口", () => {
     renderDashboard({ blockState: "BLOCKED", profile: { restDuration: 180 } });
     expect(screen.getByText("受限应用已暂停")).toBeInTheDocument();
     expect(screen.queryByText("正在休息")).toBeNull();
-    expect(screen.getByText("休息3分钟后，可继续使用10分钟")).toBeInTheDocument();
+    expect(screen.getByText("完成3分钟休息并确认，下一轮从零开始")).toBeInTheDocument();
     const restBtns = screen.getAllByText("开始休息");
     expect(restBtns.length).toBeGreaterThanOrEqual(1);
   });
@@ -293,7 +302,7 @@ describe("Dashboard", () => {
     expect(screen.queryByText("当前: 抖音")).toBeNull();
     // Status card must NOT show 最近识别
     expect(screen.queryByText("最近识别")).toBeNull();
-    // Grace window stat must show "--"
+    // Web previews have no evidence of stopping before a block.
     const cards = screen.getAllByText("--");
     expect(cards.length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByRole("button", { name: "选择受限应用" })).toHaveLength(1);
@@ -352,7 +361,7 @@ describe("Dashboard", () => {
     expect(screen.queryByText("悬浮窗权限已失效")).toBeNull();
   });
 
-  it("unsupported OEM显示阻断状态，保留独立计时且不能开启保护", async () => {
+  it("unsupported OEM显示阻断状态，保留自由休息且不能开启保护", async () => {
     mockIsNative = true;
     mockUnsupported = true;
     renderDashboard({ isMonitoring: true, blockState: "IDLE" });
@@ -361,7 +370,7 @@ describe("Dashboard", () => {
     const button = screen.getByRole("button", { name: "这台设备暂不支持自动拦截" });
     expect(button).toBeDisabled();
     expect(screen.queryByText("开始休息")).toBeNull();
-    const local = screen.getByRole("button", { name: /独立计时与后台检查/ });
+    const local = screen.getByRole("button", { name: /自由休息与后台检查/ });
     fireEvent.click(local);
     await waitFor(() => expect(local).toBeEnabled());
     expect(NativeFlow.openLocalBreak).toHaveBeenCalledOnce();
@@ -1008,11 +1017,14 @@ describe("Dashboard", () => {
     expect(screen.queryByText("98")).not.toBeInTheDocument();
     await act(async () => resolve({
       blockCount: 3, restCount: 2, rescuedSeconds: 0, unlockSeconds: 1200, points: 0, streak: 0,
+      earlyStopCount: 4, naturalRestCount: 1, reminderStopCount: 7, localBreakCount: 3,
       pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0,
       postRestTargetSeconds: 0, reflectionValue: 0,
     }));
     expect(screen.getByText("完成休息").nextElementSibling).toHaveTextContent("2次");
     expect(screen.getByText("今日阻断").nextElementSibling).toHaveTextContent("3次");
+    expect(screen.getByText("拦截前停下").nextElementSibling).toHaveTextContent("4次");
+    expect(screen.queryByText("访问窗口")).toBeNull();
   });
 
   it("does not substitute local counters after native summary errors", async () => {

@@ -81,7 +81,7 @@ export default function Profile() {
       title: '保护与提醒',
       items: [
         { icon: AppWindow, label: '受限应用', desc: `${profile.targetApps.length} 个`, color: '#247353', action: () => navigate('/target-apps') },
-        { icon: SlidersHorizontal, label: '阻断设置', desc: `${profile.sessionLimit} 分钟`, color: '#367C98', action: () => navigate('/blocking-settings') },
+        { icon: SlidersHorizontal, label: '阻断设置', desc: `${profile.allowNaturalRest ? '标准' : '严格'} · ${profile.sessionLimit} 分钟`, color: '#367C98', action: () => navigate('/blocking-settings') },
         { 
           icon: Target, 
           label: '每日目标与偏好',

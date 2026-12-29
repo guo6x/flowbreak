@@ -301,6 +301,32 @@ public final class FlowServiceStateStore {
         this.prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    /** The caller already verified screen / application history on the monitor thread. */
+    boolean endNaturalRest(long wall, long elapsed, Set<String> targets, int minutes, int seconds) {
+        synchronized (RestSessionClock.LOCK) {
+            synchronized (RestBeginRequestTokenStore.LOCK) {
+                if (!"BLOCKED".equals(prefs.getString("blockState", "")) || !BreakPlan.standard(prefs)
+                        || !MainActivity.wantsProtection(prefs) || MainActivity.pendingRestore(prefs)
+                        || ReminderService.enabled(prefs) || prefs.getLong("graceUntil", 0L) != 0L
+                        || !targets.equals(PreferenceUtils.getMigratedTargetApps(prefs))
+                        || minutes != limitMinutes() || seconds != restDurationSeconds()
+                        || prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L) > 0L
+                        || prefs.getBoolean(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, false)
+                        || RestBeginRequestTokenStore.STATUS_PENDING.equals(
+                                prefs.getString(RestBeginRequestTokenStore.PREF_STATUS, ""))) return false;
+                SharedPreferences.Editor edit = prefs.edit()
+                        .putString("blockState", "IDLE").putLong("sessionMs", 0L).putLong("graceUntil", 0L)
+                        .putLong("leftTargetsAt", 0L).putString("blockedPackage", "")
+                        .putLong("checkpointWallMs", wall).putLong("checkpointElapsedMs", elapsed)
+                        .putBoolean("checkpointTargetActive", false)
+                        .putBoolean("checkpointInteractionAvailable", false)
+                        .putString("checkpointForegroundPackage", "");
+                AccessWindowClock.clear(edit);
+                return RestStateCommit.commitCheckpoint(prefs, edit);
+            }
+        }
+    }
+
     /** 直接暴露 prefs，供 Service 中仍需直接读取的少量字段使用。 */
     public SharedPreferences preferences() {
         return prefs;
@@ -431,88 +457,6 @@ public final class FlowServiceStateStore {
     }
 
     /**
-     * 自动完成 RESTING -> GRACE 的同步持久化。
-     * 使用 commit()，关键状态在服务被杀恢复时不能丢失。
-     * 当前会话已确认需要取消时，拒绝进入解锁窗口。
-     */
-    public boolean persistAutoCompletedRest(
-            long graceUntil,
-            long restSessionId,
-            long nowWallMs,
-            long nowElapsedMs,
-            int currentBootCount
-    ) {
-        synchronized (RestSessionClock.LOCK) {
-          synchronized (RestBeginRequestTokenStore.LOCK) {
-            long startedAt = prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L);
-            long startedAtElapsed = prefs.getLong(
-                    FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT, 0L
-            );
-            long requiredMs = prefs.getLong(FlowForegroundService.PREF_REST_REQUIRED_MS, 0L);
-            int startedBootCount = prefs.getInt(
-                    FlowForegroundService.PREF_REST_STARTED_BOOT_COUNT, -1
-            );
-            if (restSessionId <= 0L
-                    || isAutomaticRestCancellationPending(prefs, restSessionId)
-                    || !BlockStateMachine.State.RESTING.name().equals(
-                            prefs.getString("blockState", BlockStateMachine.State.IDLE.name()))
-                    || prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L)
-                            != restSessionId
-                    || readRestTargets(prefs, restSessionId) == null
-                    || !RestSessionClock.isValid(
-                            restSessionId,
-                            prefs.getLong(
-                                    FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID,
-                                    0L
-                            ),
-                            startedAt,
-                            startedAtElapsed,
-                            startedBootCount,
-                            nowWallMs,
-                            nowElapsedMs,
-                            currentBootCount
-                    )
-                    || !RestSessionValidator.isComplete(
-                            startedAtElapsed, requiredMs, nowElapsedMs
-                    )) {
-                return false;
-            }
-            String activeBeginRequestToken = prefs.getString(
-                    FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""
-            );
-            String sessionBeginRequestToken = prefs.getString(
-                    FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN, ""
-            );
-            SharedPreferences.Editor editor = prefs.edit()
-                    .putString("blockState", BlockStateMachine.State.GRACE.name())
-                    .putLong("sessionMs", 0L)
-                    .putLong("graceUntil", graceUntil)
-                    .putString("blockedPackage", "")
-                    .remove(FlowForegroundService.PREF_REST_STARTED_AT)
-                    .remove(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT)
-                    .remove(FlowForegroundService.PREF_REST_STARTED_BOOT_COUNT)
-                    .remove(FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID)
-                    .remove(FlowForegroundService.PREF_REST_REQUIRED_MS)
-                    .remove(FlowForegroundService.PREF_REST_SESSION_ID)
-                    .remove(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE)
-                    .remove(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE)
-                    .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
-                    .remove(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN)
-                    .remove(FlowForegroundService.PREF_REST_TARGET_APPS)
-                    .remove(FlowForegroundService.PREF_REST_TARGET_SESSION_ID)
-                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING)
-                    .remove(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID)
-                    .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, restSessionId)
-                    .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, graceUntil);
-            new AccessWindowClock(nowElapsedMs, currentBootCount,
-                    graceUntil - nowWallMs, restSessionId).write(editor);
-            preserveQueuedBeginToken(editor, activeBeginRequestToken, sessionBeginRequestToken);
-            return RestStateCommit.commit(prefs, editor);
-          }
-        }
-    }
-
-    /**
      * Atomically commits a token-bound REST cancellation and clears its active session fields.
      * The monitor remains the sole state-machine owner; this synchronized preference transaction
      * prevents a stale cancellation from clearing a newer session and makes the state transition
@@ -591,6 +535,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID)
                     .remove(FlowForegroundService.PREF_REST_REQUIRED_MS)
                     .remove(FlowForegroundService.PREF_REST_SESSION_ID)
+                    .remove(BreakPlan.EARLY)
                     .remove(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE)
                     .remove(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE)
                     .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
@@ -703,6 +648,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID)
                     .remove(FlowForegroundService.PREF_REST_REQUIRED_MS)
                     .remove(FlowForegroundService.PREF_REST_SESSION_ID)
+                    .remove(BreakPlan.EARLY)
                     .remove(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE)
                     .remove(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE)
                     .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
@@ -799,6 +745,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID)
                     .remove(FlowForegroundService.PREF_REST_REQUIRED_MS)
                     .remove(FlowForegroundService.PREF_REST_SESSION_ID)
+                    .remove(BreakPlan.EARLY)
                     .remove(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE)
                     .remove(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE)
                     .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
@@ -976,6 +923,14 @@ public final class FlowServiceStateStore {
             long startedAtElapsed,
             int startedBootCount
     ) {
+        return persistBeginRest(startedAt, requiredMs, sessionId, startTargetActive,
+                startInteractionAvailable, startForegroundPackage, beginRequestToken, restTargetApps,
+                startedAtElapsed, startedBootCount, "");
+    }
+
+    boolean persistBeginRest(long startedAt, long requiredMs, long sessionId, boolean startTargetActive,
+            boolean startInteractionAvailable, String startForegroundPackage, String beginRequestToken,
+            Set<String> restTargetApps, long startedAtElapsed, int startedBootCount, String promptKey) {
         synchronized (RestSessionClock.LOCK) {
             if (BlockStateMachine.State.RESTING.name().equals(prefs.getString("blockState", ""))
                     && isAutomaticRestCancellationPending(prefs,
@@ -988,6 +943,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID)
                     .remove(FlowForegroundService.PREF_INTERRUPTED_REST_AT)
                     .remove(PREF_INTERRUPTION_NOTICE_SEEN)
+                    .putString(BreakPlan.EARLY, promptKey)
                     .putString("blockState", BlockStateMachine.State.RESTING.name())
                     .putLong(FlowForegroundService.PREF_REST_STARTED_AT, startedAt)
                     .putLong(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT, startedAtElapsed)
@@ -1051,6 +1007,7 @@ public final class FlowServiceStateStore {
                     .remove(FlowForegroundService.PREF_REST_CLOCK_INVALIDATED_SESSION_ID)
                     .remove(FlowForegroundService.PREF_REST_REQUIRED_MS)
                     .remove(FlowForegroundService.PREF_REST_SESSION_ID)
+                    .remove(BreakPlan.EARLY)
                     .remove(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE)
                     .remove(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE)
                     .remove(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE)
@@ -1088,6 +1045,8 @@ public final class FlowServiceStateStore {
     public void clearPullbackSession() {
         prefs.edit()
                 .remove(FlowForegroundService.PREF_PULLBACK_SESSION_ID)
+                .remove(FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED)
+                .remove(FlowForegroundService.PREF_PULLBACK_BOOT)
                 .remove(FlowForegroundService.PREF_PULLBACK_STARTED_AT)
                 .remove(FlowForegroundService.PREF_PULLBACK_TARGET_MS)
                 .remove(FlowForegroundService.PREF_PULLBACK_LEFT_AT)

@@ -64,8 +64,11 @@ public final class NativeFlowStatisticsService {
     /** 仪表盘汇总。保持 rescuedSeconds 兼容字段。 */
     public JSObject dashboardSummary() {
         FlowDao dao = FlowDatabase.get(context).flowDao();
-        DailySummaryEntity summary = dao.summaryForDay(today());
+        long now = System.currentTimeMillis();
+        String date = day(now);
+        DailySummaryEntity summary = dao.summaryForDay(date);
         JSObject result = new JSObject();
+        putPauses(result, pausesByDay(dao, 1, now).get(date));
         result.put("blockCount", summary == null ? 0 : summary.blockCount);
         result.put("restCount", summary == null ? 0 : summary.restCount);
         result.put("pullbackOutcomeCount", summary == null ? 0 : summary.pullbackOutcomeCount);
@@ -74,8 +77,7 @@ public final class NativeFlowStatisticsService {
         result.put("postRestTargetSeconds", summary == null ? 0L : summary.postRestTargetSeconds);
         result.put("reflectionValue", summary == null ? 0 : summary.reflectionValue);
         long unlockSeconds = summary == null ? 0L : summary.graceSeconds;
-        // Kept for older WebView bundles while the UI switches to the
-        // more accurate "rest-earned access window" wording.
+        // Compatibility for older bundles and records from before v17.
         result.put("rescuedSeconds", unlockSeconds);
         result.put("unlockSeconds", unlockSeconds);
         ProgressEntity progress = dao.getProgress();
@@ -91,7 +93,9 @@ public final class NativeFlowStatisticsService {
     public JSObject statisticsHistory(int days) {
         int bounded = boundDays(days);
         FlowDao dao = FlowDatabase.get(context).flowDao();
-        String firstDay = dayDaysAgo(bounded - 1);
+        long now = System.currentTimeMillis();
+        Map<String, PauseCounts> pauses = pausesByDay(dao, bounded, now);
+        String firstDay = dayDaysAgo(bounded - 1, now);
         Map<String, Long> usageByDay = new HashMap<>();
         for (DailyUsageEntity row : dao.usageSince(firstDay)) {
             usageByDay.put(
@@ -105,10 +109,11 @@ public final class NativeFlowStatisticsService {
         }
         JSArray history = new JSArray();
         for (int daysAgo = bounded - 1; daysAgo >= 0; daysAgo--) {
-            String date = dayDaysAgo(daysAgo);
+            String date = dayDaysAgo(daysAgo, now);
             DailySummaryEntity summary = summariesByDay.get(date);
             JSObject item = new JSObject();
             item.put("date", date);
+            putPauses(item, pauses.get(date));
             item.put("screenTimeSeconds", Math.max(
                     usageByDay.getOrDefault(date, 0L),
                     summary == null ? 0L : summary.legacyScreenSeconds
@@ -127,6 +132,42 @@ public final class NativeFlowStatisticsService {
         JSObject result = new JSObject();
         result.put("days", history);
         return result;
+    }
+
+    private static class PauseCounts {
+        int early;
+        int natural;
+        int reminder;
+        int local;
+    }
+
+    private static Map<String, PauseCounts> pausesByDay(FlowDao dao, int days, long now) {
+        Calendar since = Calendar.getInstance();
+        since.setTimeInMillis(now);
+        since.add(Calendar.DAY_OF_YEAR, 1 - days);
+        since.set(Calendar.HOUR_OF_DAY, 0);
+        since.set(Calendar.MINUTE, 0);
+        since.set(Calendar.SECOND, 0);
+        since.set(Calendar.MILLISECOND, 0);
+        Map<String, PauseCounts> counts = new HashMap<>();
+        SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        for (FlowDao.PauseRow row : dao.pausesBetween(since.getTimeInMillis(), now)) {
+            PauseCounts count = counts.computeIfAbsent(date.format(new Date(row.timestamp)), key -> new PauseCounts());
+            switch (row.type) {
+                case "early_stop": count.early++; break;
+                case "natural_rest": count.natural++; break;
+                case "reminder_stop": count.reminder++; break;
+                case "local_break": count.local++; break;
+            }
+        }
+        return counts;
+    }
+
+    private static void putPauses(JSObject result, PauseCounts counts) {
+        result.put("earlyStopCount", counts == null ? 0 : counts.early);
+        result.put("naturalRestCount", counts == null ? 0 : counts.natural);
+        result.put("reminderStopCount", counts == null ? 0 : counts.reminder);
+        result.put("localBreakCount", counts == null ? 0 : counts.local);
     }
 
     /**
@@ -206,7 +247,12 @@ public final class NativeFlowStatisticsService {
 
     /** 计算 N 天前的日期键。 */
     public static String dayDaysAgo(int daysAgo) {
+        return dayDaysAgo(daysAgo, System.currentTimeMillis());
+    }
+
+    private static String dayDaysAgo(int daysAgo, long now) {
         Calendar calendar = Calendar.getInstance();
+        calendar.setTimeInMillis(now);
         calendar.add(Calendar.DAY_OF_YEAR, -Math.max(0, daysAgo));
         return day(calendar.getTimeInMillis());
     }

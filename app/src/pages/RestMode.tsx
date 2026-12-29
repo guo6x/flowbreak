@@ -20,7 +20,7 @@ import { markRestInterruptionSeen, REST_INTERRUPTED_NOTICE } from '../backend/st
 import { acknowledgeRestInterruption } from '../backend/nativeStateSync';
 
 import { activities, getActivityByIndex } from './rest-mode/activities';
-import { themedParticles, calmColor } from './rest-mode/themeData';
+import { calmColor } from './rest-mode/themeData';
 import { lerpColor } from './rest-mode/colorUtils';
 import { playChime } from './rest-mode/ambientAudio';
 import { useRestTimer } from './rest-mode/useRestTimer';
@@ -138,7 +138,7 @@ function RestSession({ onSettled, onSession }: RestProps) {
   const [nativeStartPending, setNativeStartPending] = useState(isNative);
   const [nativeBeginTokenAvailable, setNativeBeginTokenAvailable] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
   const [activityStartSecond, setActivityStartSecond] = useState(0);
   const [rewardUntil, setRewardUntil] = useState<number | null>(null);
   const showReward = rewardUntil !== null;
@@ -164,10 +164,6 @@ function RestSession({ onSettled, onSession }: RestProps) {
   const mounted = useRef(true);
   const readVersion = useRef(0);
   const latestZero = useRef(false);
-  // Fanfare timeouts created in handleComplete. Tracked so that unmount
-  // during the 300ms chime sequence cannot fire setState on an unmounted
-  // component or leak pending callbacks.
-  const fanfareTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const cancelledRestRef = useRef(false);
   const restCancellationPromiseRef = useRef<Promise<void> | null>(null);
   const beginRequestRejectedRef = useRef(false);
@@ -527,29 +523,6 @@ function RestSession({ onSettled, onSession }: RestProps) {
 
   // ===== Static activity & derived visuals =====
   const activity = getActivityByIndex(activityIdx);
-  const ambientParticles = useMemo(
-    () => (themedParticles[profile.selectedBackground] || themedParticles[0]).map((emoji) => ({
-      emoji,
-      x: (Math.random() - 0.5) * 60,
-      rotate: Math.random() * 360,
-      duration: 8 + Math.random() * 7,
-      delay: Math.random() * 5,
-      left: 8 + Math.random() * 84,
-    })),
-    [profile.selectedBackground],
-  );
-  const confetti = useMemo(
-    () => Array.from({ length: 25 }, (_, i) => ({
-      rotate: 720 + Math.random() * 360,
-      duration: 2.5 + Math.random() * 2,
-      delay: Math.random() * 0.6,
-      left: 8 + Math.random() * 84,
-      color: [
-        '#247353', '#367C98', '#B7CDBB', '#C9B48D', '#80A69A', '#A4BECB',
-      ][i % 6],
-    })),
-    [],
-  );
   const breathColor = useMemo(
     () => lerpColor(activity.color, calmColor, progress),
     [activity.color, progress],
@@ -559,17 +532,19 @@ function RestSession({ onSettled, onSession }: RestProps) {
   // must not start a second, independent timeline for the exercise.
   const elapsedSeconds = Math.max(0, totalDuration - timeLeft);
   const activitySeconds = Math.max(0, elapsedSeconds - activityStartSecond);
-  const stepNumber = Math.floor(activitySeconds / 6);
+  const paced = activity.id !== 'eye';
+  const phase = activitySeconds % 10;
+  const stepNumber = paced ? Math.floor(activitySeconds / 10) * 2 + (phase < 4 ? 0 : 1)
+    : Math.floor(activitySeconds / 6);
   const stepIdx = stepNumber % activity.steps.length;
-  const stepProgress = (activitySeconds % 6) * 100 / 6;
+  const stepProgress = (paced ? (phase < 4 ? phase / 4 : (phase - 4) / 6) : activitySeconds % 6 / 6) * 100;
 
   const lastCue = useRef('');
   useEffect(() => {
-    if (showReward || guidancePaused || document.visibilityState === 'hidden') return;
+    if (isMuted || showReward || guidancePaused || document.visibilityState === 'hidden') return;
     const cue = `${activity.id}:${stepNumber}`;
     if (cue === lastCue.current) return;
     lastCue.current = cue;
-    if (isMuted) return;
     playChime(500 + stepIdx * 40, 0.25);
     vibrateIfActivated(30, isNative);
   }, [activity.id, stepNumber, stepIdx, showReward, isMuted, guidancePaused, isNative]);
@@ -580,17 +555,6 @@ function RestSession({ onSettled, onSession }: RestProps) {
     const delay = setTimeout(() => setRewardContentVisible(true), 500);
     return () => clearTimeout(delay);
   }, [showReward]);
-
-  // ===== Fanfare timeout cleanup on unmount =====
-  // The chime sequence in handleComplete schedules up to two follow-up
-  // timeouts. If the component unmounts mid-sequence (e.g. user navigates
-  // away), clear them to avoid leaking pending callbacks.
-  useEffect(() => {
-    return () => {
-      fanfareTimeoutsRef.current.forEach(t => clearTimeout(t));
-      fanfareTimeoutsRef.current = [];
-    };
-  }, []);
 
   // ===== Completion flow =====
   // Re-entry guard: `completionInFlightRef` is a synchronous ref-based lock
@@ -619,9 +583,11 @@ function RestSession({ onSettled, onSession }: RestProps) {
           activity: activity.id,
           duration: totalDuration,
           restSessionId: restSessionIdRef.current ?? 0,
+          returnToDesktop: true,
         });
         deadline = result.graceUntil;
-        setBlockState('GRACE', deadline, '');
+        setBlockState(deadline > 0 ? 'GRACE' : 'IDLE', deadline, '');
+        if (deadline <= 0) useStore.setState({ continuousSessionSeconds: 0 });
         useStore.setState({ points: result.points, streak: result.streak });
         setRewardBadgeTitle(result.achievement === 'health_guardian' ? '健康守护者' : null);
         completedRestRef.current = true;
@@ -631,13 +597,13 @@ function RestSession({ onSettled, onSession }: RestProps) {
         completionInFlightRef.current = false;
         if (!mounted.current) return;
         setOperationError(error instanceof Error && /休息|解锁|使用情况/.test(error.message)
-          ? error.message : '未能确认解锁结果，请点击重试。');
+          ? error.message : '暂时无法核对休息记录，请重试。');
         setCompleting(false);
         return;
       }
     } else {
-      deadline = Date.now() + 10 * 60 * 1000;
-      setBlockState('GRACE', deadline, '');
+      deadline = 0;
+      setBlockState('IDLE', 0, '');
       const beforeAchievements = useStore.getState().achievements;
       completeRest(activity.id, totalDuration);
       const afterState = useStore.getState();
@@ -652,17 +618,6 @@ function RestSession({ onSettled, onSession }: RestProps) {
     }
     if (!mounted.current) return;
     stopAmbient();
-    // Play completion fanfare. Track the timeouts so unmount during the
-    // 300ms sequence cannot leak pending callbacks.
-    if (!isMuted) {
-      playChime(523, 0.2);
-      fanfareTimeoutsRef.current.push(
-        setTimeout(() => playChime(659, 0.2), 150),
-      );
-      fanfareTimeoutsRef.current.push(
-        setTimeout(() => playChime(784, 0.3), 300),
-      );
-    }
     setRewardUntil(deadline);
     onSettled?.();
     setCompleting(false);
@@ -772,7 +727,6 @@ function RestSession({ onSettled, onSession }: RestProps) {
   if (showReward) {
     return (
       <RestCompleteView
-        confetti={confetti}
         selectedBackground={profile.selectedBackground}
         isMonitoring={isMonitoring}
         deadline={rewardUntil}
@@ -787,9 +741,10 @@ function RestSession({ onSettled, onSession }: RestProps) {
   return (
     <RestActivityView
       selectedBackground={profile.selectedBackground}
-      ambientParticles={ambientParticles}
       activity={activity}
       activityIdx={activityIdx}
+      phaseSeconds={phase}
+      guiding={!guidancePaused}
       slideDirection={slideDirection}
       timeLeft={timeLeft}
       progress={progress}

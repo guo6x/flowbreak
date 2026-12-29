@@ -191,26 +191,83 @@ public class FlowOverlayControllerTest {
         assertNull(getField(controller, "graceCountdownBar"));
     }
 
-    @Test public void stageRemindersStayBelowToolbarAndKeepUnderlyingControlsUsable() throws Exception {
+    @Test public void stagesHaveDistinctTouchAndAccessibilityBehavior() throws Exception {
         FlowOverlayController controller = createOverlayController();
         org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
-        for (int level : new int[] {1, 2}) {
-            controller.showWarningBar(level, level == 1 ? 240_000L : 300_000L, 5);
-            main.idle();
-            View view = (View) getField(controller, "warningBar");
-            assertNotNull(view);
-            WindowManager.LayoutParams layout = (WindowManager.LayoutParams) view.getLayoutParams();
-            assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, layout.width);
-            assertEquals(Gravity.TOP, layout.gravity & Gravity.VERTICAL_GRAVITY_MASK);
-            assertTrue(layout.y >= Math.round(56 * view.getResources().getDisplayMetrics().density));
-            assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
-            assertEquals(0, layout.flags & WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
-            assertEquals(level == 1 ? "已用 80% · 可以准备收尾了" : "已用满 5 分钟 · 记得保存进度",
-                    ((TextView) view).getText().toString());
-        }
+        controller.showWarningBar(1, 240_000L, 5);
+        main.idle();
+        View first = (View) getField(controller, "warningBar");
+        WindowManager.LayoutParams layout = (WindowManager.LayoutParams) first.getLayoutParams();
+        assertEquals(Gravity.TOP, layout.gravity & Gravity.VERTICAL_GRAVITY_MASK);
+        assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+        assertTrue(layout.alpha <= 0.8f);
+        assertEquals("已用 4 分钟 · 还有 1 分钟", ((TimeHintView) first).label.getText().toString());
+        controller.showWarningBar(2, 300_000L, 5);
+        main.idle();
+        assertFalse(first.isAttachedToWindow());
+        ChoicePromptView choice = (ChoicePromptView) getField(controller, "warningBar");
+        layout = (WindowManager.LayoutParams) choice.getLayoutParams();
+        assertEquals(Gravity.BOTTOM, layout.gravity & Gravity.VERTICAL_GRAVITY_MASK);
+        assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0);
+        assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0);
+        assertTrue((layout.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+        assertTrue(layout.width > 0 && layout.width < first.getResources().getDisplayMetrics().widthPixels);
+        assertEquals("用最后 1 分钟收尾", choice.finish.getText().toString());
+        assertTrue(choice.rest.getText().toString().startsWith("现在休息 "));
+        controller.showWarningBar(2, 315_000L, 5);
+        main.idle();
+        assertEquals("用最后 45 秒收尾", choice.finish.getText().toString());
+        assertTrue(choice.finish.performClick());
+        main.idle();
+        assertFalse(choice.isAttachedToWindow());
+        controller.showWarningBar(2, 316_000L, 5);
+        main.idle();
+        assertNull(getField(controller, "warningBar"));
+        // A removed card cannot reopen a session or cancel another one.
+        choice.rest.performClick();
+        assertEquals(0, restRequests);
+    }
+
+    @Test public void earlyRestTapIsSingleUseAndDismissedRoundStaysQuiet() throws Exception {
+        FlowOverlayController controller = createOverlayController();
+        org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
+        controller.showWarningBar(2, 300_000L, 5, "round", 120);
+        main.idle();
+        ChoicePromptView choice = (ChoicePromptView) getField(controller, "warningBar");
+        assertEquals("现在休息 2 分钟", choice.rest.getText());
+        choice.rest.performClick();
+        choice.rest.performClick();
+        main.idle();
+        assertEquals(1, restRequests);
+        controller.dismissAll();
+        controller.showWarningBar(2, 325_000L, 5, "round", 120);
+        main.idle();
+        assertNull(getField(controller, "warningBar"));
+        controller.showWarningBar(2, 300_000L, 5, "new", 120);
+        main.idle();
+        assertNotNull(getField(controller, "warningBar"));
+        choice.finish.performClick();
+        assertNotNull(getField(controller, "warningBar"));
         controller.dismissAll();
         main.idle();
     }
+
+    @Test public void timeCueDoesNotNeedWindowFocus() {
+        Context context = ApplicationProvider.getApplicationContext();
+        TimeHintView view = new TimeHintView(context, "已用 4 分钟", 400);
+        WindowManager wm = context.getSystemService(WindowManager.class);
+        WindowManager.LayoutParams attributes = new WindowManager.LayoutParams(-1, -1,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        attributes.alpha = .76f;
+        wm.addView(view, attributes);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(view.hasWindowFocus());
+        wm.removeView(view);
+    }
+
+    private int restRequests;
 
     @Test public void stageReminderIsBriefAndDoesNotReopenOnEveryTick() throws Exception {
         FlowOverlayController controller = createOverlayController();
@@ -222,7 +279,8 @@ public class FlowOverlayControllerTest {
         assertTrue(controller.isStageVisible(BlockStateMachine.State.PERCEPTION));
         assertFalse(controller.isStageVisible(BlockStateMachine.State.COGNITION));
         int screenWidth = first.getResources().getDisplayMetrics().widthPixels;
-        assertTrue(((TextView) first).getMaxWidth() > 0 && ((TextView) first).getMaxWidth() < screenWidth);
+        int max = ((TimeHintView) first).label.getMaxWidth();
+        assertTrue(max > 0 && max < screenWidth);
         main.idleFor(7, TimeUnit.SECONDS);
         assertNull(getField(controller, "warningBar"));
         assertFalse(controller.isStageVisible(BlockStateMachine.State.PERCEPTION));
@@ -267,6 +325,7 @@ public class FlowOverlayControllerTest {
                 new Handler(Looper.getMainLooper()),
                 new FlowOverlayController.Callbacks() {
                     @Override public void onStartRest() { }
+                    @Override public void onEarlyRest(String key) { restRequests++; }
                     @Override public void onEmergencyLongPress(
                             FlowOverlayController.EmergencyUnlockCompletion completion
                     ) { completion.onComplete(false); }

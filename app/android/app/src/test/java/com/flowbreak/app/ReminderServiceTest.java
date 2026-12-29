@@ -169,7 +169,30 @@ public class ReminderServiceTest {
                 assertTrue(session.sample(end, end, "test.feed", null));
                 assertTrue((boolean) ReflectionHelpers.callInstanceMethod(service, "notifyIfCurrent"));
                 publish(service, "notified");
-                assertNotNull(notifications.getNotification(ReminderService.ALERT));
+                android.app.Notification alert = notifications.getNotification(ReminderService.ALERT);
+                assertNotNull(alert);
+                assertEquals(1, alert.actions.length);
+                Intent open = Shadows.shadowOf(alert.actions[0].actionIntent).getSavedIntent();
+                assertEquals(LocalBreakActivity.class.getName(), open.getComponent().getClassName());
+                String key = open.getStringExtra("noticeKey");
+                assertTrue(ReminderService.canStartBreak(key));
+                if (start == 1000) {
+                    try (var breakPage = Robolectric.buildActivity(LocalBreakActivity.class, open).setup()) {
+                        LocalBreakActivity page = breakPage.get();
+                        assertFalse("The notification is single-use", ReminderService.canStartBreak(key));
+                        assertNull(notifications.getNotification(ReminderService.ALERT));
+                        assertFalse(((PauseEvidence) ReflectionHelpers.getField(service, "pause")).key().isEmpty());
+                        android.widget.Button returnButton = ReflectionHelpers.getField(page, "end");
+                        assertNotNull(returnButton);
+                        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(120));
+                        assertEquals("返回首页", returnButton.getText().toString());
+                        returnButton.performClick();
+                        assertTrue(page.isFinishing());
+                        Intent result = Shadows.shadowOf(page).getNextStartedActivity();
+                        assertEquals(MainActivity.class.getName(), result.getComponent().getClassName());
+                        assertFalse(prefs.contains("graceUntil"));
+                    }
+                }
                 if (start == 1000) {
                     for (int t = end + 2000; t <= end + 34000; t += 2000) {
                         assertFalse(session.sample(t, t, "home", null));
@@ -178,9 +201,15 @@ public class ReminderServiceTest {
                     session.interrupt();
                 }
                 publish(service, "waiting");
+                assertFalse(ReminderService.canStartBreak(key));
                 assertFalse(session.reminded());
                 assertNull(notifications.getNotification(ReminderService.ALERT));
                 assertNotNull(notifications.getNotification(ReminderService.ONGOING));
+                try (var expired = Robolectric.buildActivity(LocalBreakActivity.class, open).setup()) {
+                    assertTrue(expired.get().isFinishing());
+                    assertFalse(new LocalBreakTimer(prefs, RestSessionClock.currentBootCount(app),
+                            SystemClock.elapsedRealtime()).active());
+                }
             }
         } finally { instance.destroy(); }
     }

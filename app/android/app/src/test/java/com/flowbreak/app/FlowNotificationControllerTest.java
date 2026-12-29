@@ -57,7 +57,7 @@ public class FlowNotificationControllerTest {
         FlowNotificationController.State s = state(
                 BlockStateMachine.State.BLOCKED, 30 * 60_000L, 0L, 25, false
         );
-        assertEquals("已暂停 · 完成休息可解锁 10 分钟",
+        assertEquals("先停一下，完成休息后重新计时",
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 
@@ -65,7 +65,7 @@ public class FlowNotificationControllerTest {
         FlowNotificationController.State s = state(
                 BlockStateMachine.State.RESTING, 0L, 0L, 25, false
         );
-        assertEquals("休息中 · 完成后解锁 10 分钟",
+        assertEquals("锁屏也能计时，到时请确认完成",
                 FlowNotificationController.formatServiceContent(s, NOW));
     }
 

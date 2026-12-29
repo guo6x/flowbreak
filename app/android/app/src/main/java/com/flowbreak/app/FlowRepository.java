@@ -11,7 +11,7 @@ import java.util.concurrent.Future;
 public final class FlowRepository {
     private static volatile FlowRepository instance;
     private final FlowDao dao;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private static final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     private FlowRepository(Context context) {
         dao = FlowDatabase.get(context).flowDao();
@@ -27,6 +27,11 @@ public final class FlowRepository {
     }
 
     public FlowDao dao() { return dao; }
+
+    // Serialize explicitly saved breaks with backup barriers and clearAllBlocking.
+    static void writeLocalBreak(Runnable write) {
+        executor.execute(write);
+    }
 
     public void log(String type, String packageName, String activity, long duration, String metadata) {
         executor.execute(() -> dao.insertEvent(new FlowEventEntity(

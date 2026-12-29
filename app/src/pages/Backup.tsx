@@ -131,7 +131,7 @@ export default function Backup() {
           </section>
           {profile.onboardingDone && <section className="card p-5 mb-4">
             <h2 className="text-[17px] font-bold flex items-center gap-2"><Archive className="text-primary" size={20} aria-hidden="true" />保存本机备份</h2>
-            <p className="text-gray-600 mt-2 mb-4 text-[15px] leading-6">备份包含个人偏好、应用选择、时长设置、使用记录、休息和积分。不会迁移系统权限、强阻断或临时解锁。</p>
+            <p className="text-gray-600 mt-2 mb-4 text-[15px] leading-6">备份包含个人偏好、应用选择、时长与休息规则、使用与停下记录、休息和积分。不会迁移系统权限、强阻断或临时解锁。</p>
             <button disabled={!!working} className="min-h-12 bg-primary/10 text-primary font-semibold rounded-2xl w-full px-4 py-3" onClick={() => void run('save')}>保存到文件</button>
           </section>}
         </>}

@@ -29,14 +29,13 @@ public final class RestEntryActivity extends NativePage {
     private TextView hint;
     private TextView message;
     // UI only. This process remembers a choice for the same verified session, never an access grant.
-    private static long breathingSession;
-    private Button eye;
-    private Button breath;
+    private static long selectedSession;
+    private static String sessionExercise = "eye";
+    private RestGuide guide;
     private Button confirm;
     private Button cancel;
     private Button home;
     private Button repair;
-    private View exercises;
     private boolean checkService;
     private boolean missingUsage;
     private long id;
@@ -46,6 +45,7 @@ public final class RestEntryActivity extends NativePage {
     private boolean busy;
     private boolean ready;
     private boolean done;
+    private boolean interruptedResult;
     private int visit;
     private String exercise = "eye";
 
@@ -55,27 +55,31 @@ public final class RestEntryActivity extends NativePage {
                 .putExtra(BLOCKER, true);
     }
 
+    static Intent fromPrompt(Context context, String key) {
+        return new Intent(context, RestEntryActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("promptKey", key);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         createPage();
         controller = new NativeFlowServiceController(this);
         brand();
-        artwork();
-        heading = text(page, "正在核对休息", 23, INK, 22, true);
-        clock = text(page, "", 52, GREEN, 6, true);
+        RestScene scene = artwork();
+        heading = text(page, "正在核对休息", 23, INK, 21, true);
+        heading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        guide = new RestGuide(this, scene, true, this::selectExercise);
+        clock = text(page, "", 27, GREEN, 9, true);
         clock.setFontFeatureSettings("tnum");
-        hint = text(page, "暂时离开所选应用。锁屏也能计时，结束后请回来确认。", 15, MUTED, 8, false);
+        hint = text(page, "锁屏也能计时，结束后请回来确认。", 15, MUTED, 6, false);
         if (state != null) {
             id = state.getLong("id");
             token = state.getString("token", "");
             requestedAt = state.getLong("at");
             exercise = state.getString("exercise", "eye");
+            interruptedResult = state.getBoolean("interruptedResult");
         }
-        eye = option("看远处", true, v -> selectExercise(false));
-        breath = option("深呼吸", false, v -> selectExercise(true));
-        pair(page, eye, breath, 16);
-        exercises = (View) eye.getParent();
-        exercises.setVisibility(View.GONE);
         clock.setVisibility(View.GONE);
         message = text(page, "", 15, INK, 10, true);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -87,7 +91,7 @@ public final class RestEntryActivity extends NativePage {
             notice(opened ? "" : "无法打开设置，请从手机设置中手动检查权限。");
         });
         repair.setVisibility(View.GONE);
-        confirm = action(page, "完成休息", true, 12, v -> complete());
+        confirm = action(page, "确认完成，回到桌面", true, 16, v -> complete());
         cancel = action(page, "结束本次休息", false, 10, v -> askToCancel());
         home = action(page, "返回首页", false, 10, v -> goHome());
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -112,23 +116,19 @@ public final class RestEntryActivity extends NativePage {
         }
     }
 
-    private void selectExercise(boolean breathe) {
+    private void selectExercise(String choice) {
         if (done || ready || id <= 0) return;
-        breathingSession = breathe ? id : 0L;
-        updateExercise(breathe);
-        update(heading, breathe ? "慢慢吸气，再慢慢呼气" : "放松眼睛，看看远处");
-    }
-
-    private void updateExercise(boolean breathe) {
-        if (eye.isSelected() == !breathe && breath.isSelected() == breathe) return;
-        exercise = breathe ? "breathe" : "eye";
-        eye.setSelected(!breathe);
-        breath.setSelected(breathe);
-        style(eye, !breathe);
-        style(breath, breathe);
+        selectedSession = id;
+        exercise = sessionExercise = choice;
+        update(heading, RestGuide.heading(choice));
     }
 
     private void goHome() {
+        if (done && interruptedResult) {
+            // Acknowledge only this result when the user leaves it. The controller
+            // rechecks the session so an old screen cannot dismiss a newer notice.
+            NativeFlowServiceController.acknowledgeRestInterruption(prefs(), id);
+        }
         startActivity(MainActivity.home(this));
         finish();
     }
@@ -145,7 +145,7 @@ public final class RestEntryActivity extends NativePage {
             NativeFlowPermissionManager access = new NativeFlowPermissionManager(this);
             if (MainActivity.pendingRestore(p) || ReminderService.enabled(p) || ReminderService.running()
                     || !access.isProtectionRuntimeAvailable()) {
-                end("暂时无法开始引导休息", "请回到首页核对当前模式。独立计时仍可使用。");
+                end("暂时无法开始引导休息", "请回到首页核对当前模式。自由休息仍可使用。");
                 return;
             }
             if (MainActivity.hasRest(p)) {
@@ -158,12 +158,17 @@ public final class RestEntryActivity extends NativePage {
                 });
                 return;
             }
+            String key = getIntent().getStringExtra("promptKey");
+            if (key != null && (!FlowForegroundService.isCurrentPrompt(key) || !MainActivity.wantsProtection(p))) {
+                end("这轮提醒已结束", "可以回到首页，按自己的节奏开始休息。");
+                return;
+            }
             String state = controller.blockState(p).optString("state", "IDLE");
             if ((fromBlocker && !"BLOCKED".equals(state))
                     || !FlowForegroundService.isRestEntryAllowedForState(state)
                     || "GRACE".equals(state) || !access.hasUsageStats()
                     || (MainActivity.wantsProtection(p) && !access.hasOverlay())) {
-                end("休息还没有开始", "请核对使用情况访问和保护状态，或使用独立计时。");
+                end("休息还没有开始", "请核对使用情况访问和保护状态，或使用自由休息。");
                 return;
             }
             synchronized (RestBeginRequestTokenStore.LOCK) {
@@ -241,15 +246,16 @@ public final class RestEntryActivity extends NativePage {
         }
         if (!matches || current != id) {
             if (id == value.optLong("completedRestSessionId")) {
-                end("休息完成", "已保存这次休息。可在首页查看剩余访问时间。");
+                end("休息完成", "这次休息已记录。下次打开所选应用时重新计时。");
             } else if (id == value.optLong("interruptedRestSessionId")) {
-                end("本次休息中断了", "休息期间使用了所选应用，未获得访问时间。");
+                interruptedResult = true;
+                end("本次休息中断了", "使用所选应用累计满 5 秒。准备好后，可以再试一次。");
             } else {
                 end("休息状态已变化", "请返回首页查看当前状态。");
             }
             return;
         }
-        updateExercise(breathingSession == id || "breathe".equals(exercise));
+        if (selectedSession == id) exercise = sessionExercise;
         boolean valid = value.optBoolean("restClockValid") && !value.optBoolean("restCancellationPending")
                 && value.optLong("restRequiredSeconds") > 0L;
         long seconds = value.optLong("restRemainingSeconds", -1L);
@@ -259,16 +265,19 @@ public final class RestEntryActivity extends NativePage {
         repair.setVisibility(permitted ? View.GONE : View.VISIBLE);
         if (!permitted) update(repair, !usage ? "检查使用情况访问" : "检查悬浮窗权限");
         ready = valid && seconds == 0L && active && permitted;
-        clock.setVisibility(View.VISIBLE);
-        exercises.setVisibility(valid && active && permitted && !ready ? View.VISIBLE : View.GONE);
-        update(heading, !permitted ? "请先恢复权限" : !valid || !active ? "需要核对休息状态" : ready ? "准备好了吗？"
-                : "eye".equals(exercise) ? "放松眼睛，看看远处" : "慢慢吸气，再慢慢呼气");
+        clock.setVisibility(ready ? View.GONE : View.VISIBLE);
+        if (valid && active && permitted && !ready) guide.show(exercise);
+        else guide.hide();
+        update(heading, !permitted ? "请先恢复权限" : !valid || !active ? "需要核对休息状态"
+                : ready ? BreakPlan.duration(value.optLong("restRequiredSeconds")) + "到了"
+                : RestGuide.heading(exercise));
         update(clock, valid ? MainActivity.time(seconds) : "—");
         update(hint, !permitted ? "回来后会重新核对本次休息。记录不完整时不会放行。"
                 : !valid || !active ? "计时尚未确认，请返回首页检查。不会自动放行。"
-                : ready ? "确认后会核对这段时间的使用记录。完成休息可获得 10 分钟访问时间。"
-                : "锁屏也能计时。使用所选应用累计满 5 秒，本次休息就会中断。");
-        buttons(ready, active && !token.isEmpty() && !value.optBoolean("restCancellationPending"));
+                : ready ? "确认后会核对这次休息。下次打开所选应用时重新计时。也可以稍后回来确认。"
+                : "锁屏也能计时，到时回来确认。使用所选应用累计满 5 秒会中断。");
+        home.setVisibility(ready ? View.GONE : View.VISIBLE);
+        buttons(ready, !ready && active && !token.isEmpty() && !value.optBoolean("restCancellationPending"));
     }
 
     private void buttons(boolean finish, boolean quit) {
@@ -278,13 +287,18 @@ public final class RestEntryActivity extends NativePage {
 
     private void complete() {
         if (busy || !visible || !ready || done || id <= 0L) return;
+        final int confirmedVisit = visit;
         busy = true;
         buttons(false, false);
         notice("正在核对休息记录…");
         boolean queued = FlowForegroundService.requestRestCompletion(id, exercise,
                 new NativeFlowRestCoordinator(this), new FlowForegroundService.RestCompletionCallback() {
                     @Override public void onSuccess(NativeFlowRestCoordinator.Result result) {
-                        end("休息完成", "这次休息已保存。可在首页查看剩余访问时间。");
+                        main.post(() -> {
+                            if (!alive()) return;
+                            showResult("休息完成", "这次休息已记录。下次打开所选应用时重新计时。");
+                            if (visible && visit == confirmedVisit && hasWindowFocus()) returnToDesktop();
+                        });
                     }
                     @Override public void onRejected(String reason, Exception error) { retry(reason); }
                     @Override public void onDeferred() { retry(RestCompletionIntegrityGate.RETRYABLE_MESSAGE); }
@@ -295,7 +309,7 @@ public final class RestEntryActivity extends NativePage {
     private void askToCancel() {
         if (busy || done || !visible || id <= 0 || token.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle("结束本次休息？")
-                .setMessage("提前结束不会获得访问时间。")
+                .setMessage("提前结束不计入完成次数，并恢复原来的使用进度。")
                 .setNegativeButton("继续休息", null)
                 .setPositiveButton("确认结束", (dialog, which) -> cancelSession()).show();
     }
@@ -308,7 +322,7 @@ public final class RestEntryActivity extends NativePage {
         boolean queued = FlowForegroundService.requestRestCancellation(id, token,
                 new FlowForegroundService.RestCancellationCallback() {
                     @Override public void onCancelled() {
-                        end("已结束本次休息", "未获得额外访问时间。");
+                        end("已结束本次休息", "这次没有计入完成次数。可以回到首页查看当前状态。");
                     }
                     @Override public void onRejected(String reason) { retry(reason); }
                     @Override public void onDeferred() { retry("还未确认退出，请稍后重试。"); }
@@ -336,7 +350,8 @@ public final class RestEntryActivity extends NativePage {
         main.removeCallbacks(poll);
         buttons(false, false);
         repair.setVisibility(View.GONE);
-        exercises.setVisibility(View.GONE);
+        guide.hide();
+        home.setVisibility(View.VISIBLE);
         clock.setVisibility(View.GONE);
         update(heading, title);
         update(hint, note);
@@ -355,6 +370,7 @@ public final class RestEntryActivity extends NativePage {
         visible = false;
         ready = false;
         visit++;
+        guide.hide();
         buttons(false, false);
         main.removeCallbacks(poll);
         super.onPause();
@@ -364,6 +380,7 @@ public final class RestEntryActivity extends NativePage {
         if (done) {
             state.putString("result", heading.getText().toString());
             state.putString("note", hint.getText().toString());
+            state.putBoolean("interruptedResult", interruptedResult);
         }
         state.putLong("id", id);
         state.putString("token", token);

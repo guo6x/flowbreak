@@ -2,7 +2,6 @@ package com.flowbreak.app;
 
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -21,7 +20,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -30,8 +28,6 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
-import java.io.IOException;
-import java.io.InputStream;
 
 abstract class NativePage extends ComponentActivity {
     static final int INK = 0xff1e3328;
@@ -139,12 +135,26 @@ abstract class NativePage extends ComponentActivity {
     }
 
     void pair(LinearLayout parent, Button first, Button second, int top) {
+        // Keep actions whole when large text would strand one character on a second line.
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels, dp(520));
+        int inset = parent == page ? 0 : parent.getPaddingLeft() + parent.getPaddingRight();
+        int slot = (width - page.getPaddingLeft() - page.getPaddingRight() - inset - dp(8)) / 2;
+        if (buttonWidth(first) > slot || buttonWidth(second) > slot) {
+            add(parent, first, top);
+            add(parent, second, 8);
+            return;
+        }
         LinearLayout row = new LinearLayout(this);
         add(parent, row, top);
         row.addView(first, new LinearLayout.LayoutParams(0, -1, 1));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
         size.setMarginStart(dp(8));
         row.addView(second, size);
+    }
+
+    private static int buttonWidth(Button button) {
+        return (int) Math.ceil(button.getPaint().measureText(button.getText().toString()))
+                + button.getPaddingLeft() + button.getPaddingRight();
     }
 
     Button option(String title, boolean primary, View.OnClickListener click) {
@@ -154,23 +164,44 @@ abstract class NativePage extends ComponentActivity {
         return button;
     }
 
-    void artwork() {
-        if (landscape == null) {
-            try (InputStream stream = getAssets().open("public/scenes/0-small.webp")) {
-                landscape = BitmapFactory.decodeStream(stream);
-            } catch (IOException ignored) { return; }
-        }
-        if (landscape == null) return;
-        ImageView view = new ImageView(this);
-        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        view.setImageBitmap(landscape);
-        view.setBackground(round(TINT, 22));
-        view.setClipToOutline(true);
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    private RestScene landscapeView() {
+        if (landscape == null) landscape = RestScene.landscape(this);
+        return new RestScene(this, landscape);
+    }
+
+    LinearLayout landscapeCard() {
+        FrameLayout panel = new FrameLayout(this);
+        panel.setBackground(round(0xff124639, 23));
+        panel.setClipToOutline(true);
+        panel.addView(landscapeView(), new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout content = column();
+        content.setPadding(dp(18), dp(16), dp(18), dp(16));
+        content.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xf209382d, 0xc513443c, 0x38134337}));
+        panel.addView(content, new FrameLayout.LayoutParams(-1, -2));
+        add(page, panel, 16);
+        return content;
+    }
+
+    RestScene artwork() {
+        RestScene view = landscapeView();
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(
-                Math.min(168, getResources().getConfiguration().screenHeightDp / 5)));
-        size.topMargin = dp(18);
+                Math.max(100, Math.min(178, getResources().getConfiguration().screenHeightDp / 5))));
+        size.topMargin = dp(16);
         page.addView(view, size);
+        return view;
+    }
+
+    /** Only a foreground confirmation tap may send the user to the launcher. */
+    void returnToDesktop() {
+        if (!alive()) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (RuntimeException unavailable) {
+            startActivity(MainActivity.home(this));
+        }
+        finish();
     }
 
     int dp(int value) {

@@ -1,21 +1,70 @@
 // Presentational rest experience. Timing, native validation, and settlement
 // remain in RestMode and useRestTimer.
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { Moon, X, Eye, StretchHorizontal, Wind, ChevronLeft, ChevronRight, Check, Play, Pause, Volume2, VolumeX } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
-import type { RestActivity, AmbientParticle } from './types';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Moon, X, Check, Play, Pause, Volume2, VolumeX } from 'lucide-react';
+import type { RestActivity } from './types';
 import { themeGlows } from './themeData';
 import { formatTime } from './colorUtils';
 import RestExitDialog from './RestExitDialog';
 import Landscape from '../../components/Landscape';
 
-const iconMap: Record<string, LucideIcon> = { eye: Eye, stretch: StretchHorizontal, breathe: Wind };
+const modes = [
+  { id: 'eye', label: '看远处' },
+  { id: 'stretch', label: '松肩颈' },
+  { id: 'breathe', label: '深呼吸' },
+] as const;
+
+function Exercise({ id, theme, second, active, color }: {
+  id: string; theme: number; second: number; active: boolean; color: string;
+}) {
+  const reduced = useReducedMotion();
+  // The same elapsed second drives both the voice-free text and the next motion segment.
+  const amplitude = (t: number) => (1 - Math.cos(Math.PI * (t < 4 ? t / 4 : (10 - t) / 6))) / 2;
+  const still = !!reduced || !active;
+  const at = (n: number) => reduced ? .55 : amplitude(n);
+  const wave = at(still ? second : second + 1);
+  const animation = { duration: still ? 0 : 1, ease: 'linear' as const };
+  return (
+    <div className="relative grid w-full h-[clamp(136px,26dvh,235px)] place-items-center overflow-hidden rounded-[28px]">
+      <div aria-hidden="true" className="absolute inset-0"><Landscape theme={theme} /></div>
+      {id !== 'eye' && <div className="absolute inset-0 bg-[#05251e]/40" />}
+      {id === 'breathe' && (
+        <div role="img" aria-label="呼吸光圈，变大时吸气，变小时呼气" className="relative grid aspect-square h-[90%] place-items-center">
+          <motion.div aria-hidden="true" className="absolute inset-0 rounded-full border border-white/50 bg-white/15 p-[8%]"
+            initial={{ scale: .57 + .4 * at(second) }} animate={{ scale: .57 + .4 * wave }} transition={animation}>
+            <div className="h-full rounded-full bg-white/20 p-[11%]">
+              <div className="h-full rounded-full bg-[#e2f6e8]" style={{ boxShadow: '0 0 24px ' + color }} />
+            </div>
+          </motion.div>
+          <span className="relative text-[16px] font-semibold text-[#173f33]">{reduced ? '呼吸' : second < 4 ? '吸气' : '呼气'}</span>
+        </div>
+      )}
+      {id === 'stretch' && (
+        <svg role="img" aria-label="轻轻提肩，呼气时慢慢放松" viewBox="0 0 220 172" fill="none"
+          stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" className="relative h-[94%] max-w-full">
+          <circle cx="110" cy="51" r="25" />
+          {[1, -1].map(sign => (
+            <g key={sign} transform={sign === 1 ? undefined : 'translate(220,0) scale(-1,1)'}>
+              <motion.path initial={false} animate={{ d: `M96 82 C95 ${121 - 35 * wave} 47 ${90 - 40 * wave} 47 148` }} transition={animation} />
+              <motion.g initial={false} animate={{ y: -25 * wave }} transition={animation} strokeWidth="3.5">
+                <path d="M30 118 V88" />
+                <path d={second < 4 ? 'M22 96 L30 87 L38 96' : 'M22 110 L30 119 L38 110'} />
+              </motion.g>
+            </g>
+          ))}
+        </svg>
+      )}
+    </div>
+  );
+}
+
 
 export interface RestActivityViewProps {
   selectedBackground: number;
-  ambientParticles: AmbientParticle[];
   activity: RestActivity;
   activityIdx: number;
+  phaseSeconds?: number;
+  guiding?: boolean;
   slideDirection: 1 | -1;
   timeLeft: number;
   progress: number;
@@ -44,10 +93,9 @@ export interface RestActivityViewProps {
   onConfirmEarlyExit: () => void;
 }
 
-export default function RestActivityView({ selectedBackground, ambientParticles, activity, activityIdx, slideDirection, timeLeft, progress, breathColor, stepIdx, stepProgress, isMuted, isPaused, isNative, restClockValid = true, restTimerReady = !isNative, nativeReadyToFinish = true, nativeRestObserved = false, nativeStartPending = false, nativeBeginTokenAvailable = false, operationError, completing, confirmingEarlyExit, closing, onClose, onToggleMute, onTogglePause, onSwitchActivity, onComplete, onCancelEarlyExit, onConfirmEarlyExit }: RestActivityViewProps) {
+export default function RestActivityView({ selectedBackground, activity, activityIdx, slideDirection, phaseSeconds = 0, guiding = true, timeLeft, progress, breathColor, stepIdx, stepProgress, isMuted, isPaused, isNative, restClockValid = true, restTimerReady = !isNative, nativeReadyToFinish = true, nativeRestObserved = false, nativeStartPending = false, nativeBeginTokenAvailable = false, operationError, completing, confirmingEarlyExit, closing, onClose, onToggleMute, onTogglePause, onSwitchActivity, onComplete, onCancelEarlyExit, onConfirmEarlyExit }: RestActivityViewProps) {
   const reduceMotion = useReducedMotion();
   const selectedTheme = themeGlows[selectedBackground] || themeGlows[0];
-  const Icon = iconMap[activity.iconKey] || Eye;
   const busy = completing || closing;
   const canComplete = !isNative || (restTimerReady && restClockValid && nativeReadyToFinish);
   const nativeRestUnconfirmed = isNative && !restTimerReady;
@@ -57,7 +105,7 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
   const nativeStartupDescription = nativeStartPending
     ? '设备确认后才会开始计时。'
     : nativeRestObserved
-      ? '正在核对剩余时间。核对完成前不能解锁。'
+      ? '正在核对剩余时间，确认后可以继续。'
       : '请返回面板核对保护状态。';
   const exitContext = !nativeRestUnconfirmed ? 'active'
     : nativeStartPending || !nativeRestObserved ? 'unconfirmed' : 'recovering';
@@ -66,15 +114,7 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
   return (
     <div className="fixed inset-0 z-[100] text-white overflow-y-auto overscroll-contain"
       style={{ background: selectedTheme.baseBg }} data-testid="rest-activity-view">
-      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        <div className="absolute w-full top-[29%] aspect-[1.55] max-h-[58%] opacity-85"
-          style={{ WebkitMaskImage: 'linear-gradient(transparent, black 28%, black 72%, transparent)',
-            maskImage: 'linear-gradient(transparent, black 28%, black 72%, transparent)' }}>
-          <Landscape theme={selectedBackground} />
-        </div>
-        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-black/10 to-black/75" />
-        {!reduceMotion ? ambientParticles.slice(0, 5).map((particle, index) => <motion.div key={index} animate={{ y: ['110vh', '-10vh'], x: [0, particle.x], opacity: [0, 0.22, 0] }} transition={{ duration: particle.duration + 10, repeat: Infinity, delay: particle.delay, ease: 'linear' }} className="absolute w-1 h-1 rounded-full bg-white" style={{ left: `${particle.left}%` }} />) : null}
-      </div>
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 bg-gradient-to-b from-black/10 to-[#061e1b]/80" />
 
       <div className="relative z-10 min-h-dvh flex flex-col w-full max-w-[540px] mx-auto px-4 min-[360px]:px-6 [&_button:focus-visible]:outline-white"
         inert={confirmingEarlyExit} aria-hidden={confirmingEarlyExit || undefined}>
@@ -96,69 +136,55 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
             </div>
           ) : (
             <>
-              <div className="relative grid place-items-center h-[clamp(144px,26dvh,222px)] w-[clamp(144px,26dvh,222px)]">
-                {!reduceMotion && !isPaused && timeLeft > 0 && (
-                  <motion.div aria-hidden="true" className="absolute inset-0 rounded-full"
-                    animate={{ scale: [1, 1.12, 1], opacity: [0.08, 0.18, 0.08] }}
-                    transition={{ duration: 7, repeat: Infinity, ease: 'easeInOut' }} style={{ background: breathColor }} />
-                )}
-                <svg aria-hidden="true" className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 100 100" fill="none" strokeWidth="2.25">
-                  <circle cx="50" cy="50" r="48" stroke="white" strokeOpacity=".18" />
-                  <circle cx="50" cy="50" r="48" pathLength="100" stroke="#e7ffe5" strokeLinecap="round"
-                    strokeDasharray="100" strokeDashoffset={100 - progress * 100} />
-                </svg>
-                <div className="relative">
-                  <p className="text-[13px] text-white/90">{timeLeft <= 0 ? canComplete ? '可以完成休息了' : '正在核验时间' : isPaused ? '已暂停' : '剩余休息时间'}</p>
-                  <span role="timer" aria-label="剩余休息时间" aria-live="off"
-                    className="block mt-1 font-medium tabular-nums text-[clamp(32px,5.6dvh,48px)] tracking-tight leading-tight">
-                    {formatTime(timeLeft)}
-                  </span>
-                </div>
-              </div>
+              {timeLeft > 0 && <Exercise key={activity.id} id={activity.id} theme={selectedBackground} second={phaseSeconds}
+                active={guiding && !isPaused && !confirmingEarlyExit} color={breathColor} />}
 
               {timeLeft <= 0 ? (
-                <section className="w-full rounded-[26px] bg-[#081e21]/65 px-5 py-6">
-                  <h1 className="text-[20px] font-semibold">放松一下，慢慢回来</h1>
-                  <p className="mt-2 text-[15px] leading-relaxed text-white/90">
-                    {isNative ? '等看到休息完成的提示，再打开受限应用。' : '点击下方按钮，记录这次休息。'}
+                <section className="w-full text-center">
+                  <div className="overflow-hidden rounded-[26px] mb-6 h-[clamp(112px,25dvh,212px)]"><Landscape theme={selectedBackground} /></div>
+                  <h1 className="text-[23px] font-semibold">放松一下，慢慢回来</h1>
+                  <p className="mt-3 text-[15px] leading-relaxed text-white/90">
+                    {canComplete ? isNative ? '确认后会核对休息记录，下一轮从零计时。' : '记下这次休息，下一轮从零开始。'
+                      : '正在等待设备确认。'}
                   </p>
                 </section>
               ) : (
-                <div className="w-full rounded-[26px] bg-[#081e21]/65 p-3 min-[360px]:p-5">
-                  <div className="flex gap-1 items-center">
-                    <button onClick={() => onSwitchActivity(-1)} disabled={busy} aria-label="上一个休息活动" className="grid place-items-center w-11 h-11 shrink-0 rounded-full bg-white/10"><ChevronLeft size={21} /></button>
-                    <div className="flex-1">
-                      <h1 className="flex items-center justify-center gap-2 text-[20px] font-semibold">
-                        <Icon size={21} aria-hidden="true" />{activity.title}
-                      </h1>
-                      <p className="text-[13px] text-white/85 mt-1">{activity.desc}</p>
-                    </div>
-                    <button onClick={() => onSwitchActivity(1)} disabled={busy} aria-label="下一个休息活动" className="grid place-items-center w-11 h-11 shrink-0 rounded-full bg-white/10"><ChevronRight size={21} /></button>
+                <div className="w-full">
+                  <h1 className="text-[23px] font-semibold">{activity.title}</h1>
+                  <p className="text-[15px] text-white/85 mt-1">{activity.desc}</p>
+                  <div className="grid grid-cols-3 gap-1.5 my-4" role="group" aria-label="休息方式">
+                    {modes.map((mode, index) => (
+                      <button key={mode.id} aria-pressed={index === activityIdx} disabled={busy}
+                        onClick={() => { if (index !== activityIdx) onSwitchActivity((index - activityIdx + 3) % 3 === 1 ? 1 : -1); }}
+                        className={`min-h-12 px-1 py-2 rounded-2xl text-[15px] font-semibold ${index === activityIdx ? 'bg-white text-[#153b31]' : 'bg-white/15 text-white'}`}>
+                        {mode.label}
+                      </button>
+                    ))}
                   </div>
-                  <div className="flex justify-center gap-1.5 my-3" aria-label={`第 ${activityIdx + 1} 个休息活动，共 3 个`}>
-                    {[0, 1, 2].map(index => <span key={index} className={`h-1 rounded-full ${index === activityIdx ? 'w-4 bg-white' : 'w-1 bg-white/45'}`} />)}
-                  </div>
-                  <div className="pt-3 border-t border-white/15">
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.p key={`${activity.id}-${stepIdx}`} className="text-[17px] font-medium leading-snug"
-                        initial={{ opacity: 0, x: reduceMotion ? 0 : slideDirection * 9 }} animate={{ opacity: 1, x: 0 }}
-                        exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }}>
-                        {activity.steps[stepIdx]}
-                      </motion.p>
-                    </AnimatePresence>
+                  <div className="rounded-3xl bg-black/20 p-4">
+                    <motion.p key={`${activity.id}-${stepIdx}`} className="text-[17px] font-medium leading-snug"
+                      initial={reduceMotion ? false : { opacity: .7, x: slideDirection * 6 }}
+                      animate={{ opacity: 1, x: 0 }} transition={{ duration: reduceMotion ? 0 : 0.15 }}>
+                      {activity.steps[stepIdx]}
+                    </motion.p>
                     <div className="flex items-center gap-3 mt-2 px-1 text-[13px] text-white/85">
-                      <span>步骤 {stepIdx + 1}/{activity.steps.length}</span>
+                      <span>{activity.id === 'eye' ? '放松目光' : activity.id === 'stretch' ? '轻柔伸展' : '跟随呼吸'}</span>
                       <div aria-hidden="true" className="h-1 flex-1 rounded-full bg-white/20 overflow-hidden">
-                        <motion.div key={`${activity.id}-${stepIdx}`} className="h-full bg-white/80 rounded-full origin-left"
-                          initial={{ scaleX: stepProgress / 100 }}
-                          animate={{ scaleX: Math.min(1, stepProgress / 100 + (isPaused || reduceMotion ? 0 : 1 / 6)) }}
-                          transition={{ duration: isPaused || reduceMotion ? 0 : 1, ease: 'linear' }} />
+                        <div className="h-full bg-white/80 rounded-full origin-left" style={{ transform: `scaleX(${stepProgress / 100})` }} />
                       </div>
                     </div>
                   </div>
-                  <p className="mt-2 text-[13px] text-white/85">按自己的节奏进行，不适时停止动作。</p>
+                  <p className="mt-3 text-[13px] text-white/85">
+                    {activity.id === 'eye' ? '可以把手机放到一边。'
+                      : activity.id === 'stretch' ? '按舒服的幅度活动。'
+                      : reduceMotion ? '跟随文字，缓缓吸气，慢慢呼气。' : '光圈变大时吸气，变小时呼气。'}
+                  </p>
                 </div>
               )}
+              {timeLeft > 0 && <span role="timer" aria-label="剩余休息时间" aria-live="off"
+                className="text-[21px] tabular-nums text-white/90 tracking-tight">
+                <span className="text-[14px]">{isPaused ? '已暂停' : '还剩'}</span> {formatTime(timeLeft)}
+              </span>}
             </>
           )}
         </main>
@@ -182,7 +208,7 @@ export default function RestActivityView({ selectedBackground, ambientParticles,
           {!nativeRestUnconfirmed && timeLeft <= 0 ? (
             canComplete
               ? <button onClick={onComplete} disabled={busy} className="w-full min-h-13 rounded-2xl bg-white text-primary-dark font-bold text-[16px] flex items-center justify-center gap-2">
-                  <Check size={20} />{completing ? '正在解锁...' : operationError ? '重试解锁' : '完成休息'}
+                  <Check size={20} />{completing ? '正在确认…' : operationError ? '重新确认' : isNative ? '完成休息，回到桌面' : '完成休息'}
                 </button>
               : <p role="status" className="text-center text-[14px] py-3">休息计时正在重新核验，请稍候。</p>
           ) : (

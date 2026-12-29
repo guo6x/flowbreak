@@ -16,14 +16,13 @@ import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.widget.Button;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Common content for the blocking overlay and the fallback activity. */
 final class BlockPromptView extends ScrollView {
-    private static final String HOLD_HINT = "长按 10 秒紧急使用 · 每日一次";
+    private static final String HOLD_HINT = "紧急使用 5 分钟 · 长按 10 秒，每日一次";
     private static final long HOLD_MS = 10_000L;
     private final Handler main = new Handler(Looper.getMainLooper());
     private long holdUntil;
@@ -45,32 +44,51 @@ final class BlockPromptView extends ScrollView {
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
-        content.setPadding(dp(24), dp(48), dp(24), dp(44));
+        content.setPadding(dp(24), dp(36), dp(24), dp(32));
         addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        ImageView mark = new ImageView(context);
-        mark.setImageResource(R.mipmap.ic_launcher_round);
-        mark.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        content.addView(mark, dp(76), dp(76));
-        TextView title = label("先休息，再继续", 27, Color.rgb(24, 51, 41));
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(28), 0, dp(12));
-        content.addView(title);
+        android.content.SharedPreferences prefs = context.getSharedPreferences(FlowServiceStateStore.PREFS,
+                Context.MODE_PRIVATE);
+        int seconds = prefs.getInt("restDuration", 180);
+        String length = BreakPlan.rest(seconds);
+        boolean standard = BreakPlan.standard(prefs) && (seconds == 120 || seconds == 180 || seconds == 300);
+        int width = Math.min(dp(384), getResources().getDisplayMetrics().widthPixels - dp(48));
+        TextView brand = label("FlowBreak", 19, NativePage.GREEN);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        android.graphics.drawable.Drawable mark = context.getDrawable(R.mipmap.ic_launcher_round);
+        if (mark != null) {
+            mark.setBounds(0, 0, dp(34), dp(34));
+            brand.setCompoundDrawablesRelative(mark, null, null, null);
+            brand.setCompoundDrawablePadding(dp(8));
+        }
+        brand.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        brand.setPadding(0, 0, 0, dp(16));
+        content.addView(brand, width, LayoutParams.WRAP_CONTENT);
+        RestScene scene = new RestScene(context, RestScene.landscape(context));
+        content.addView(scene, width, Math.min(dp(173), width / 2));
 
-        TextView app = label(appLabel(packageName) + " 已暂停", 16, Color.rgb(31, 99, 73));
+        TextView title = label("先在这里停一下", 26, NativePage.INK);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.START);
+        title.setPadding(0, dp(22), 0, dp(9));
+        content.addView(title, width, LayoutParams.WRAP_CONTENT);
+        String usage = sessionMs >= 60_000L ? " · 这轮用了 " + sessionMs / 60_000L + " 分钟" : "";
+        TextView app = label(appLabel(packageName) + " 已暂停" + usage, 15, NativePage.GREEN);
+        app.setGravity(Gravity.START);
         app.setMaxLines(2);
         app.setEllipsize(TextUtils.TruncateAt.END);
-        content.addView(app);
-        String usage = sessionMs >= 60_000L ? "已连续使用 " + sessionMs / 60_000L + " 分钟\n" : "";
-        TextView detail = label(usage + "完成休息后，可以继续使用 10 分钟", 15, Color.rgb(77, 98, 89));
-        detail.setPadding(0, dp(8), 0, dp(32));
-        detail.setLineSpacing(dp(5), 1f);
-        content.addView(detail);
+        content.addView(app, width, LayoutParams.WRAP_CONTENT);
+        TextView detail = label(standard
+                ? "可以直接锁屏，或离开所选应用 " + length + "。记录完整时会自动重新计时。"
+                : "跟着提示放松一会儿，也可以开始后锁屏。到时回来确认，下一轮重新计时。",
+                15, NativePage.MUTED);
+        detail.setGravity(Gravity.START);
+        detail.setPadding(0, dp(8), 0, dp(22));
+        detail.setLineSpacing(dp(4), 1f);
+        content.addView(detail, width, LayoutParams.WRAP_CONTENT);
 
-        int width = getResources().getDisplayMetrics().widthPixels >= dp(432)
-                ? dp(384) : LayoutParams.MATCH_PARENT;
         rest = new Button(context);
-        rest.setText("开始休息");
+        rest.setText("开始 " + length + "休息");
         rest.setTextColor(Color.WHITE);
         rest.setTextSize(17);
         rest.setMinHeight(dp(56));

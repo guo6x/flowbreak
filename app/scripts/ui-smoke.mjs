@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { chromium } from 'playwright';
 import { checkOemGuidance } from './oem-guidance-fixture.mjs';
-import { checkAccessibleScreens } from './accessibility-fixture.mjs';
+import { checkAccessibleScreens, checkInterventionJourney, checkPauseFeedback } from './accessibility-fixture.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const arg = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : null; };
@@ -287,24 +287,19 @@ try {
         await page.clock.runFor(121_000);
         await page.getByRole('button', { name: '完成休息', exact: true }).click();
         await page.clock.runFor(2_000);
-        const timer = page.getByRole('timer', { name: '访问窗口剩余时间' });
-        await timer.waitFor({ state: 'visible', timeout: 5000 });
-        assert.match(await timer.textContent(), /^09:5\d$/);
+        await page.getByText(/下一轮从零开始/).waitFor({ timeout: 5000 });
+        assert.equal(await page.getByText(/访问窗口/).count(), 0);
         const home = page.getByRole('button', { name: '返回首页', exact: true });
         await home.scrollIntoViewIfNeeded();
         const rect = await home.boundingBox();
         assert.ok(rect && rect.y > 0 && rect.y + rect.height <= 568 && rect.x + rect.width <= 320);
-        await page.screenshot({ path: path.join(output, '320-access-running.png') });
-        await page.clock.fastForward(600_000);
-        await page.getByText(/访问窗口已结束/).waitFor({ timeout: 5000 });
-        assert.equal(await timer.count(), 0);
-        await page.screenshot({ path: path.join(output, '320-access-ended.png') });
+        await page.screenshot({ path: path.join(output, '320-fresh-round.png') });
         await home.click();
         await page.waitForURL('**/dashboard', { timeout: 5000 });
-        results.push({ viewport: 320, route: 'web-access-expiry-and-return', status: 'PASS' });
+        results.push({ viewport: 320, route: 'web-fresh-round-and-return', status: 'PASS' });
       } catch (error) {
-        failures.push(`web-access: ${error.message}`);
-        results.push({ viewport: 320, route: 'web-access-expiry-and-return', status: 'FAIL', error: error.message });
+        failures.push(`web-fresh-round: ${error.message}`);
+        results.push({ viewport: 320, route: 'web-fresh-round-and-return', status: 'FAIL', error: error.message });
       }
     }
     if (viewport.width === 393) {
@@ -339,6 +334,13 @@ try {
       try {
         await page.clock.install();
         await page.goto(`${url}/rest`); await page.waitForLoadState('networkidle');
+        for (const [title, label, cue] of [['深呼吸', 'breath', /呼吸光圈/], ['松肩颈', 'shoulders', /轻轻提肩/]]) {
+          const choice = page.getByRole('button', { name: title, exact: true });
+          await choice.click();
+          await page.getByRole('img', { name: cue }).waitFor({ timeout: 5000 });
+          assert.equal(await choice.getAttribute('aria-pressed'), 'true');
+          await page.screenshot({ path: path.join(output, '393-rest-' + label + '.png') });
+        }
         await page.getByRole('button', { name: '暂停休息计时' }).click();
         await page.getByRole('button', { name: '继续休息计时' }).click();
         await page.getByRole('button', { name: '退出休息模式' }).click();
@@ -362,7 +364,7 @@ try {
     }
     await context.close();
   }
-  for (const check of [checkOemGuidance, checkAccessibleScreens]) await check(browser, url, output, page => {
+  for (const check of [checkInterventionJourney, checkPauseFeedback, checkOemGuidance, checkAccessibleScreens]) await check(browser, url, output, page => {
     page.on('pageerror', error => pageErrors.push(String(error)));
     page.on('console', message => {
       if (message.type() === 'error') consoleErrors.push(`${page.url()}: ${message.text()}`);

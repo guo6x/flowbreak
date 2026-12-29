@@ -33,6 +33,7 @@ vi.mock('../rest-mode/RestActivityView', () => ({
     timeLeft,
     restClockValid,
     confirmingEarlyExit,
+    onToggleMute,
     onClose,
     onComplete,
     onConfirmEarlyExit,
@@ -41,6 +42,7 @@ vi.mock('../rest-mode/RestActivityView', () => ({
     timeLeft: number;
     restClockValid: boolean;
     confirmingEarlyExit: boolean;
+    onToggleMute: () => void;
     onClose: () => void;
     onComplete: () => void;
     onConfirmEarlyExit: () => void;
@@ -49,6 +51,7 @@ vi.mock('../rest-mode/RestActivityView', () => ({
       <div>{operationError}</div>
       <output aria-label="remaining seconds">{timeLeft}</output>
       <output aria-label="native clock valid">{String(restClockValid)}</output>
+      <button onClick={onToggleMute}>enable sound</button>
       <button onClick={onClose}>request early exit</button>
       <button onClick={onComplete}>complete rest</button>
       {confirmingEarlyExit && (
@@ -137,12 +140,23 @@ describe('RestMode native state reconciliation', () => {
     vi.useRealTimers();
   });
 
+  it('starts silent even with a previous user gesture', async () => {
+    mockCapacitor.isNative = false;
+    const vibrate = vi.fn();
+    setVibrationEnvironment({ hasBeenActive: true, vibrate });
+    await mountRest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(vibrate).not.toHaveBeenCalled();
+  });
+
+
   it('skips browser vibration without sticky user activation', async () => {
     mockCapacitor.isNative = false;
     const vibrate = vi.fn();
     setVibrationEnvironment({ hasBeenActive: false, vibrate });
 
     await mountRest();
+    fireEvent.click(screen.getByText('enable sound'));
     await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
 
     expect(vibrate).not.toHaveBeenCalled();
@@ -155,6 +169,7 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ hasBeenActive: true, vibrate });
 
     await mountRest();
+    fireEvent.click(screen.getByText('enable sound'));
     expect(vibrate).toHaveBeenCalledWith(30);
     await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
     expect(vibrate).toHaveBeenCalledTimes(1);
@@ -169,6 +184,7 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ hasBeenActive: true, vibrate });
 
     await mountRest();
+    fireEvent.click(screen.getByText('enable sound'));
     await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
 
     expect(vibrate.mock.calls).toEqual([[30], [30]]);
@@ -182,6 +198,7 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ vibrate });
 
     await mountRest();
+    fireEvent.click(screen.getByText('enable sound'));
     expect(vibrate).toHaveBeenCalledWith(30);
   });
 
@@ -191,6 +208,7 @@ describe('RestMode native state reconciliation', () => {
     setVibrationEnvironment({ vibrate });
 
     await mountRest();
+    fireEvent.click(screen.getByText('enable sound'));
     await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
 
     expect(vibrate).not.toHaveBeenCalled();

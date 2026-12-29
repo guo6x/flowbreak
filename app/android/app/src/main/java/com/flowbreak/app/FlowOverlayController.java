@@ -18,14 +18,9 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * 悬浮层控制器，封装 blocker 全屏层、warning 顶部浮条、grace 小型倒计时。
- *
- * 从 FlowForegroundService 抽取，保持原有：
- * - TYPE_APPLICATION_OVERLAY 和旧版本 TYPE_PHONE
- * - LayoutParams flags
- * - warning 顶部 y=40dp，grace 在顶部工具栏下方，不遮挡底部导航
- * - warning 相同 level 不重建，level 变化时先 dismiss
- * - grace 按窗口截止时间更新，旧提醒不能覆盖后续窗口
+ * 悬浮层控制器。80% 只显示时间，100% 提供可点选的收尾卡片。
+ * 同一轮内每个提醒只出现一次，选择收尾不会延长时间。
+ * 访问窗口倒计时仅用于紧急使用和旧版本已获得的窗口。
  * - 无 overlay 权限时打开 BlockActivity
  * - addView 失败时 fallback
  * - 紧急长按 10 秒，用户松开时取消
@@ -47,6 +42,9 @@ public final class FlowOverlayController {
     private static final long WARNING_DURATION_MS = 6_000L;
     private volatile View warningBar;
     private volatile int warningBarLevel; // 0=无, 1=80%, 2=100%
+    private String lastPrompt = "";
+    private int lastLevel;
+    private static final long CHOICE_DURATION_MS = 20_000L;
     private static final long GRACE_COUNTDOWN_MS = 120_000L;
     private TextView graceCountdownBar;
     private long graceCountdownUntil;
@@ -64,6 +62,9 @@ public final class FlowOverlayController {
     public interface Callbacks {
         /** 用户点击"开始休息"。 */
         void onStartRest();
+        default void onEarlyRest(String key) {}
+        default boolean canOffer(int level, String key) { return true; }
+        default void onPromptVisible(int level, String key) {}
 
         /** 紧急长按 10 秒触发；结果异步返回，避免阻塞主线程等待 monitor worker。 */
         void onEmergencyLongPress(EmergencyUnlockCompletion completion);
@@ -231,46 +232,84 @@ public final class FlowOverlayController {
         });
     }
 
-    /**
-     * 渐进式提醒浮条。
-     * level 1 (PERCEPTION 80%) 提醒，level 2 (COGNITION 100%) 即将暂停。
-     */
     public void showWarningBar(int level, long sessionMs, int limitMinutes) {
-        if (warningBarLevel == level) return;
-        dismissWarningBar();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                && !Settings.canDrawOverlays(context)) {
+        showWarningBar(level, sessionMs, limitMinutes, "", 180);
+    }
+
+    void showWarningBar(int level, long sessionMs, int minutes, String key, int seconds) {
+        if (level < 1 || level > 2 || !callbacks.canOffer(level, key)) return;
+        if (warningBarLevel == level && (key.isEmpty() || key.equals(lastPrompt))) {
+            if (warningBar instanceof ChoicePromptView) ((ChoicePromptView) warningBar).update(sessionMs, minutes);
             return;
         }
+        dismissWarningBar();
+        if (!key.isEmpty() && key.equals(lastPrompt) && lastLevel >= level) return;
+        if (!Settings.canDrawOverlays(context)) return;
         warningBarLevel = level;
         final long generation = warningBarGeneration.issue();
         handler.post(() -> {
-            String text = level == 1
-                    ? "已用 80% · 可以准备收尾了"
-                    : "已用满 " + limitMinutes + " 分钟 · 记得保存进度";
-            int color = level == 1 ? Color.rgb(12, 68, 51) : Color.rgb(112, 48, 12);
-            TextView root = createPill(text, color);
+            if (!warningBarGeneration.isCurrent(generation) || !callbacks.canOffer(level, key)) return;
             WindowManager.LayoutParams params = pillLayout();
+            View root;
+            if (level == 1) {
+                root = new TimeHintView(context, BreakPlan.first(sessionMs, minutes), barWidth());
+                params.width = params.height = WindowManager.LayoutParams.MATCH_PARENT;
+                params.y = 0;
+            } else {
+                ChoicePromptView card = new ChoicePromptView(context, sessionMs, minutes, seconds);
+                root = card;
+                params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                params.y = dp(18);
+                params.width = barWidth();
+                params.alpha = 1f;
+                params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                card.rest.setOnClickListener(v -> choose(card, generation, key, true));
+                card.finish.setOnClickListener(v -> choose(card, generation, key, false));
+            }
             synchronized (warningBarGeneration) {
-                if (!warningBarGeneration.isCurrent(generation)
-                        || warningBar != null) return;
+                if (!warningBarGeneration.isCurrent(generation) || warningBar != null) return;
                 warningBar = root;
                 try {
                     windowManager.addView(root, params);
-                    handler.postDelayed(() -> {
-                        synchronized (warningBarGeneration) {
-                            if (!warningBarGeneration.isCurrent(generation) || warningBar != root) return;
-                            // Keep the level until the user leaves or the stage changes.
-                            warningBar = null;
-                        }
-                        try { windowManager.removeView(root); } catch (Exception ignored) { }
-                    }, WARNING_DURATION_MS);
-                } catch (Exception ignored) {
+                } catch (RuntimeException unavailable) {
+                    Log.w(TAG, "Could not attach the time prompt", unavailable);
                     warningBar = null;
                     warningBarLevel = 0;
+                    return;
                 }
+                lastPrompt = key;
+                lastLevel = level;
+                root.post(() -> {
+                    if (warningBar == root && root.isAttachedToWindow() && warningBarGeneration.isCurrent(generation)) {
+                        callbacks.onPromptVisible(level, key);
+                    }
+                });
+                long duration = level == 1 ? WARNING_DURATION_MS : CHOICE_DURATION_MS;
+                if (level == 2 && Build.VERSION.SDK_INT >= 29) {
+                    android.view.accessibility.AccessibilityManager accessibility =
+                            context.getSystemService(android.view.accessibility.AccessibilityManager.class);
+                    if (accessibility != null) duration = accessibility.getRecommendedTimeoutMillis(
+                            (int) duration, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS
+                                    | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT);
+                }
+                handler.postDelayed(() -> hideWarning(root, generation), duration);
             }
         });
+    }
+
+    private void choose(View root, long generation, String key, boolean start) {
+        if (!root.isAttachedToWindow() || !hideWarning(root, generation)) return;
+        if (start && callbacks.canOffer(2, key)) callbacks.onEarlyRest(key);
+    }
+
+    private boolean hideWarning(View root, long generation) {
+        synchronized (warningBarGeneration) {
+            if (!warningBarGeneration.isCurrent(generation) || warningBar != root) return false;
+            // Retain the level: a tap, timeout or another monitor tick never adds minutes.
+            warningBar = null;
+        }
+        try { windowManager.removeView(root); } catch (RuntimeException ignored) { }
+        return true;
     }
 
     public void dismissWarningBar() {
@@ -340,6 +379,12 @@ public final class FlowOverlayController {
                 PixelFormat.TRANSLUCENT
         );
         // Keep both the app toolbar and bottom navigation usable.
+        // Non-touchable windows need a low obscuring opacity for Android 12+ pass-through.
+        params.alpha = .76f;
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.hardware.input.InputManager input = context.getSystemService(android.hardware.input.InputManager.class);
+            if (input != null) params.alpha = Math.min(params.alpha, input.getMaximumObscuringOpacityForTouch());
+        }
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         params.y = dp(64);
         return params;

@@ -6,6 +6,7 @@ import { useStore } from "../hooks/useStore";
 import { NativeFlow } from "../backend/nativeFlow";
 import { nativeRead } from '../backend/nativeRead';
 import { translateLimit } from "../utils/protectionStatus";
+import RestPolicyChoice from "../components/RestPolicyChoice";
 
 const sessionOptions = [15, 20, 25, 30, 45]; // 分钟
 const restOptions = [120, 180, 300]; // 秒 → 2, 3, 5 分钟
@@ -14,6 +15,7 @@ export interface SetupDraft {
   session: number;
   restDur: number;
   emergencyUnlock: boolean;
+  allowNaturalRest?: boolean;
 }
 
 export default function Personalize() {
@@ -29,10 +31,12 @@ export default function Personalize() {
       && draft.session % 5 === 0 ? draft.session : undefined,
     restDur: draft && restOptions.includes(draft.restDur) ? draft.restDur : undefined,
     emergencyUnlock: typeof draft?.emergencyUnlock === "boolean" ? draft.emergencyUnlock : undefined,
+    allowNaturalRest: typeof draft?.allowNaturalRest === "boolean" ? draft.allowNaturalRest : undefined,
   });
   const [session, setSession] = useState(setupDraft.current.session ?? profile.sessionLimit);
   const [restDur, setRestDur] = useState(setupDraft.current.restDur ?? profile.restDuration);
   const [emergencyUnlock, setEmergencyUnlock] = useState(setupDraft.current.emergencyUnlock ?? profile.allowEmergencyUnlock);
+  const [standard, setStandard] = useState(setupDraft.current.allowNaturalRest ?? (profile.allowNaturalRest === true));
   const [nativeTargets, setNativeTargets] = useState<string[]>([]);
   const [loading, setLoading] = useState(isNative);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -59,6 +63,7 @@ export default function Personalize() {
       setSession(setupDraft.current.session ?? settings.limitMinutes);
       setRestDur(setupDraft.current.restDur ?? settings.restDuration);
       setEmergencyUnlock(setupDraft.current.emergencyUnlock ?? settings.allowEmergencyUnlock);
+        setStandard(setupDraft.current.allowNaturalRest ?? (settings.allowNaturalRest === true));
       setNativeTargets([...settings.targetApps]);
       settingsReady.current = true;
     }).catch(() => {
@@ -84,7 +89,7 @@ export default function Personalize() {
     navigate("/target-apps", {
       state: {
         returnTo: "/personalize",
-        setupDraft: { session, restDur, emergencyUnlock },
+        setupDraft: { session, restDur, emergencyUnlock, allowNaturalRest: standard },
       },
     });
   };
@@ -105,6 +110,7 @@ export default function Personalize() {
         await NativeFlow.saveSettings({
           limitMinutes: session,
           restDuration: restDur,
+          allowNaturalRest: standard,
           targetApps,
           allowEmergencyUnlock: emergencyUnlock,
         });
@@ -123,6 +129,7 @@ export default function Personalize() {
         dailyGoal: profile.dailyGoal,
         sessionLimit: session,
         restDuration: restDur,
+        allowNaturalRest: standard,
         selectedBackground: profile.selectedBackground,
         allowEmergencyUnlock: emergencyUnlock,
         targetApps,
@@ -142,6 +149,7 @@ export default function Personalize() {
             onboardingDone: useStore.getState().profile.onboardingDone,
             sessionLimit: actual.limitMinutes,
             restDuration: actual.restDuration,
+              allowNaturalRest: actual.allowNaturalRest === true,
             allowEmergencyUnlock: actual.allowEmergencyUnlock,
             strongBlockingEnabled: actual.strongBlockingEnabled,
             targetApps: actual.targetApps,
@@ -150,7 +158,7 @@ export default function Personalize() {
           setError(`${settingsSaved ? '规则已保存，保护尚未确认启动。' : ''}${msg}`);
         } catch {
           settingsReady.current = false;
-          setupDraft.current = { session, restDur, emergencyUnlock };
+          setupDraft.current = { session, restDur, emergencyUnlock, allowNaturalRest: standard };
           setLoadFailed(true);
           setError(`${msg} 暂时无法确认设备中的最新设置，请重新读取。`);
         }
@@ -217,7 +225,7 @@ export default function Personalize() {
         </div>
         <div className="grid grid-cols-3 gap-1.5 text-[13px] text-gray-600 text-center border-t border-gray-100 pt-3" aria-live="polite">
           <p><strong className="block text-[16px] text-primary">{limits.perceptionMinutes} 分</strong>轻提醒</p>
-          <p><strong className="block text-[16px] text-secondary">{limits.cognitionMinutes} 分</strong>强提醒</p>
+          <p><strong className="block text-[16px] text-secondary">{limits.cognitionMinutes} 分</strong>主动选择</p>
           <p><strong className="block text-[16px] text-accent">{limits.blockedMinutes} 分</strong>暂停访问</p>
         </div>
         </section>
@@ -240,8 +248,12 @@ export default function Personalize() {
             </button>
           ))}
         </div>
-        <p className="text-[14px] text-gray-600 leading-relaxed">完成休息后，开放 10 分钟访问窗口。</p>
+        <p className="text-[14px] text-gray-600 leading-relaxed">完成并确认后，下一轮从零开始。</p>
         </section>
+
+        <div className="mb-4">
+          <RestPolicyChoice standard={standard} seconds={restDur} native={isNative} onChange={setStandard} disabled={controlsDisabled} />
+        </div>
 
         {/* Emergency Unlock Toggle */}
         <div className="card p-4 min-[360px]:p-5 mb-6">

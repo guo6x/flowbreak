@@ -162,16 +162,16 @@ describe("Permissions", () => {
     expect(NativeFlow.requestUsageStatsPermission).not.toHaveBeenCalled();
   });
 
-  it("在 iQOO 上能打开独立计时，自检入口失败后可重试，不触发授权", async () => {
+  it("在 iQOO 上能打开自由休息，自检入口失败后可重试，不触发授权", async () => {
     renderPermissions({ isNative: true, manufacturer: "iqoo", unsupportedDevice: true });
     vi.mocked(NativeFlow.openLocalBreak).mockRejectedValueOnce(new Error("busy"));
-    const local = screen.getByRole("button", { name: /独立计时与后台检查/ });
+    const local = screen.getByRole("button", { name: /自由休息与后台检查/ });
     fireEvent.click(local);
-    expect(await screen.findByText("暂时无法打开独立计时，请稍后重试。")).toBeInTheDocument();
+    expect(await screen.findByText("暂时无法打开自由休息，请稍后重试。")).toBeInTheDocument();
     fireEvent.click(local);
     await waitFor(() => expect(local).toBeEnabled());
     expect(NativeFlow.openLocalBreak).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText("暂时无法打开独立计时，请稍后重试。")).toBeNull();
+    expect(screen.queryByText("暂时无法打开自由休息，请稍后重试。")).toBeNull();
     expect(NativeFlow.requestUsageStatsPermission).not.toHaveBeenCalled();
     expect(NativeFlow.requestNotificationPermission).not.toHaveBeenCalled();
     expect(screen.queryByText("重新检测权限")).toBeNull();

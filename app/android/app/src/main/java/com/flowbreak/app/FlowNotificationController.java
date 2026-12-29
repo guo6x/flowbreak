@@ -136,12 +136,42 @@ public final class FlowNotificationController {
 
     /** Keep a tray entry, but don't put a second banner over the active overlay. */
     void alert(String title, String body, boolean blocked, boolean overlayVisible) {
-        if (!canPostNotifications()) return;
-        Intent open = MainActivity.home(context);
-        PendingIntent pending = PendingIntent.getActivity(
-                context, 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-        Notification notification = new NotificationCompat.Builder(context, CHANNEL_ALERT)
+        post(title, body, overlayVisible, "", 0);
+    }
+
+    boolean prompt(String title, String body, boolean visible, String key, int seconds) {
+        return post(title, body, visible, key, seconds);
+    }
+
+    void clearPrompt() {
+        try {
+            NotificationManager nm = context.getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(ALERT_NOTIFICATION_ID);
+        } catch (RuntimeException ignored) {
+            // A disabled system channel cannot interrupt a durable rest transition.
+        }
+    }
+
+    private boolean post(String title, String body, boolean overlayVisible, String key, int seconds) {
+        try {
+            return postIfAllowed(title, body, overlayVisible, key, seconds);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean postIfAllowed(String title, String body, boolean overlayVisible, String key, int seconds) {
+        if (!canPostNotifications() || !androidx.core.app.NotificationManagerCompat.from(context)
+                .areNotificationsEnabled()) return false;
+        NotificationManager nm = context.getSystemService(NotificationManager.class);
+        if (nm == null) return false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = nm.getNotificationChannel(CHANNEL_ALERT);
+            if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+        }
+        PendingIntent pending = PendingIntent.getActivity(context, 2, MainActivity.home(context),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationCompat.Builder notification = new NotificationCompat.Builder(context, CHANNEL_ALERT)
                 .setSmallIcon(R.drawable.ic_stat_flowbreak)
                 .setColor(0xff1c5943)
                 .setSilent(overlayVisible)
@@ -150,10 +180,14 @@ public final class FlowNotificationController {
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
                 .setContentIntent(pending)
-                .setPriority(overlayVisible ? NotificationCompat.PRIORITY_LOW : NotificationCompat.PRIORITY_HIGH)
-                .build();
-        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null) nm.notify(ALERT_NOTIFICATION_ID, notification);
+                .setPriority(overlayVisible ? NotificationCompat.PRIORITY_LOW : NotificationCompat.PRIORITY_HIGH);
+        if (!key.isEmpty()) {
+            PendingIntent rest = PendingIntent.getActivity(context, 12, RestEntryActivity.fromPrompt(context, key),
+                    PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            notification.addAction(R.drawable.ic_stat_flowbreak, "现在休息 " + BreakPlan.rest(seconds), rest);
+        }
+        nm.notify(ALERT_NOTIFICATION_ID, notification.build());
+        return true;
     }
 
     public boolean canPostNotifications() {
@@ -186,7 +220,7 @@ public final class FlowNotificationController {
         BlockStateMachine.State state = snapshot.machineState;
         if (state == BlockStateMachine.State.RESTING) {
             return snapshot.monitoringEnabled && !snapshot.targetAppsEmpty
-                    ? "休息中 · 完成后解锁 10 分钟" : "保护已暂停 · 本次休息仍在计时";
+                    ? "锁屏也能计时，到时请确认完成" : "保护已暂停 · 本次休息仍在计时";
         }
         if (state == BlockStateMachine.State.GRACE) {
             long remaining = snapshot.graceUntil - now;
@@ -201,7 +235,7 @@ public final class FlowNotificationController {
         int limitMin = snapshot.limitMinutes;
         int remainMin = Math.max(0, limitMin - usedMin);
         if (state == BlockStateMachine.State.BLOCKED) {
-            return "已暂停 · 完成休息可解锁 10 分钟";
+            return "先停一下，完成休息后重新计时";
         }
         if (remainMin > 0) {
             return "连续使用 " + usedMin + "/" + limitMin + " 分钟 · 还剩 " + remainMin + " 分钟";

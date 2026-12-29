@@ -63,6 +63,8 @@ public class NativeFlowPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("limitMinutes", preferences.getInt("limitMinutes", 25));
         result.put("restDuration", preferences.getInt("restDuration", 180));
+        result.put("allowNaturalRest", BreakPlan.standard(preferences));
+        result.put("restFinishCue", preferences.getBoolean(BreakPlan.CUE, false));
         result.put("allowEmergencyUnlock", preferences.getBoolean("allowEmergencyUnlock", true));
         result.put(
                 "strongBlockingEnabled",
@@ -121,10 +123,38 @@ public class NativeFlowPlugin extends Plugin {
         }
     }
 
+    static boolean mayReturnHome(int requestedVisit, int currentVisit, boolean focused, long expected,
+            long completed, String state, boolean justCommitted) {
+        return justCommitted && requestedVisit == currentVisit && focused && expected > 0L
+                && expected == completed && "IDLE".equals(state);
+    }
+
     FlowForegroundService.RestCompletionCallback restCompletionCallback(PluginCall call) {
+        int requestedVisit = visit;
+        long requested = call.getData().optLong("restSessionId", 0L);
+        boolean desktop = call.getData().optBoolean("returnToDesktop", false);
         return new FlowForegroundService.RestCompletionCallback() {
             @Override public void onSuccess(NativeFlowRestCoordinator.Result result) {
-                dispatchRestResult(() -> call.resolve(result.response));
+                dispatchRestResult(() -> {
+                    call.resolve(result.response);
+                    if (!desktop || !result.needServiceRefresh || requestedVisit != visit) return;
+                    // Never take focus from another app when the history query finishes late.
+                    try {
+                        android.app.Activity host = getActivity();
+                        if (host == null || host.isFinishing() || host.isDestroyed()) return;
+                        SharedPreferences current = prefs();
+                        if (!mayReturnHome(requestedVisit, visit, host.hasWindowFocus(), requested,
+                                current.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L),
+                                current.getString("blockState", ""), result.needServiceRefresh)
+                                || MainActivity.pendingRestore(current)) return;
+                        host.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        host.finish();
+                    } catch (RuntimeException unavailable) {
+                        // The completion view remains usable if there is no available launcher.
+                        Log.w("NativeFlowPlugin", "Could not return to launcher", unavailable);
+                    }
+                });
             }
 
             @Override public void onDeferred() {
@@ -288,7 +318,7 @@ public class NativeFlowPlugin extends Plugin {
                 host.startActivity(new Intent(host, LocalBreakActivity.class));
                 call.resolve();
             } catch (RuntimeException error) {
-                call.reject("暂时无法打开独立计时，请稍后重试。", error);
+                call.reject("暂时无法打开自由休息，请稍后重试。", error);
             }
         });
     }
@@ -352,7 +382,9 @@ public class NativeFlowPlugin extends Plugin {
                     ? PreferenceUtils.getMigratedTargetApps(prefs()).size()
                     : requestedTargets.size();
             if (rejectMonitoringActivation(call, monitoringEnabled, targetCount)) return;
-            SharedPreferences.Editor editor = prefs().edit()
+            SharedPreferences current = prefs();
+            SharedPreferences.Editor editor = current.edit()
+                    .putBoolean(BreakPlan.NATURAL, BreakPlan.standard(current))
                     .putBoolean("serviceConfigured", true)
                     .putBoolean("monitoringEnabled", monitoringEnabled);
             if (monitoringEnabled) editor.remove(ReminderService.CHOICE);
@@ -389,7 +421,7 @@ public class NativeFlowPlugin extends Plugin {
     @PluginMethod public void beginRest(PluginCall call) {
         if (restoring(call) || usesReminders(call)) return;
         if (!permissions.isProtectionRuntimeAvailable()) {
-            call.reject("UNSUPPORTED_DEVICE: 当前设备可在首页设置自动提醒或使用独立计时。");
+            call.reject("UNSUPPORTED_DEVICE: 当前设备可在首页设置自动提醒或使用自由休息。");
             return;
         }
         String beginRequestToken = null;
@@ -569,7 +601,8 @@ public class NativeFlowPlugin extends Plugin {
                 permissions.isProtectionRuntimeAvailable(),
                 permissions.isBackgroundStabilitySatisfied()
         );
-        prefs().edit()
+        current.edit()
+                .putBoolean(BreakPlan.NATURAL, BreakPlan.standard(current))
                 .putStringSet(PreferenceUtils.PREF_TARGET_APPS, filtered)
                 .apply();
         try {
@@ -623,6 +656,9 @@ public class NativeFlowPlugin extends Plugin {
         if (data.has("restDuration")) editor.putInt(
                 "restDuration", Math.max(30, call.getInt("restDuration", 180))
         );
+        editor.putBoolean(BreakPlan.NATURAL, data.has(BreakPlan.NATURAL)
+                ? call.getBoolean(BreakPlan.NATURAL, false) : BreakPlan.standard(current));
+        if (data.has(BreakPlan.CUE)) editor.putBoolean(BreakPlan.CUE, call.getBoolean(BreakPlan.CUE, false));
         if (data.has("allowEmergencyUnlock")) editor.putBoolean(
                 "allowEmergencyUnlock", call.getBoolean("allowEmergencyUnlock", true)
         );

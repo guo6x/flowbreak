@@ -79,6 +79,7 @@ public class NativeFlowRestCoordinatorTest {
         long nowElapsed = SystemClock.elapsedRealtime();
         long sessionId = 9_010L;
         prefs.edit()
+                .putString(BreakPlan.EARLY, "choice-1")
                 .putString("blockState", BlockStateMachine.State.RESTING.name())
                 .putLong(FlowForegroundService.PREF_REST_STARTED_AT, nowWall - 180_000L)
                 .putLong(FlowForegroundService.PREF_REST_STARTED_ELAPSED_AT,
@@ -113,6 +114,8 @@ public class NativeFlowRestCoordinatorTest {
             int recorded = runOnWorker(() -> FlowDatabase.get(context).flowDao()
                     .countEventsSince("rest_complete", 0L));
             assertEquals(0, recorded);
+            assertEquals(0, (int) runOnWorker(() -> FlowDatabase.get(context).flowDao()
+                    .countEventsSince("early_stop", 0L)));
             return;
         }
 
@@ -126,19 +129,63 @@ public class NativeFlowRestCoordinatorTest {
                 FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""
         ));
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN));
-        assertEquals(BlockStateMachine.State.GRACE.name(),
-                prefs.getString("blockState", ""));
-        assertEquals(sessionId, prefs.getLong(AccessWindowClock.SESSION, 0L));
-        assertEquals(bootCount, prefs.getInt(AccessWindowClock.BOOT, -1));
-        long elapsedEnd = prefs.getLong(AccessWindowClock.ELAPSED_END, 0L);
-        assertEquals(prefs.getLong("checkpointElapsedMs", 0L) + FlowServiceStateStore.GRACE_MS,
-                elapsedEnd);
+        assertEquals("IDLE", prefs.getString("blockState", ""));
+        assertEquals(0L, prefs.getLong("sessionMs", -1L));
+        assertEquals(0L, prefs.getLong("graceUntil", -1L));
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+        assertFalse(prefs.contains(AccessWindowClock.BOOT));
+        assertFalse(prefs.contains(AccessWindowClock.SESSION));
+        assertEquals(0L, result.response.getLong("graceUntil"));
         assertEquals(sessionId, new NativeFlowServiceController(context)
-                .blockState(prefs).getLong("graceRestSessionId"));
+                .blockState(prefs).getLong("completedRestSessionId"));
+        NativeFlowRestCoordinator.Result retry = runOnWorker(
+                () -> new NativeFlowRestCoordinator(context).complete(prefs, "eye", sessionId));
+        assertFalse(retry.needServiceRefresh);
+        assertEquals(0L, retry.response.getLong("graceUntil"));
+        assertEquals(result.response.getInt("points"), retry.response.getInt("points"));
+        assertFalse(prefs.contains(BreakPlan.EARLY));
+        assertEquals(1, (int) runOnWorker(() -> FlowDatabase.get(context).flowDao()
+                .countEventsSince("early_stop", 0L)));
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING));
         assertFalse(prefs.contains(
                 FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID
         ));
+    }
+
+    @Test public void onlyLocalVerifiedOutcomesCountOnceAndStayInTheirDayAndMode() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        runOnWorker(() -> {
+            FlowDao dao = FlowDatabase.get(context).flowDao();
+            dao.clearAll();
+            NativeFlowStatisticsService stats = new NativeFlowStatisticsService(context);
+            assertEquals(0, stats.dashboardSummary().getInt("earlyStopCount"));
+            java.util.Calendar then = java.util.Calendar.getInstance();
+            then.add(java.util.Calendar.DAY_OF_YEAR, -1);
+            then.set(java.util.Calendar.HOUR_OF_DAY, 12);
+            long yesterday = then.getTimeInMillis();
+            long now = System.currentTimeMillis();
+            dao.recordPause("early_stop", yesterday, "guided", 120, "old");
+            dao.recordPause("early_stop", now, "away", 30, "round");
+            dao.recordPause("early_stop", now, "locked", 30, "round");
+            dao.recordPause("reminder_stop", now, "away", 30, "reminder");
+            dao.recordPause("natural_rest", now, "locked", 180, "natural");
+            dao.recordPause("local_break", now, "stretch", 120, "free");
+            dao.recordPause("early_stop", now + 600_000L, "away", 30, "clock-ahead");
+            org.json.JSONArray history = stats.statisticsHistory(3).getJSONArray("days");
+            assertEquals(0, history.getJSONObject(0).getInt("earlyStopCount"));
+            assertEquals(1, history.getJSONObject(1).getInt("earlyStopCount"));
+            assertEquals(0, history.getJSONObject(1).getInt("reminderStopCount"));
+            for (org.json.JSONObject day : new org.json.JSONObject[]{
+                    history.getJSONObject(2), stats.dashboardSummary()}) {
+                assertEquals(1, day.getInt("earlyStopCount"));
+                assertEquals(1, day.getInt("reminderStopCount"));
+                assertEquals(1, day.getInt("naturalRestCount"));
+                assertEquals(1, day.getInt("localBreakCount"));
+                assertEquals(0, day.getInt("restCount"));
+                assertEquals(0, day.getLong("unlockSeconds"));
+            }
+            return null;
+        });
     }
 
     @Test public void aDatabaseCommitBeforePreferenceRecoveryDoesNotAwardTwice()
@@ -166,7 +213,7 @@ public class NativeFlowRestCoordinatorTest {
             assertEquals(1, dao.countEventsSince("rest_complete", 0L));
             assertEquals(20, dao.getProgress().points);
             assertEquals(1, dao.summaryForDay(NativeFlowStatisticsService.day(nowWall)).restCount);
-            assertEquals(600L, dao.summaryForDay(NativeFlowStatisticsService.day(nowWall)).graceSeconds);
+            assertEquals(0L, dao.summaryForDay(NativeFlowStatisticsService.day(nowWall)).graceSeconds);
             assertEquals(180L, dao.allEvents().get(0).durationSeconds);
             return null;
         });

@@ -31,6 +31,9 @@ public final class SetupActivity extends NativePage {
     private boolean quiet;
     private boolean restricted;
     private boolean emergency;
+    private boolean standard;
+    private TextView timeline;
+    private TextView modeDescription;
     private int limit;
     private int reminderLimit;
     private int rest;
@@ -80,6 +83,7 @@ public final class SetupActivity extends NativePage {
             limit = p.getInt("limitMinutes", 25);
             reminderLimit = p.getInt(ReminderService.MINUTES, limit);
             rest = p.getInt("restDuration", 180);
+            standard = BreakPlan.standard(p);
             emergency = p.getBoolean("allowEmergencyUnlock", true);
             protection.addAll(PreferenceUtils.getMigratedTargetApps(p));
             reminders.addAll(p.getStringSet(ReminderService.TARGETS, protection));
@@ -89,6 +93,7 @@ public final class SetupActivity extends NativePage {
             limit = saved.getInt("limit", 25);
             reminderLimit = saved.getInt("reminderLimit", 25);
             rest = saved.getInt("rest", 180);
+            standard = saved.getBoolean("standard", false);
             emergency = saved.getBoolean("emergency", true);
             protection.addAll(saved.getStringArrayList("protection"));
             reminders.addAll(saved.getStringArrayList("reminders"));
@@ -100,15 +105,24 @@ public final class SetupActivity extends NativePage {
     private void render() {
         page.removeAllViews();
         scroll.scrollTo(0, 0);
-        text(page, restricted ? "自动提醒 · 试用" : "设置使用限额", 24, INK, 0, true);
-        if (restricted) {
-            text(page, "到时间发通知，不拦截应用。后台受限可能延迟或遗漏提醒，仍建议搭配系统限额。", 15, MUTED, 6, false);
-        } else {
-            pair(page, option("提醒与拦截", !quiet, v -> changeMode(false)),
-                    option("只提醒", quiet, v -> changeMode(true)), 14);
-            text(page, quiet ? "到时发一条通知，不拦截、不计入保护统计。"
-                    : "到 80% 和 100% 时提醒，超出 20% 后拦截。", 14, MUTED, 7, false);
+        text(page, restricted ? "自动提醒" : "选择提醒方式", 24, INK, 0, true);
+        if (!restricted) {
+            LinearLayout modes = new LinearLayout(this);
+            add(page, modes, 14);
+            String[] names = {"只提醒", "标准", "严格"};
+            for (int i = 0; i < names.length; i++) {
+                final int index = i;
+                boolean selected = quiet ? i == 0 : i == (standard ? 1 : 2);
+                Button choice = option(names[i], selected, v -> changeMode(index));
+                choice.setSelected(selected);
+                choice.setTextSize(15);
+                choice.setPadding(dp(2), dp(6), dp(2), dp(6));
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+                if (i > 0) size.setMarginStart(dp(6));
+                modes.addView(choice, size);
+            }
         }
+        modeDescription = text(page, "", 15, MUTED, 9, false);
         LinearLayout card = card(15);
         text(card, "想少刷哪些应用？", 18, INK, 0, true);
         labels = text(card, "", 14, MUTED, 5, false);
@@ -120,9 +134,12 @@ public final class SetupActivity extends NativePage {
                             .putExtra("reminder", quiet)
                             .putStringArrayListExtra(AppPickerActivity.SELECTED, new ArrayList<>(selected())));
                 });
-        text(card, "连续使用上限", 17, INK, 16, true);
+        text(card, quiet ? "提醒时间" : "想连续用多久？", 17, INK, 16, true);
         choices(card, quiet ? new int[]{1, 5, 10, 15, 20, 25, 30, 45}
                 : new int[]{5, 10, 15, 20, 25, 30, 45, 60}, quiet ? reminderLimit : limit, false);
+        timeline = text(card, "", 14, GREEN, 10, true);
+        timeline.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        updatePlan();
         if (!quiet) {
             text(card, "引导休息", 17, INK, 16, true);
             choices(card, new int[]{2, 3, 5}, rest / 60, true);
@@ -130,7 +147,7 @@ public final class SetupActivity extends NativePage {
             allow.setMinHeight(dp(48));
             allow.setTextColor(INK);
             allow.setTextSize(15);
-            allow.setText("允许每天一次紧急使用");
+            allow.setText("允许每天一次紧急使用 5 分钟");
             allow.setChecked(emergency);
             allow.setOnCheckedChangeListener((button, checked) -> {
                 if (savingDraft) {
@@ -165,9 +182,20 @@ public final class SetupActivity extends NativePage {
         refreshPermissions();
     }
 
-    private void changeMode(boolean value) {
-        if (savingDraft || quiet == value) return;
-        if (MainActivity.wantsProtection(prefs()) || ReminderService.enabled(prefs())) {
+    private void updatePlan() {
+        timeline.setText(quiet ? "连续使用 " + reminderLimit + " 分钟后通知你" : BreakPlan.timeline(limit));
+        String duration = BreakPlan.rest(rest);
+        modeDescription.setText(quiet
+                ? (restricted ? "这台设备支持自动提醒，暂不拦截。后台受限时通知可能延迟。"
+                        : "温和提醒，只发通知，不拦截。") + "可从通知直接开始休息。"
+                : standard ? "到点可以休息或收尾。暂停后，锁屏或离开所选应用 " + duration + "，记录完整就重新计时。"
+                : "到点可以休息或收尾。暂停后需开始 " + duration + "引导休息，并在结束时确认。");
+    }
+
+    private void changeMode(int index) {
+        boolean value = index == 0;
+        if (savingDraft || quiet == value && (value || standard == (index == 1))) return;
+        if (quiet != value && (MainActivity.wantsProtection(prefs()) || ReminderService.enabled(prefs()))) {
             notice("如需切换，请先回首页暂停当前模式。");
             return;
         }
@@ -177,6 +205,7 @@ public final class SetupActivity extends NativePage {
         } else if (!value && protection.isEmpty()) protection.addAll(reminders);
         draftChanged = true;
         quiet = value;
+        if (!quiet) standard = index == 1;
         render();
     }
 
@@ -232,6 +261,7 @@ public final class SetupActivity extends NativePage {
                 if (duration) rest = n * 60;
                 else if (quiet) reminderLimit = n;
                 else limit = n;
+                updatePlan();
             });
         }
         if (!included) text(parent, "原设置为 " + (duration ? rest + " 秒" : value + " 分钟")
@@ -333,6 +363,7 @@ public final class SetupActivity extends NativePage {
         } else {
             edit.putStringSet(PreferenceUtils.PREF_TARGET_APPS, names)
                     .putInt("limitMinutes", limit).putInt("restDuration", rest)
+                    .putBoolean(BreakPlan.NATURAL, standard)
                     .putBoolean("allowEmergencyUnlock", emergency)
                     .putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", enable);
         }
@@ -356,6 +387,7 @@ public final class SetupActivity extends NativePage {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("quiet", quiet);
+        state.putBoolean("standard", standard);
         state.putBoolean("asked", asked);
         state.putBoolean("emergency", emergency);
         state.putInt("limit", limit);

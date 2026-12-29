@@ -32,6 +32,16 @@ public class NativeFlowRestCallbackTest {
         plugin.handleOnDestroy();
     }
 
+    @Test public void returningHomeRequiresTheSameVisibleVisitAndNewlyCompletedSession() {
+        assertTrue(NativeFlowPlugin.mayReturnHome(8, 8, true, 32L, 32L, "IDLE", true));
+        assertFalse(NativeFlowPlugin.mayReturnHome(7, 8, true, 32L, 32L, "IDLE", true));
+        assertFalse(NativeFlowPlugin.mayReturnHome(8, 8, false, 32L, 32L, "IDLE", true));
+        assertFalse(NativeFlowPlugin.mayReturnHome(8, 8, true, 32L, 32L, "RESTING", true));
+        assertFalse(NativeFlowPlugin.mayReturnHome(8, 8, true, 31L, 32L, "IDLE", true));
+        assertFalse(NativeFlowPlugin.mayReturnHome(8, 8, true, 32L, 32L, "IDLE", false));
+        assertFalse(NativeFlowPlugin.mayReturnHome(8, 8, true, 0L, 0L, "IDLE", true));
+    }
+
     @Test public void workerSuccessSurvivesActivityDetachment() throws Exception {
         JSObject response = new JSObject();
         response.put("graceUntil", 123L);

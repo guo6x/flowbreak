@@ -36,6 +36,9 @@ describe('帮助与我的', () => {
   it('使用指南提供支持范围与准确阈值，并可返回我的或打开诊断', () => {
     render(<MemoryRouter><Help /></MemoryRouter>);
     expect(screen.getByText(/80%.*100%.*120%/)).toBeInTheDocument();
+    expect(screen.getByText(/标准模式下锁屏或离开/)).toBeInTheDocument();
+    expect(screen.getByText(/同一轮只记一次/)).toBeInTheDocument();
+    expect(screen.queryByText(/完成休息后有 10 分钟/)).toBeNull();
     expect(screen.getByText(/vivo.*iQOO.*不支持/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '检查权限与运行状态' }));
     expect(navigate).toHaveBeenLastCalledWith('/validation');
@@ -109,7 +112,7 @@ describe('帮助与我的', () => {
       expect(screen.queryByRole('button', { name: /通知权限/ })).toBeNull();
       expect(screen.getByRole('button', { name: /隐私与数据/ })).toBeEnabled();
       expect(screen.getByRole('button', { name: /运行诊断/ })).toBeEnabled();
-      expect(screen.getByRole('button', { name: /独立计时与后台检查/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /自由休息与后台检查/ })).toBeEnabled();
     } finally {
       vi.mocked(useNativePermissions).mockReset();
     }

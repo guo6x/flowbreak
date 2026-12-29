@@ -82,15 +82,15 @@ class LabTest(unittest.TestCase):
                                          (True, [accept], native), (True, [accept, cancel], full)):
             device = Mock()
             device.shell.side_effect = [native, native, screen]
-            device.controls.return_value = controls
+            device.controls.side_effect = [[("更多功能与备份", 1, 2, 3, 4)], controls]
             with self.assertRaisesRegex(RuntimeError, "metered|Metered"):
                 lab.Lab.full(device, "play", "test", accept_metered=opt_in)
             device.tap.assert_called_once_with(pkg, "更多功能与备份", scroll=True)
         device = Mock()
-        device.controls.return_value = [accept, cancel]
+        device.controls.side_effect = [[("设置与工具", 1, 2, 3, 4)], [accept, cancel]]
         device.shell.side_effect = [native, native, native, native, full]
         lab.Lab.full(device, "play", "test", accept_metered=True)
-        self.assertEqual([(pkg, "更多功能与备份"), (pkg, "仍然打开")],
+        self.assertEqual([(pkg, "设置与工具"), (pkg, "更多功能与备份"), (pkg, "仍然打开")],
                          [call.args for call in device.tap.call_args_list])
         device.screen.assert_called_once_with("test", pkg)
 
@@ -104,15 +104,15 @@ class LabTest(unittest.TestCase):
         for items in ([open_button], [open_button, cancel, ("仍然打开", 5, 6, 7, 8)]):
             device = Mock()
             device.shell.return_value = native
-            device.controls.return_value = items
+            device.controls.side_effect = [[("更多功能与备份", 1, 2, 3, 4)], items]
             with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
                 lab.Lab.full(device, "play", "test")
             device.tap.assert_called_once_with(pkg, "更多功能与备份", scroll=True)
         device = Mock()
         device.shell.side_effect = [native, native, native, full]
-        device.controls.return_value = [open_button, cancel]
+        device.controls.side_effect = [[("设置与工具", 1, 2, 3, 4)], [open_button, cancel]]
         lab.Lab.full(device, "play", "test")
-        self.assertEqual([(pkg, "更多功能与备份"), (pkg, "打开扩展功能")],
+        self.assertEqual([(pkg, "设置与工具"), (pkg, "更多功能与备份"), (pkg, "打开扩展功能")],
                          [call.args for call in device.tap.call_args_list])
         device.screen.assert_called_once_with("test", pkg)
 
@@ -126,10 +126,11 @@ class LabTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "local first"):
             lab.Lab.full(device, "domestic", "check")
         device.tap.assert_not_called()
-        device.controls.return_value = [("返回独立计时", 1, 2, 3, 4)]
+        device.controls.side_effect = [[("设置与工具", 1, 2, 3, 4)], [("留在首页", 1, 2, 3, 4)]]
         device.shell.side_effect = [native, native, full]
         lab.Lab.full(device, "domestic", "check")
-        device.tap.assert_called_once_with(pkg, "更多功能与备份", scroll=True)
+        self.assertEqual([(pkg, "设置与工具"), (pkg, "更多功能与备份")],
+                         [call.args for call in device.tap.call_args_list])
         device.screen.assert_called_once_with("check", pkg)
         self.assertTrue(all(c.args == ("dumpsys", "window") for c in device.shell.call_args_list))
 

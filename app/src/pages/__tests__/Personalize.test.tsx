@@ -88,7 +88,7 @@ describe("Personalize", () => {
     renderPersonalize(["com.test.app"]);
     await waitForSettings();
     expect(screen.getByText(/轻提醒/)).toBeInTheDocument();
-    expect(screen.getByText(/强提醒/)).toBeInTheDocument();
+    expect(screen.getByText(/主动选择/)).toBeInTheDocument();
     expect(screen.getByText(/暂停访问/)).toBeInTheDocument();
   });
 
@@ -97,7 +97,7 @@ describe("Personalize", () => {
     await waitForSettings();
     fireEvent.click(screen.getByRole("button", { name: /受限应用/ }));
     expect(mockNavigate).toHaveBeenCalledWith("/target-apps", {
-      state: { returnTo: "/personalize", setupDraft: { session: 15, restDur: 120, emergencyUnlock: false } },
+      state: { returnTo: "/personalize", setupDraft: { session: 15, restDur: 120, emergencyUnlock: false, allowNaturalRest: false } },
     });
   });
 
@@ -106,17 +106,18 @@ describe("Personalize", () => {
     await waitForSettings();
     fireEvent.click(screen.getByRole("button", { name: "30分钟" }));
     fireEvent.click(screen.getByRole("button", { name: "5分钟" }));
+    fireEvent.click(screen.getByRole("button", { name: "标准" }));
     fireEvent.click(screen.getByRole("switch", { name: "允许每日一次紧急使用" }));
     fireEvent.click(screen.getByRole("button", { name: /受限应用/ }));
     expect(mockNavigate).toHaveBeenCalledWith("/target-apps", {
-      state: { returnTo: "/personalize", setupDraft: { session: 30, restDur: 300, emergencyUnlock: true } },
+      state: { returnTo: "/personalize", setupDraft: { session: 30, restDur: 300, emergencyUnlock: true, allowNaturalRest: true } },
     });
     expect(useStore.getState().profile.sessionLimit).toBe(15);
     expect(NativeFlow.saveSettings).not.toHaveBeenCalled();
   });
 
   it("从应用选择返回时恢复草稿并在最终开启时保存", async () => {
-    renderPersonalize(["com.test.app"], { session: 30, restDur: 300, emergencyUnlock: true });
+    renderPersonalize(["com.test.app"], { session: 30, restDur: 300, emergencyUnlock: true, allowNaturalRest: true });
     await waitForSettings();
     expect(screen.getByRole("button", { name: "30分钟" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "5分钟" })).toHaveAttribute("aria-pressed", "true");
@@ -124,7 +125,7 @@ describe("Personalize", () => {
     fireEvent.click(screen.getByText("开启保护"));
     await waitFor(() => expect(NativeFlow.startService).toHaveBeenCalled());
     expect(NativeFlow.saveSettings).toHaveBeenCalledWith({
-      limitMinutes: 30, restDuration: 300, targetApps: ["com.test.app"], allowEmergencyUnlock: true,
+      limitMinutes: 30, restDuration: 300, targetApps: ["com.test.app"], allowEmergencyUnlock: true, allowNaturalRest: true,
     });
   });
 
@@ -179,7 +180,7 @@ describe("Personalize", () => {
       limitMinutes: 45, apps: ["com.device.a", "com.device.b"], monitoringEnabled: true,
     }));
     expect(NativeFlow.saveSettings).toHaveBeenCalledWith({
-      limitMinutes: 45, restDuration: 300, targetApps: ["com.device.a", "com.device.b"], allowEmergencyUnlock: true,
+      limitMinutes: 45, restDuration: 300, targetApps: ["com.device.a", "com.device.b"], allowEmergencyUnlock: true, allowNaturalRest: false,
     });
     expect(useStore.getState().profile.targetApps).toEqual(["com.device.a", "com.device.b"]);
   });
@@ -210,7 +211,7 @@ describe("Personalize", () => {
     fireEvent.click(screen.getByRole("button", { name: "开启保护" }));
     await waitFor(() => expect(NativeFlow.startService).toHaveBeenCalled());
     expect(NativeFlow.saveSettings).toHaveBeenCalledWith({
-      limitMinutes: 30, restDuration: 300, targetApps: ["com.device.app"], allowEmergencyUnlock: true,
+      limitMinutes: 30, restDuration: 300, targetApps: ["com.device.app"], allowEmergencyUnlock: true, allowNaturalRest: false,
     });
   });
 
@@ -300,7 +301,7 @@ describe("Personalize", () => {
     });
     expect(NativeFlow.saveSettings).toHaveBeenCalledWith({
       limitMinutes: 15, restDuration: 120, targetApps: ["com.test.app"],
-      allowEmergencyUnlock: false,
+      allowEmergencyUnlock: false, allowNaturalRest: false,
     });
     expect(NativeFlow.startService).toHaveBeenCalledWith({
       limitMinutes: 15, apps: ["com.test.app"], monitoringEnabled: true,

@@ -182,10 +182,14 @@ public final class NativeFlowDataManager {
             settings.put("targetApps", new JSONArray(PreferenceUtils.getMigratedTargetApps(prefs)));
             settings.put("limitMinutes", prefs.getInt("limitMinutes", 25));
             settings.put("restDuration", prefs.getInt("restDuration", 180));
+            settings.put(BreakPlan.NATURAL, BreakPlan.standard(prefs));
         } else for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             if (BackupRestore.PREPARED.equals(entry.getKey()) || BackupRestore.PROFILE.equals(entry.getKey())
                     || FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN.equals(entry.getKey())
-                    || LocalBreakTimer.isTimerKey(entry.getKey())
+                    || "restCuedId".equals(entry.getKey())
+                    || LocalBreakTimer.isTimerKey(entry.getKey()) || BreakPlan.EARLY.equals(entry.getKey())
+                    || FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED.equals(entry.getKey())
+                    || FlowForegroundService.PREF_PULLBACK_BOOT.equals(entry.getKey())
                     || entry.getKey().startsWith("reminder") || "nativeSetup".equals(entry.getKey())
                     || LocalBreakActivity.LOCAL_FIRST.equals(entry.getKey())
                     || LocalBreakActivity.FULL_MODE.equals(entry.getKey())

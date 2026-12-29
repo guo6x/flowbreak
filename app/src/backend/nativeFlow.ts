@@ -73,6 +73,13 @@ export interface BackupPreview {
   restDuration: number;
 }
 
+export interface PauseCounts {
+  earlyStopCount?: number;
+  naturalRestCount?: number;
+  reminderStopCount?: number;
+  localBreakCount?: number;
+}
+
 export interface NativeSettings {
   migrated?: boolean;
   nativeSetup?: boolean;
@@ -80,6 +87,8 @@ export interface NativeSettings {
   restored?: RestoreResult;
   limitMinutes: number;
   restDuration: number;
+  allowNaturalRest?: boolean;
+  restFinishCue?: boolean;
   allowEmergencyUnlock: boolean;
   strongBlockingEnabled: boolean;
   monitoringEnabled: boolean;
@@ -205,6 +214,7 @@ export interface NativeFlowPlugin {
     activity: 'eye' | 'stretch' | 'breathe';
     duration: number;
     restSessionId: number;
+    returnToDesktop?: boolean;
   }): Promise<{ graceUntil: number; points: number; streak: number; achievement: string }>;
   getLaunchableApps(options?: { includeIcons: boolean }): Promise<{ apps: LaunchableApp[] }>;
   getAppIcons(options: { packageNames: string[] }): Promise<Record<string, string>>;
@@ -213,6 +223,8 @@ export interface NativeFlowPlugin {
     limitMinutes: number;
     restDuration: number;
     targetApps: string[];
+    allowNaturalRest: boolean;
+    restFinishCue: boolean;
     allowEmergencyUnlock: boolean;
     strongBlockingEnabled: boolean;
     monitoringEnabled: boolean;
@@ -221,7 +233,7 @@ export interface NativeFlowPlugin {
   getAppUsageList(): Promise<{
     apps: Array<{ packageName: string; label?: string; totalTimeSeconds: number }>;
   }>;
-  getDashboardSummary(): Promise<{
+  getDashboardSummary(): Promise<PauseCounts & {
     blockCount: number;
     restCount: number;
     rescuedSeconds: number;
@@ -235,7 +247,7 @@ export interface NativeFlowPlugin {
     reflectionValue: number;
   }>;
   getStatisticsHistory(options: { days: number }): Promise<{
-    days: Array<{
+    days: Array<PauseCounts & {
       date: string;
       screenTimeSeconds: number;
       restCount: number;

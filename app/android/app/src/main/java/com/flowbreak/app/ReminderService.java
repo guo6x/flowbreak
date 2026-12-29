@@ -23,8 +23,8 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Explicit opt-in reminder. Separate data and notification IDs, no overlay,
- * accessibility, database or rest commands. All samples belong to one worker.
+ * Explicit opt-in reminder. Only verified departures go into the local reminder count.
+ * No access windows, overlay, accessibility, usage totals or protection commands.
  */
 public final class ReminderService extends Service {
     static final String ENABLED = "reminderEnabled";
@@ -43,6 +43,8 @@ public final class ReminderService extends Service {
     private Handler worker;
     private ForegroundUsageDetector detector;
     private ReminderSession session;
+    private final PauseEvidence pause = new PauseEvidence();
+    private volatile String noticeKey = "";
     private Set<String> targets;
     private int minutes;
     private String lastLabel;
@@ -105,6 +107,25 @@ public final class ReminderService extends Service {
                 && prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L) == 0L
                 && !RestBeginRequestTokenStore.STATUS_PENDING.equals(
                         prefs.getString(RestBeginRequestTokenStore.PREF_STATUS, ""));
+    }
+
+    static boolean canStartBreak(String key) {
+        ReminderService current = owner;
+        return current != null && current.current() && key != null && !key.isEmpty()
+                && key.equals(current.noticeKey) && current.matchesConfig() && eligible(current.prefs);
+    }
+
+    // Consuming the action must not consume the separate 30-second observation.
+    static boolean acceptBreak(String key) {
+        ReminderService service = owner;
+        if (service == null) return false;
+        synchronized (service) {
+            if (!service.current() || !canStartBreak(key)) return false;
+            service.noticeKey = "";
+            try { service.notifications.cancel(ALERT); }
+            catch (RuntimeException unavailable) { /* The key cannot be used again. */ }
+            return true;
+        }
     }
 
     static boolean running() { return owner != null; }
@@ -196,6 +217,7 @@ public final class ReminderService extends Service {
                 return;
             }
             worker.removeCallbacks(sample);
+            noticeKey = "";
             targets = new HashSet<>(prefs.getStringSet(TARGETS, Collections.emptySet()));
             minutes = prefs.getInt(MINUTES, 25);
             requireEventAfter = 0;
@@ -207,6 +229,8 @@ public final class ReminderService extends Service {
             synchronized (this) {
                 if (!current()) return;
                 schedule(0L);
+                pause.clear();
+                noticeKey = "";
                 notifications.cancel(ALERT);
                 session = new ReminderSession(targets, minutes);
             }
@@ -242,7 +266,11 @@ public final class ReminderService extends Service {
                 return;
             }
             if (!interactive()) {
-                unconfirmed("锁屏后重新计时", System.currentTimeMillis());
+                observePause(System.currentTimeMillis(), SystemClock.elapsedRealtime(), true, "");
+                detector.reset();
+                session.interrupt();
+                requireEventAfter = System.currentTimeMillis();
+                publish("锁屏后重新计时", 0L);
             } else {
                 readSample();
             }
@@ -253,6 +281,7 @@ public final class ReminderService extends Service {
     }
 
     private void unconfirmed(String reason, long from) {
+        pause.clear();
         detector.reset();
         session.interrupt();
         requireEventAfter = from;
@@ -269,6 +298,7 @@ public final class ReminderService extends Service {
         }
         if (requireEventAfter > now) requireEventAfter = now;
         if (app.isEmpty() || detector.foregroundSince() < requireEventAfter) {
+            if (interactive()) pause.clear();
             session.interrupt();
             publish("等待新的应用切换记录", 0L);
             return;
@@ -291,7 +321,10 @@ public final class ReminderService extends Service {
             unconfirmed("正在重新核对使用记录", now);
             return;
         }
+        observePause(now, ticks, false, app);
         boolean due = session.sample(now, ticks, app, interval);
+        // A return may prove the previous exit. Never carry its alert into the new visit.
+        if (active && !session.reminded()) pause.clear();
         if (session.needsEvent()) {
             unconfirmed("计时曾中断，等待新的应用切换记录", now);
             return;
@@ -304,6 +337,20 @@ public final class ReminderService extends Service {
         publish(label, left > 0 ? ticks + left : 0L);
     }
 
+    private void observePause(long now, long ticks, boolean locked, String app) {
+        String key = pause.key();
+        if (key.isEmpty()) return;
+        if (!pause.observe(now, ticks, locked, app, targets, detector::queryEventsForReconciliation)
+                || !current() || !eligible(prefs) || !matchesConfig()
+                || !permissions.hasUsageStats() || !notificationsAllowed(this)) return;
+        try {
+            FlowDatabase.get(this).flowDao().recordPause("reminder_stop", now, locked ? "locked" : "away", 30, key);
+        } catch (RuntimeException unavailable) {
+            // A missing optional statistic must not take down reminders.
+            android.util.Log.w("ReminderService", "Reminder outcome unavailable", unavailable);
+        }
+    }
+
     private synchronized boolean notifyIfCurrent() {
         if (!current() || !eligible(prefs) || !matchesConfig()) return false;
         if (!permissions.hasUsageStats() || !notificationsAllowed(this)) {
@@ -314,17 +361,27 @@ public final class ReminderService extends Service {
             unconfirmed("锁屏后重新计时", System.currentTimeMillis());
             return false;
         }
-        notifications.notify(ALERT, base(FlowNotificationController.CHANNEL_ALERT, "到休息时间了",
-                "已使用所选应用 " + minutes + " 分钟，放下手机，看看远处吧。")
+        noticeKey = java.util.UUID.randomUUID().toString();
+        PendingIntent rest = PendingIntent.getActivity(this, ALERT,
+                new Intent(this, LocalBreakActivity.class).putExtra("noticeKey", noticeKey)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        notifications.notify(ALERT, base(FlowNotificationController.CHANNEL_ALERT,
+                minutes + " 分钟到了，歇一下吗？", "把目光放远一点，或者先收尾。")
+                .addAction(R.drawable.ic_stat_flowbreak, "自由休息 2 分钟", rest)
                 .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).build());
         session.delivered();
+        pause.arm(noticeKey, BlockStateMachine.LEAVE_RESET_MS);
         return true;
     }
 
     private synchronized void publish(String label, long next) {
         if (!current() || !eligible(prefs) || !matchesConfig()) return;
         // Keep the status notification. The alert belongs to just one visit.
-        if (latest.reminded && !session.reminded()) notifications.cancel(ALERT);
+        if (latest.reminded && !session.reminded()) {
+            noticeKey = "";
+            notifications.cancel(ALERT);
+        }
         latest = new Snapshot(label, SystemClock.elapsedRealtime(), session);
         // SystemUI draws a countdown even if the app's worker is briefly delayed.
         boolean shifted = (next == 0) != (alarmAt == 0) || Math.abs(alarmAt - next) > 1_000L;

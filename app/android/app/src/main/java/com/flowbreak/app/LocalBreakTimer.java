@@ -24,7 +24,7 @@ final class LocalBreakTimer {
         minutes = prefs.getInt(DURATION, 0);
         if (boot < 0 || prefs.getInt(BOOT, -1) != boot || !valid(minutes)
                 || start < 0 || now < start || now - start > minutes * 60_000L + 600_000L) {
-            clear();
+            dropStoredClock();
         }
     }
 
@@ -41,6 +41,14 @@ final class LocalBreakTimer {
                 .putInt(DURATION, minutes).apply();
     }
 
+    int minutes() { return minutes; }
+    String identity() { return boot + ":" + start; }
+
+    boolean ownsClock(long now) {
+        return active() && now >= start && (boot < 0 || (prefs.getLong(START, -1L) == start
+                && boot == prefs.getInt(BOOT, -1) && minutes == prefs.getInt(DURATION, -1)));
+    }
+
     boolean active() {
         return start >= 0;
     }
@@ -51,6 +59,13 @@ final class LocalBreakTimer {
     }
 
     void clear() {
+        if (boot >= 0 && start >= 0 && prefs.getLong(START, -1L) == start
+                && prefs.getInt(BOOT, -1) == boot && prefs.getInt(DURATION, -1) == minutes) {
+            dropStoredClock();
+        } else start = -1;
+    }
+
+    private void dropStoredClock() {
         start = -1;
         prefs.edit().remove(START).remove(DURATION).remove(BOOT).apply();
     }

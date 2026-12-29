@@ -79,6 +79,20 @@ public abstract class FlowDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract void replaceSummary(DailySummaryEntity summary);
 
+    void recordPause(String type, long at, String activity, long seconds, String key) {
+        insertEventIfAbsent(new FlowEventEntity(at, type, "", activity, seconds, "", type + ":" + key));
+    }
+
+    // Read only the two columns used by progress. Bucket by local day in Java like daily_usage.
+    @Query("SELECT timestamp, type FROM flow_events WHERE timestamp BETWEEN :since AND :until "
+            + "AND type IN ('early_stop', 'natural_rest', 'reminder_stop', 'local_break')")
+    abstract List<PauseRow> pausesBetween(long since, long until);
+
+    static class PauseRow {
+        public long timestamp;
+        public String type;
+    }
+
     @Query("SELECT COUNT(*) FROM flow_events WHERE type = :type AND timestamp >= :since")
     abstract int countEventsSince(String type, long since);
 
@@ -137,9 +151,8 @@ public abstract class FlowDao {
     @Transaction
     public boolean recordCompletedRestOnce(FlowEventEntity event, String today, String yesterday) {
         if (insertEventIfAbsent(event) == -1L) return false;
-        // Exercise duration belongs to the event. The daily statistic tracks
-        // the ten-minute access window, independently of exercise length.
-        recordRest(today, FlowServiceStateStore.GRACE_MS / 1000L);
+        // Keep previously earned access totals. New rests grant no access time.
+        recordRest(today, 0L);
         ProgressEntity progress = getProgress();
         if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
         if (!today.equals(progress.lastRestDay)) {

@@ -42,6 +42,12 @@ public class LocalBreakActivity extends NativePage {
     private TextView heading;
     private TextView description;
     private Button end;
+    private TextView saved;
+    private Button record;
+    private RestGuide guide;
+    private String exercise = "eye";
+    private boolean cuePlayed;
+    private boolean recordBusy;
     private int selected = 2;
     private boolean leaving;
     private boolean resumed;
@@ -66,12 +72,21 @@ public class LocalBreakActivity extends NativePage {
         super.onCreate(state);
         if (state != null) {
             selected = state.getInt("duration", 2);
+            exercise = state.getString("exercise", "eye");
+            cuePlayed = state.getBoolean("cue", false);
             result = state.getBoolean("checking") ? interrupted() : state.getString("result");
         } else if (!(this instanceof MainActivity) && getIntent().getBooleanExtra(NO_WEBVIEW, false)) {
-            result = "完整功能尚未加载。如多次打不开，请启用或更新 Android 系统 WebView。现在仍可独立计时。";
+            result = "完整功能尚未加载。如多次打不开，请启用或更新 Android 系统 WebView。仍可使用自由休息。";
         }
         int boot = RestSessionClock.currentBootCount(this);
         timer = new LocalBreakTimer(prefs(), boot, SystemClock.elapsedRealtime());
+        if (state == null && fromReminder()) {
+            if (!ReminderService.acceptBreak(getIntent().getStringExtra("noticeKey"))) {
+                finish();
+                return;
+            }
+            if (!timer.active()) timer.start(2, SystemClock.elapsedRealtime());
+        }
         createPage();
         getOnBackPressedDispatcher().addCallback(this, toolBack);
         if (state != null && state.getBoolean("opening")) {
@@ -83,11 +98,12 @@ public class LocalBreakActivity extends NativePage {
             showDataConfirmation();
             return;
         }
-        if (timer.active() && !showProtectionFirst()) showTimer();
+        if (timer.active() && (!showProtectionFirst() || (state != null && state.getBoolean("timer")))) showTimer();
         else showHome();
     }
 
     boolean showProtectionFirst() { return false; }
+    boolean showWelcomeArt() { return true; }
     void dailyControls() {}
     void leavingHome() {}
 
@@ -200,6 +216,8 @@ public class LocalBreakActivity extends NativePage {
         main.removeCallbacks(refresh);
         page.removeAllViews();
         scroll.scrollTo(0, 0);
+        if (guide != null) guide.hide();
+        guide = null;
         clock = null;
     }
 
@@ -208,11 +226,63 @@ public class LocalBreakActivity extends NativePage {
         boolean launcher = this instanceof MainActivity;
         boolean unsupported = NativeFlowPermissionManager.isUnsupportedDevice();
         brand();
-        if (!launcher || !showProtectionFirst()) artwork();
+        if (!launcher || showWelcomeArt()) artwork();
         if (launcher) dailyControls();
+        if (launcher && MainActivity.pendingRestore(prefs())) {
+            action(page, "更多功能与备份", true, 16, v -> requestFullMode());
+            return;
+        }
+        if (result != null) {
+            TextView status = text(page, result, 15, INK, 14, true);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            status.post(() -> scroll.smoothScrollTo(0, status.getTop() - dp(12)));
+        }
+        if (launcher) {
+            if (!showProtectionFirst()) freeControls(false);
+            pair(page, option("本机记录", false, v -> startActivity(new Intent(this, HistoryActivity.class))),
+                    option("设置与工具", false, v -> showTools(unsupported)), 14);
+        } else {
+            freeControls(true);
+            secondaryTools(unsupported);
+            action(page, getIntent().getBooleanExtra(NO_WEBVIEW, false)
+                    ? "关闭" : "返回 FlowBreak", false, 10, v -> finish());
+        }
+    }
+
+    private boolean fromReminder() {
+        return !(this instanceof MainActivity) && getIntent().hasExtra("noticeKey");
+    }
+
+    private void showTools(boolean unsupported) {
+        resetPage();
+        toolBack.setEnabled(true);
+        text(page, "设置与工具", 24, INK, 0, true);
+        if (showProtectionFirst() && !MainActivity.hasRest(prefs())) freeControls(false);
+        LinearLayout timing = card(16);
+        text(timing, "后台计时", 17, INK, 0, true);
+        text(timing, "如果通知迟到，看看手机有没有暂停计时。检查不需要额外权限。", 14, MUTED, 6, false);
+        if (unsupported) action(timing, "如何设置系统应用限额", false, 12, v -> showSystemLimits());
+        action(timing, "检查后台计时", false, 12, v -> showCheck());
+        LinearLayout options = card(14);
+        text(options, "偏好与数据", 17, INK, 0, true);
+        text(options, "查看流量，或打开详细统计、备份和隐私设置。加载扩展功能前会先征求你的同意。", 14, MUTED, 6, false);
+        action(options, "更多功能与备份", false, 12, v -> requestFullMode());
+        action(page, "返回首页", true, 18, v -> showHome());
+    }
+
+    private void secondaryTools(boolean unsupported) {
+        if (unsupported) action(page, "如何设置系统应用限额", false, 14, v -> showSystemLimits());
+        action(page, "检查后台计时", false, 12, v -> showCheck());
+    }
+
+    private void freeControls(boolean primary) {
         LinearLayout card = card(16);
-        text(card, "独立休息计时", 19, INK, 0, true);
-        text(card, "无需授权。只计时，不改变保护状态。", 14, MUTED, 5, false);
+        text(card, "自由休息", 18, INK, 0, true);
+        text(card, "无需授权，不改变保护状态。", 14, MUTED, 4, false);
+        if (timer.ownsClock(SystemClock.elapsedRealtime())) {
+            action(card, "继续自由休息", primary, 12, v -> startLocal());
+            return;
+        }
         LinearLayout choices = new LinearLayout(this);
         add(card, choices, 12);
         int[] minutes = {2, 3, 5};
@@ -235,56 +305,107 @@ public class LocalBreakActivity extends NativePage {
             choice.setOnClickListener(v -> { selected = item; update.run(); });
         }
         update.run();
-        style(start, !launcher);
-        start.setOnClickListener(v -> {
-            timer.start(selected, SystemClock.elapsedRealtime());
-            showTimer();
-        });
+        style(start, primary);
+        start.setOnClickListener(v -> startLocal());
         add(card, start, 12);
-        if (result != null) {
-            TextView status = text(page, result, 15, INK, 14, true);
-            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            status.post(() -> scroll.smoothScrollTo(0, status.getTop() - dp(12)));
+    }
+
+    void startLocal() {
+        if (!timer.ownsClock(SystemClock.elapsedRealtime())) {
+            timer = new LocalBreakTimer(prefs(), RestSessionClock.currentBootCount(this), SystemClock.elapsedRealtime());
         }
-        if (unsupported) action(page, "如何设置系统应用限额", false, 14, v -> showSystemLimits());
-        if (launcher && !MainActivity.pendingRestore(prefs())) {
-            pair(page, option("本机记录", false, v -> startActivity(new Intent(this, HistoryActivity.class))),
-                    option("检查后台计时", false, v -> showCheck()), 14);
-        } else {
-            action(page, "检查后台计时", false, 14, v -> showCheck());
+        if (!timer.active()) {
+            exercise = "eye";
+            cuePlayed = false;
+            timer.start(selected, SystemClock.elapsedRealtime());
         }
-        if (!launcher) action(page, getIntent().getBooleanExtra(NO_WEBVIEW, false)
-                ? "关闭" : "返回 FlowBreak", false, 10, v -> finish());
-        else {
-            action(page, "更多功能与备份", false, 10, v -> requestFullMode());
-        }
+        showTimer();
     }
 
     private void showTimer() {
         resetPage();
-        artwork();
-        heading = text(page, "放下手机，看向远处", 23, INK, 28, true);
-        clock = text(page, "", 56, GREEN, 12, true);
+        brand();
+        RestScene scene = artwork();
+        heading = text(page, RestGuide.heading(exercise), 23, INK, 20, true);
+        guide = new RestGuide(this, scene, false, mode -> {
+            exercise = mode;
+            heading.setText(RestGuide.heading(mode));
+        });
+        guide.show(exercise);
+        clock = text(page, "", 27, GREEN, 8, true);
         clock.setFontFeatureSettings("tnum");
-        description = text(page, "锁屏也能计时，回来后查看结果。独立计时不发通知，不计入休息记录，也不开放访问窗口。", 15, MUTED, 8, false);
-        end = action(page, "结束计时", false, 28, v -> {
-            timer.clear();
+        description = text(page, "自由休息 · 锁屏也计时。不会改变保护状态，结束后可自行选择是否记录。", 14, MUTED, 6, false);
+        saved = text(page, "", 14, INK, 10, false);
+        saved.setVisibility(View.GONE);
+        saved.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        record = action(page, "记下这次自由休息", true, 14, v -> saveLocal());
+        record.setVisibility(View.GONE);
+        end = action(page, "结束计时", false, 12, v -> {
+            if (recordBusy) return;
+            if (timer.ownsClock(SystemClock.elapsedRealtime())) timer.clear();
             result = null;
-            showHome();
+            if (fromReminder()) {
+                startActivity(MainActivity.home(this));
+                finish();
+            } else showHome();
         });
         updateTimer();
+    }
+
+    private void saveLocal() {
+        long ticks = SystemClock.elapsedRealtime();
+        if (recordBusy || !timer.ownsClock(ticks) || timer.secondsLeft(ticks) != 0) return;
+        recordBusy = true;
+        record.setEnabled(false);
+        end.setEnabled(false);
+        String key = timer.identity();
+        String mode = exercise;
+        int seconds = timer.minutes() * 60;
+        long at = System.currentTimeMillis();
+        LocalBreakTimer owner = timer;
+        FlowRepository.writeLocalBreak(() -> {
+            boolean ok = false;
+            try {
+                if (!MainActivity.pendingRestore(prefs()) && owner.ownsClock(SystemClock.elapsedRealtime())) {
+                    FlowDatabase.get(this).flowDao().recordPause("local_break", at, mode, seconds, key);
+                    ok = true;
+                }
+            } catch (RuntimeException unavailable) {
+                // The user may retry. The local timer identity makes it idempotent.
+            }
+            boolean success = ok;
+            main.post(() -> {
+                recordBusy = false;
+                if (!alive() || clock == null || !timer.identity().equals(key)) return;
+                end.setEnabled(true);
+                record.setEnabled(!success);
+                if (success) record.setVisibility(View.GONE);
+                saved.setVisibility(View.VISIBLE);
+                saved.setText(success ? "已记在本机的自由休息中。" : "暂时无法记录。可以重试，也可以直接返回。");
+            });
+        });
     }
 
     private void updateTimer() {
         main.removeCallbacks(refresh);
         if (clock == null || !timer.active()) return;
-        long seconds = timer.secondsLeft(SystemClock.elapsedRealtime());
-        clock.setText(String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60));
+        long now = SystemClock.elapsedRealtime();
+        if (!timer.ownsClock(now)) {
+            timer = new LocalBreakTimer(prefs(), RestSessionClock.currentBootCount(this), now);
+            showHome();
+            return;
+        }
+        long seconds = timer.secondsLeft(now);
+        clock.setText(MainActivity.time(seconds));
         if (seconds == 0) {
+            if (!cuePlayed && resumed && prefs().getBoolean(BreakPlan.CUE, false)) RestGuide.vibrate(this);
+            cuePlayed = true;
             heading.setText("这次休息结束了");
-            description.setText("活动一下肩颈，感受一下现在的状态。");
-            end.setText("返回");
-            style(end, true);
+            guide.hide();
+            clock.setVisibility(View.GONE);
+            description.setText("感觉怎么样？可以再放松一会儿，或把这次 " + timer.minutes() + " 分钟的自由休息记下来。");
+            if (saved.getVisibility() != View.VISIBLE) record.setVisibility(View.VISIBLE);
+            end.setText(fromReminder() ? "返回首页" : "返回");
         } else {
             main.postDelayed(refresh, 1000);
         }
@@ -443,6 +564,9 @@ public class LocalBreakActivity extends NativePage {
         state.putBoolean("opening", opening != null);
         state.putBoolean("confirmingData", confirmingData);
         state.putBoolean("checking", checking);
+        state.putString("exercise", exercise);
+        state.putBoolean("cue", cuePlayed);
+        state.putBoolean("timer", clock != null);
         state.putInt("duration", selected);
         state.putString("result", result);
         super.onSaveInstanceState(state);

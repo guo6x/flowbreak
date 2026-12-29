@@ -245,7 +245,7 @@ describe('ValidationAndDiagnostics', () => {
     expect(screen.queryByText('关键权限')).toBeNull();
     expect(screen.queryByText('监控配置')).toBeNull();
     expect(screen.queryByText('检测到服务心跳')).toBeNull();
-    expect(screen.getByRole('button', { name: /独立计时与后台检查/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /自由休息与后台检查/ })).toBeEnabled();
     fireEvent.click(screen.getByTestId('export-diagnostics'));
     await waitFor(() => expect(mocks.share).toHaveBeenCalledTimes(1));
   });

@@ -26,12 +26,12 @@ export default function LocalBreakLink() {
         className="w-full flex items-center gap-3 p-4 text-left rounded-[20px] bg-[#dcefe3] text-primary-dark">
         <Timer size={22} aria-hidden="true" className="shrink-0" />
         <span className="flex-1">
-          <span className="block text-[16px] font-semibold">独立计时与后台检查</span>
-          <span className="block mt-1 text-[13px] leading-relaxed">无需授权，只计时，不解锁应用</span>
+          <span className="block text-[16px] font-semibold">自由休息与后台检查</span>
+          <span className="block mt-1 text-[13px] leading-relaxed">无需授权，结束后可选择保存，不改变保护状态</span>
         </span>
         <ArrowUpRight size={19} aria-hidden="true" className="shrink-0" />
       </button>
-      {failed && <p role="alert" className="text-[14px] text-error mt-2">暂时无法打开独立计时，请稍后重试。</p>}
+      {failed && <p role="alert" className="text-[14px] text-error mt-2">暂时无法打开自由休息，请稍后重试。</p>}
     </div>
   );
 }

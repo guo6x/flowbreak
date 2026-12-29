@@ -21,7 +21,6 @@ interface AppState {
 
   // Global monitoring state — shared across all pages
   isMonitoring: boolean;
-  snoozeUntil: number;
   fatigueScore: number;
   fatigueLevel: InterventionLevel;
   currentAppName: string;
@@ -36,7 +35,6 @@ interface AppState {
   addScreenTime: (seconds: number, app?: string) => void;
   incrementContinuousSession: (seconds: number) => void;
   resetContinuousSession: () => void;
-  snoozeContinuousSession: (seconds: number) => void;
   setContinuousSessionSeconds: (seconds: number) => void;
   completeRestActivity: (type: 'eye' | 'stretch' | 'breathe', durationSec: number) => void;
   logIntervention: (level: string) => void;
@@ -45,7 +43,6 @@ interface AppState {
   getSessionDuration: () => number;
   unlockAchievement: (id: string) => storage.Achievement | null;
   setMonitoring: (v: boolean) => void;
-  setSnoozeUntil: (ts: number) => void;
   setFatigue: (score: number, level: InterventionLevel) => void;
   setCurrentAppName: (name: string) => void;
   setScreenTime: (seconds: number) => void;
@@ -65,7 +62,6 @@ export const useStore = create<AppState>((_set, _get) => ({
   isMonitoring: initialProfile.onboardingDone
     && initialProfile.targetApps.length > 0
     && storage.getMonitoringEnabled(),
-  snoozeUntil: 0,
   fatigueScore: 0,
   fatigueLevel: 'NONE' as InterventionLevel,
   currentAppName: '',
@@ -97,10 +93,6 @@ export const useStore = create<AppState>((_set, _get) => ({
 
   resetContinuousSession: () => {
     _set({ continuousSessionSeconds: 0 });
-  },
-
-  snoozeContinuousSession: (seconds) => {
-    _set((state) => ({ continuousSessionSeconds: Math.max(0, state.continuousSessionSeconds - seconds) }));
   },
 
   setContinuousSessionSeconds: (seconds) => {
@@ -149,7 +141,6 @@ export const useStore = create<AppState>((_set, _get) => ({
     storage.saveMonitoringEnabled(v);
     _set({ isMonitoring: v, currentAppName: v ? _get().currentAppName : '' });
   },
-  setSnoozeUntil: (ts) => _set({ snoozeUntil: ts }),
   setFatigue: (score, level) => _set({ fatigueScore: score, fatigueLevel: level }),
   setCurrentAppName: (name) => _set({ currentAppName: name }),
 

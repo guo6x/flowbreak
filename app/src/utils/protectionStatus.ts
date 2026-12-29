@@ -9,7 +9,7 @@ import type { BlockState } from "../backend/nativeFlow";
 export const STATE_LABELS: Record<BlockState, string> = {
   IDLE: "正常使用",
   PERCEPTION: "轻提醒阶段",
-  COGNITION: "强提醒阶段",
+  COGNITION: "到点选一选",
   BLOCKED: "受限应用已暂停",
   RESTING: "正在休息",
   GRACE: "访问窗口",
@@ -43,7 +43,7 @@ export function getNextThreshold(
   }
   if (ratio >= 0.80) {
     return {
-      label: "进入强提醒",
+      label: "询问是否休息",
       remainingSeconds: Math.ceil(limitSeconds - sessionSeconds),
       blocked: false,
     };

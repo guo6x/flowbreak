@@ -101,14 +101,14 @@ describe('RestMode completion flow (web)', () => {
     act(() => vi.advanceTimersByTime(9_000));
     fireEvent.click(screen.getByRole('button', { name: '继续休息计时' }));
     act(() => vi.advanceTimersByTime(2_000));
-    expect(screen.getByText('步骤 2/6')).toBeInTheDocument();
+    expect(screen.getByText('找一处喜欢的颜色')).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(3_000));
-    fireEvent.click(screen.getByRole('button', { name: '下一个休息活动' }));
-    expect(screen.getByText('步骤 1/6')).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(5_000));
-    expect(screen.getByText('步骤 1/6')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '松肩颈' }));
+    expect(screen.getByText('轻轻提肩')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(screen.getByText('轻轻提肩')).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(1_000));
-    expect(screen.getByText('步骤 2/6')).toBeInTheDocument();
+    expect(screen.getByText('呼气时，放下肩膀')).toBeInTheDocument();
   });
 
   it('keeps a muted rest quiet even when steps change', () => {
@@ -122,6 +122,8 @@ describe('RestMode completion flow (web)', () => {
     try {
       mockStore.profile.restDuration = 60;
       render(withRouter(<RestMode />));
+      expect(vibrate).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '取消静音' }));
       expect(vibrate).toHaveBeenCalled();
       vibrate.mockClear();
       fireEvent.click(screen.getByRole('button', { name: '静音' }));
@@ -177,11 +179,11 @@ describe('RestMode completion flow (web)', () => {
     expect(mockCompleteRest).toHaveBeenCalledTimes(1);
     expect(mockCompleteRest).toHaveBeenCalledWith('eye', 2);
 
-    // 10-minute grace window (web fallback).
+    // A fresh round is available without a bonus window.
     expect(mockSetBlockState).toHaveBeenCalledTimes(1);
     const [state, graceUntil] = mockSetBlockState.mock.calls[0];
-    expect(state).toBe('GRACE');
-    expect(graceUntil).toBeGreaterThan(Date.now());
+    expect(state).toBe('IDLE');
+    expect(graceUntil).toBe(0);
 
     // The reward view's content is gated behind a 500ms reveal delay
     // (setRewardContentVisible). Advance past it so the "休息完成！"
@@ -190,7 +192,8 @@ describe('RestMode completion flow (web)', () => {
 
     // The reward view should now be rendered.
     expect(screen.getByText('休息完成！')).toBeInTheDocument();
-
+    expect(screen.queryByText(/访问窗口/)).toBeNull();
+    expect(screen.getByText(/下一轮从零/)).toBeInTheDocument();
     // The "完成休息" button is gone — no second click possible.
     expect(screen.queryByRole('button', { name: /完成休息/ })).toBeNull();
   });

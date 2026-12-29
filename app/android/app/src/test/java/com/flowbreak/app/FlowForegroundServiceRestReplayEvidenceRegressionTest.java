@@ -256,7 +256,7 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
                 });
     }
 
-    @Test public void recoveredRestFlushesTheLastShortVisitBeforeAwardingGrace() throws Exception {
+    @Test public void recoveredRestFlushesTheLastShortVisitWhileAwaitingConfirmation() throws Exception {
         long age = REST_REQUIRED_MS + 15_000L;
         RestWindow rest = persistActiveRest(942L, age);
         long start = rest.startedAtWallMs + age - 8_000L;
@@ -271,7 +271,8 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         createServiceAndAwaitInitialLoad();
         onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
         assertTrue(tickWithScreenOn());
-        assertEquals("GRACE", preferences.getString("blockState", ""));
+        assertEquals("RESTING", preferences.getString("blockState", ""));
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
         assertTrue(preferences.getStringSet(UsageCheckpoint.KEY, Collections.emptySet())
                 .contains(FlowRepository.dateFor(start + 1_000L) + "|" + TARGET + "|3270"));
     }
@@ -308,20 +309,19 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         assertEquals("IDLE", preferences.getString("blockState", ""));
     }
 
-    @Test public void expiredPausedRestIsSettledOnceAndRetainsItsAccessWindow() throws Exception {
+    @Test public void expiredPausedRestAwaitsConfirmationEvenAfterProcessRecovery() throws Exception {
         persistActiveRest(906L, REST_REQUIRED_MS + 15_000L);
         preferences.edit().putBoolean("monitoringEnabled", false).commit();
         createServiceAndAwaitInitialLoad();
         onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
         assertTrue(tickWithScreenOn());
-        long until = preferences.getLong("graceUntil", 0L);
-        assertTrue(until > System.currentTimeMillis());
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
         ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
         assertTrue(tickWithScreenOn());
-        assertEquals("GRACE", preferences.getString("blockState", ""));
-        assertEquals(until, preferences.getLong("graceUntil", 0L));
-        assertEquals(906L, preferences.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
-        assertEquals(1, (int) onMonitor(() -> FlowDatabase.get(context).flowDao()
+        assertEquals("RESTING", preferences.getString("blockState", ""));
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
+        assertEquals(906L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+        assertEquals(0, (int) onMonitor(() -> FlowDatabase.get(context).flowDao()
                 .countEventsSince("rest_complete", 0L)));
     }
 
@@ -771,6 +771,260 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
 
     private long currentSession() throws Exception {
         return onMonitor(() -> ((BlockStateMachine) getField(service, "machine")).getSessionMs());
+    }
+
+    private long fixtureWall;
+
+    private String promptRound(boolean delivered) throws Exception {
+        ShadowSystemClock.advanceBy(80_000L, TimeUnit.MILLISECONDS);
+        fixtureWall = System.currentTimeMillis();
+        preferences.edit().putString("blockState", "IDLE").putLong("sessionMs", 239_000L)
+                .putInt("limitMinutes", 5).putBoolean("serviceConfigured", true).commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 100L);
+        assertTrue(tickAt(fixtureWall));
+        advance(2_000L);
+        assertEquals("PERCEPTION", preferences.getString("blockState", ""));
+        String key = (String) getField(service, "promptKey");
+        assertFalse(key.isEmpty());
+        if (delivered) {
+            invoke(service, "prompted", new Class<?>[]{BlockStateMachine.State.class, String.class},
+                    BlockStateMachine.State.PERCEPTION, key);
+        }
+        onMonitor(() -> null);
+        return key;
+    }
+
+    private void advance(long ms) throws Exception {
+        ShadowSystemClock.advanceBy(ms, TimeUnit.MILLISECONDS);
+        fixtureWall += ms;
+        assertTrue(tickAt(fixtureWall));
+    }
+
+    @Test public void onlyObservedPromptCountsAndReloadDoesNotEraseItsAnchor() throws Exception {
+        String key = promptRound(true);
+        onMonitor(() -> invoke(service, "load"));
+        assertEquals(key, getField(service, "promptKey"));
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 200L);
+        for (int i = 0; i < 15; i++) advance(2_000L);
+        assertEquals(0, count("early_stop"));
+        advance(2_000L);
+        assertEquals(1, count("early_stop"));
+        assertEquals(0, count("natural_rest"));
+        assertEquals(0, count("rest_complete"));
+        assertEquals(0L, currentSession());
+        advance(2_000L);
+        assertEquals(1, count("early_stop"));
+    }
+
+    @Test public void restoredChoiceIsActionableAgainWithoutReplayingTheThreshold() throws Exception {
+        ShadowSystemClock.advanceBy(80_000L, TimeUnit.MILLISECONDS);
+        fixtureWall = System.currentTimeMillis();
+        preferences.edit().putString("blockState", "COGNITION").putLong("sessionMs", 305_000L)
+                .putInt("limitMinutes", 5).putBoolean("serviceConfigured", true).commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 100L);
+        assertTrue(tickAt(fixtureWall));
+        advance(2_000L);
+        assertEquals("COGNITION", preferences.getString("blockState", ""));
+        String key = (String) getField(service, "promptKey");
+        assertFalse(key.isEmpty());
+        assertTrue(FlowForegroundService.isCurrentPrompt(key));
+        long beforeReload = currentSession();
+        assertTrue(beforeReload > 305_000L);
+        onMonitor(() -> {
+            invoke(service, "handleEngineCommand",
+                    new Class<?>[]{String.class, long.class, String.class, String.class},
+                    FlowForegroundService.ACTION_RELOAD, 0L, "", "");
+            // This fixture provides each clock edge explicitly below. Do not run a second
+            // scheduler against the same Robolectric clock while injecting UsageEvents.
+            invoke(service, "stopMonitorLoop", new Class<?>[]{String.class}, "fixture");
+            assertEquals(key, getField(service, "promptKey"));
+            assertEquals(beforeReload, preferences.getLong("sessionMs", 0L));
+            return null;
+        });
+        assertEquals(0, count("early_stop"));
+        assertEquals(0, count("block_attempt"));
+        invoke(service, "prompted", new Class<?>[]{BlockStateMachine.State.class, String.class},
+                BlockStateMachine.State.COGNITION, key);
+        assertEquals(key, onMonitor(() -> ((PauseEvidence) getField(service, "pauseEvidence")).key()));
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 200L);
+        for (int i = 0; i < 16; i++) {
+            advance(2_000L);
+            if (i < 15) assertEquals("before 30s, tick " + i, key,
+                    onMonitor(() -> ((PauseEvidence) getField(service, "pauseEvidence")).key()));
+        }
+        assertEquals(1, count("early_stop"));
+        assertFalse(FlowForegroundService.isCurrentPrompt(key));
+        assertEquals(0L, currentSession());
+        onMonitor(() -> {
+            DailySummaryEntity summary = FlowDatabase.get(context).flowDao().summaryForDay(FlowRepository.today());
+            assertTrue(summary == null || summary.interventionCount == 0);
+            return null;
+        });
+    }
+
+    @Test public void undeliveredThresholdIsNeverCountedAsAnEarlyStop() throws Exception {
+        promptRound(false);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 200L);
+        for (int i = 0; i < 19; i++) advance(2_000L);
+        assertEquals(0, count("early_stop"));
+    }
+
+    @Test public void quickVisitToHomeIsNotAnEarlyStopButSubsequentLockCanBe() throws Exception {
+        promptRound(true);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 200L);
+        for (int i = 0; i < 13; i++) advance(2_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 200L);
+        advance(2_000L);
+        advance(2_000L);
+        assertEquals(0, count("early_stop"));
+        screenOff();
+        addUsageEvent("android", UsageEvents.Event.SCREEN_INTERACTIVE, fixtureWall + 31_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 31_100L);
+        advance(32_000L);
+        assertEquals(1, count("early_stop"));
+        assertEquals(0, count("natural_rest"));
+    }
+
+    private void observeFromRecentCompletion(long checkpointAge, int boot) throws Exception {
+        ShadowSystemClock.advanceBy(700_000L, TimeUnit.MILLISECONDS);
+        fixtureWall = System.currentTimeMillis();
+        long ticks = SystemClock.elapsedRealtime();
+        preferences.edit().putString("blockState", "IDLE").putBoolean("serviceConfigured", true)
+                .putLong("checkpointWallMs", fixtureWall - checkpointAge)
+                .putLong("checkpointElapsedMs", ticks - checkpointAge)
+                .putBoolean("checkpointInteractionAvailable", false)
+                .putString("checkpointForegroundPackage", "")
+                .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 881L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_SESSION_ID, 881L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_AT, fixtureWall - 598_500L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED, ticks - 598_500L)
+                .putInt(FlowForegroundService.PREF_PULLBACK_BOOT, boot).commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+    }
+
+    @Test public void observationDoesNotGiveExtraAccessOrConsumeTheNextSession() throws Exception {
+        observeFromRecentCompletion(500L, BOOT_COUNT);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 200L);
+        assertTrue(tickAt(fixtureWall));
+        advance(2_000L);
+        assertEquals(2_000L, currentSession());
+        assertEquals(0, preferences.getLong("graceUntil", -1L));
+        assertTrue(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, false));
+        assertFalse(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, true));
+        assertEquals(1_500L, preferences.getLong(FlowForegroundService.PREF_PULLBACK_TARGET_MS, -1));
+    }
+
+    @Test public void afterRebootCannotClaimACompletedObservation() throws Exception {
+        observeFromRecentCompletion(500L, BOOT_COUNT - 1);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 200L);
+        assertTrue(tickAt(fixtureWall));
+        advance(2_000L);
+        assertFalse(preferences.contains(FlowForegroundService.PREF_PULLBACK_SESSION_ID));
+    }
+
+    @Test public void aLongUnverifiedColdGapDoesNotBecomeATenMinuteSuccess() throws Exception {
+        observeFromRecentCompletion(595_000L, BOOT_COUNT);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 200L);
+        assertTrue(tickAt(fixtureWall));
+        advance(2_000L);
+        assertFalse(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_RESOLVED, false));
+        assertFalse(preferences.getBoolean(FlowForegroundService.PREF_PULLBACK_SUCCESS, false));
+    }
+
+    private void startBlocked(boolean standard) throws Exception {
+        ShadowSystemClock.advanceBy(40_000L, TimeUnit.MILLISECONDS);
+        fixtureWall = System.currentTimeMillis();
+        preferences.edit().putString("blockState", "BLOCKED").putLong("sessionMs", 1_800_000L)
+                .putString("blockedPackage", TARGET).putBoolean("serviceConfigured", true)
+                .putBoolean(BreakPlan.NATURAL, standard).putInt("restDuration", 120).commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+    }
+
+    private void screenOff() throws Exception {
+        addUsageEvent("android", UsageEvents.Event.SCREEN_NON_INTERACTIVE, fixtureWall - 1);
+        onMonitor(() -> invoke(service, "handleScreenOff", new Class<?>[]{long.class}, fixtureWall));
+    }
+
+    @Test public void standardSleepResetsBlockWithoutIssuingAccessOrPoints() throws Exception {
+        startBlocked(true);
+        screenOff();
+        ShadowSystemClock.advanceBy(125_000L, TimeUnit.MILLISECONDS);
+        fixtureWall += 125_000L;
+        addUsageEvent("android", UsageEvents.Event.SCREEN_INTERACTIVE, fixtureWall - 200);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 100);
+        assertTrue(tickAt(fixtureWall));
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(0L, preferences.getLong("graceUntil", 0L));
+        assertEquals(0L, preferences.getLong("sessionMs", 1L));
+        assertTrue(tickAt(fixtureWall));
+        assertEquals(1, count("natural_rest"));
+        assertEquals(0, count("rest_complete"));
+        assertEquals(0, count("early_stop"));
+        ShadowSystemClock.advanceBy(2_000L, TimeUnit.MILLISECONDS);
+        fixtureWall += 2_000L;
+        assertTrue(tickAt(fixtureWall));
+        assertEquals(2L, FlowForegroundService.getSessionSeconds());
+    }
+
+    @Test public void strictStillRequiresExplicitRestAfterScreenOff() throws Exception {
+        startBlocked(false);
+        screenOff();
+        ShadowSystemClock.advanceBy(601_000L, TimeUnit.MILLISECONDS);
+        fixtureWall += 601_000L;
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 50L);
+        assertTrue(tickAt(fixtureWall));
+        assertEquals("BLOCKED", preferences.getString("blockState", ""));
+        assertEquals(0, count("natural_rest"));
+    }
+
+    @Test public void missingOffEdgeOrEarlyReturnCannotReleaseBlock() throws Exception {
+        startBlocked(true);
+        screenOff();
+        ShadowSystemClock.advanceBy(126_000L, TimeUnit.MILLISECONDS);
+        fixtureWall += 126_000L;
+        addUsageEvent("android", UsageEvents.Event.SCREEN_INTERACTIVE, fixtureWall - 10_000);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 9_000);
+        assertTrue(tickAt(fixtureWall));
+        assertEquals("BLOCKED", preferences.getString("blockState", ""));
+        assertEquals(0, count("natural_rest"));
+    }
+
+    @Test public void ordinaryExitCanQualifyInStandardModeOnlyWithAContinuousTrace() throws Exception {
+        startBlocked(true);
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 50);
+        for (int i = 0; i < 30; i++) {
+            assertTrue(tickAt(fixtureWall));
+            assertEquals("BLOCKED", preferences.getString("blockState", ""));
+            ShadowSystemClock.advanceBy(4_000L, TimeUnit.MILLISECONDS);
+            fixtureWall += 4_000L;
+        }
+        assertTrue(tickAt(fixtureWall));
+        assertEquals("IDLE", preferences.getString("blockState", ""));
+        assertEquals(1, count("natural_rest"));
+    }
+
+    @Test public void pendingManualRestTakesPriorityOverNaturalRest() throws Exception {
+        startBlocked(true);
+        screenOff();
+        ShadowSystemClock.advanceBy(121_000L, TimeUnit.MILLISECONDS);
+        fixtureWall += 121_000L;
+        assertTrue(RestBeginRequestTokenStore.persistLatestRequest(preferences, "incoming"));
+        assertTrue(RestBeginRequestTokenStore.isPendingCurrentRequest(preferences, "incoming"));
+        addUsageEvent("android", UsageEvents.Event.SCREEN_INTERACTIVE, fixtureWall - 200);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 100);
+        assertTrue(tickAt(fixtureWall));
+        assertEquals("BLOCKED", preferences.getString("blockState", ""));
+        assertEquals(0, count("natural_rest"));
+    }
+
+    private int count(String type) throws Exception {
+        return onMonitor(() -> FlowDatabase.get(context).flowDao().countEventsSince(type, 0L));
     }
 
     private boolean tickWithScreenOn() throws Exception {

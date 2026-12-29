@@ -7,7 +7,7 @@ import LocalBreakLink from '../components/LocalBreakLink';
 import { useStore } from '../hooks/useStore';
 import { DailyReflection, getTodayActivities, getTodayReflection, saveTodayReflection } from '../backend/storage';
 import { Capacitor } from '@capacitor/core';
-import { NativeFlow, NativeProtectionStatus } from '../backend/nativeFlow';
+import { NativeFlow, NativeProtectionStatus, type PauseCounts } from '../backend/nativeFlow';
 import { nativeRead } from '../backend/nativeRead';
 import { syncNativeMonitoring } from '../backend/nativeMonitoring';
 import { useNativePermissions } from '../hooks/useNativePermissions';
@@ -308,16 +308,9 @@ export default function Dashboard() {
   const restNotice = useStore(s => s.restNotice);
   const graceUntil = useStore(s => s.graceUntil);
   const [now, setNow] = useState(Date.now());
-  const [summary, setSummary] = useState({
-    blockCount: stats.interventionCount,
-    restCount: stats.restCount,
-    unlockSeconds: stats.restCount * 10 * 60,
-    pullbackOutcomeCount: 0,
-    successfulPullbackCount: 0,
-    postRestReturnCount: 0,
-    postRestTargetSeconds: 0,
-    reflectionValue: 0,
-  });
+  const [summary, setSummary] = useState<PauseCounts & {
+    blockCount: number; restCount: number; reflectionValue: number;
+  }>({ blockCount: 0, restCount: 0, reflectionValue: 0 });
   const [reflection, setReflection] = useState<DailyReflection | ''>(getTodayReflection());
   const [reflectionError, setReflectionError] = useState('');
   const [summaryError, setSummaryError] = useState(false);
@@ -467,17 +460,6 @@ export default function Dashboard() {
             setSummaryLoaded(false);
           }
         });
-      } else {
-        setSummary({
-          blockCount: stats.interventionCount,
-          restCount: stats.restCount,
-          unlockSeconds: stats.restCount * 10 * 60,
-          pullbackOutcomeCount: 0,
-          successfulPullbackCount: 0,
-          postRestReturnCount: 0,
-          postRestTargetSeconds: 0,
-          reflectionValue: reflection === 'helped' ? 3 : reflection === 'neutral' ? 2 : reflection === 'not_helped' ? 1 : 0,
-        });
       }
     };
     refreshSummary();
@@ -490,7 +472,7 @@ export default function Dashboard() {
       document.removeEventListener('visibilitychange', refreshSummary);
       if (summaryTimer) clearInterval(summaryTimer);
     };
-  }, [stats.interventionCount, stats.restCount, profile.restDuration]);
+  }, []);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform() || summary.reflectionValue === 0) return;
@@ -611,13 +593,15 @@ export default function Dashboard() {
   const graceSeconds = inGrace && !unsupportedDevice && !noTargetApps ? Math.max(0, Math.ceil((graceUntil - now) / 1000)) : 0;
   const duration = formatDuration(profile.restDuration);
   const restHint = resting ? '返回正在进行的休息'
-    : protectionActive && blockState === 'BLOCKED' ? `休息${duration}后，可继续使用10分钟`
+    : protectionActive && blockState === 'BLOCKED' ? `完成${duration}休息并确认，下一轮从零开始`
     : protectionActive && blockState === 'COGNITION' ? `已到连续使用限额，休息${duration}吧`
     : protectionActive && blockState === 'PERCEPTION' ? '快到连续使用限额了'
     : `${duration}，放松一下眼睛和身体`;
   const summaryUnavailable = isNative && (!summaryLoaded || summaryError);
   const displayedRestCount = summaryUnavailable ? '--' : isNative ? summary.restCount : stats.restCount;
-  const displayedInterventionCount = summaryUnavailable ? '--' : isNative ? summary.blockCount : stats.interventionCount;
+  const quietOverview = isNative && (unsupportedDevice || reminderMode);
+  const measured = (value?: number) => !summaryUnavailable && value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : '--';
+  const displayedInterventionCount = isNative ? measured(summary.blockCount) : stats.interventionCount;
 
   const timeline = useMemo(() => {
     const activities = getTodayActivities();
@@ -655,50 +639,64 @@ export default function Dashboard() {
       )}
 
       <section className="card-lg overflow-hidden mb-4" aria-label="今日概览">
-        <div className="relative bg-primary-dark text-white">
-          <div className="absolute inset-0"><Landscape home /></div>
-          <div className="relative p-5">
-            <p className="text-[14px] font-medium">今日受限应用用时</p>
-            <h2 className="text-[clamp(30px,9vw,40px)] font-bold tabular-nums mt-1 mb-6" data-testid="dashboard-total-time">
-              {dailyScreenSeconds === null ? '--' : formatUsageTime(dailyScreenSeconds)}
-            </h2>
-            <div className="flex items-end justify-between flex-wrap gap-x-3 gap-y-1 text-[13px] font-medium mb-2">
-              <span>{dailyScreenSeconds === null ? nativeTimeError ? '暂时无法读取设备记录' : '正在读取设备记录'
-                : describeBudget(dailyScreenSeconds, goalSeconds)}</span>
-              {goalSeconds > 0 && <span>每日目标 {formatGoal(profile.dailyGoal)}</span>}
-            </div>
-            <div className="w-full h-1.5 bg-white/30 rounded-full overflow-hidden" role="progressbar" aria-label="今日目标应用使用时间占每日目标" aria-valuemin={0} aria-valuemax={100} aria-valuenow={dailyScreenSeconds === null ? undefined : Math.round(progress * 100)} aria-valuetext={dailyScreenSeconds === null ? '设备记录尚未读取' : undefined}>
-              <div style={{ width: `${progress * 100}%` }}
-                className={`goal-progress h-full rounded-full ${progress >= 1 ? 'bg-[#ffdb9b]' : 'bg-[#bff5d5]'}`}
-              />
+        {quietOverview ? (
+          <div className="relative bg-primary-dark text-white">
+            <div className="absolute inset-0"><Landscape home /></div>
+            <div className="relative p-5">
+              <p className="text-sm">今天 · 只提醒</p>
+              <div className="mt-5 grid grid-cols-2 gap-3 tabular-nums">
+                <div className="flex flex-col justify-between"><p className="text-[13px] text-balance">提醒后停下</p><p className="text-[30px] font-semibold">{measured(summary.reminderStopCount)}<span className="ml-1 text-sm">次</span></p></div>
+                <div className="flex flex-col justify-between"><p className="text-[13px] text-balance">自由休息</p><p className="text-[30px] font-semibold">{measured(summary.localBreakCount)}<span className="ml-1 text-sm">次</span></p></div>
+              </div>
+              <p className="mt-4 text-[13px] leading-relaxed">通知后离开满 30 秒才计一次。自由休息由你主动保存。</p>
             </div>
           </div>
-        </div>
-        <div className="grid grid-cols-3 py-4 divide-x divide-gray-200 text-center tabular-nums">
-          <div>
-            <p className="text-[13px] text-gray-500">完成休息</p>
-            <p className="text-[21px] font-semibold mt-1">{displayedRestCount}<span className="ml-1 text-[13px] font-normal">次</span></p>
+        ) : (<>
+          <div className="relative bg-primary-dark text-white">
+            <div className="absolute inset-0"><Landscape home /></div>
+            <div className="relative p-5">
+              <p className="text-[14px] font-medium">今日受限应用用时</p>
+              <h2 className="text-[clamp(30px,9vw,40px)] font-bold tabular-nums mt-1 mb-6" data-testid="dashboard-total-time">
+                {dailyScreenSeconds === null ? '--' : formatUsageTime(dailyScreenSeconds)}
+              </h2>
+              <div className="flex items-end justify-between flex-wrap gap-x-3 gap-y-1 text-[13px] font-medium mb-2">
+                <span>{dailyScreenSeconds === null ? nativeTimeError ? '暂时无法读取设备记录' : '正在读取设备记录'
+                  : describeBudget(dailyScreenSeconds, goalSeconds)}</span>
+                {goalSeconds > 0 && <span>每日目标 {formatGoal(profile.dailyGoal)}</span>}
+              </div>
+              <div className="w-full h-1.5 bg-white/30 rounded-full overflow-hidden" role="progressbar" aria-label="今日目标应用使用时间占每日目标" aria-valuemin={0} aria-valuemax={100} aria-valuenow={dailyScreenSeconds === null ? undefined : Math.round(progress * 100)} aria-valuetext={dailyScreenSeconds === null ? '设备记录尚未读取' : undefined}>
+                <div style={{ width: `${progress * 100}%` }}
+                  className={`goal-progress h-full rounded-full ${progress >= 1 ? 'bg-[#ffdb9b]' : 'bg-[#bff5d5]'}`}
+                />
+              </div>
+            </div>
           </div>
-          <div>
-            <p className="text-[13px] text-gray-500">今日阻断</p>
-            <p className="text-[21px] font-semibold mt-1">{displayedInterventionCount}<span className="ml-1 text-[13px] font-normal">次</span></p>
-          </div>
-          <div>
-            <p className="text-[13px] text-gray-500">访问窗口</p>
-            <p className="text-[21px] font-semibold mt-1">
-              {graceSeconds > 0 ? formatCountdown(graceSeconds) : '--'}
-            </p>
-          </div>
-        </div>
+          <div className="grid grid-cols-[1.14fr_1fr_1fr] py-4 divide-x divide-gray-200 text-center tabular-nums">
+              <div className="flex flex-col justify-between">
+                <p className="text-[13px] text-gray-600 text-balance">拦截前停下</p>
+                <p className="text-[21px] font-semibold text-primary mt-1">{measured(summary.earlyStopCount)}<span className="ml-1 text-[13px] font-normal">次</span></p>
+              </div>
+            <div className="flex flex-col justify-between">
+              <p className="text-[13px] text-gray-600 text-balance">完成休息</p>
+              <p className="text-[21px] font-semibold mt-1">{displayedRestCount}<span className="ml-1 text-[13px] font-normal">次</span></p>
+            </div>
+            <div className="flex flex-col justify-between">
+              <p className="text-[13px] text-gray-600 text-balance">{isNative ? '今日阻断' : '预览干预'}</p>
+              <p className="text-[21px] font-semibold mt-1">{displayedInterventionCount}<span className="ml-1 text-[13px] font-normal">次</span></p>
+            </div>
+            </div>
+            {graceSeconds > 0 && <p className="text-center pb-3 text-sm text-primary"><span>访问窗口</span> · <span>{formatCountdown(graceSeconds)}</span></p>}
+            {!isNative && <p className="text-center px-3 pb-3 text-[13px] text-gray-500">浏览器预览无法识别实际离开次数</p>}
+        </>)}
       </section>
 
       {summaryError ? <p className="-mt-2 mb-4 text-[12px] text-gray-500" role="status">今日计数暂未读取成功，稍后会自动重试。</p> : null}
 
-      {isNative && (unsupportedDevice || reminderMode) && (
+      {quietOverview && (
         <div className="card p-4 mb-4">
           <h2 className="text-[16px] font-semibold">{reminders ? '已选择自动提醒' : remindersPaused ? '自动提醒已暂停' : '可以试用自动提醒'}</h2>
           <p className="text-[14px] leading-relaxed mt-1 text-gray-600">
-            {reminders ? '只提醒模式不拦截应用，也不计入上方统计。请在首页查看运行状态。'
+            {reminders ? '通知里可以直接开始 2 分钟自由休息。只提醒不拦截，也不累计保护用时。'
               : remindersPaused ? '只提醒无需悬浮窗。回到首页即可调整时长、选择应用或重新开启。'
               : '按所选应用的使用时长发通知。后台受限时，提醒可能延迟。'}
           </p>
@@ -795,8 +793,8 @@ export default function Dashboard() {
             <ChartNoAxesColumn size={22} aria-hidden="true" />
           </span>
           <span className="flex-1 min-w-0">
-            <span className="block text-[16px] font-semibold">使用趋势</span>
-            <span className="block text-[13px] text-gray-500 mt-1">各应用用时与近 7 天变化</span>
+            <span className="block text-[16px] font-semibold">{quietOverview ? '停下来几次' : '使用趋势'}</span>
+            <span className="block text-[13px] text-gray-500 mt-1">{quietOverview ? '提醒后的离开和自由休息记录' : '各应用用时与近 7 天变化'}</span>
           </span>
           <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-gray-500" />
         </button>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
+import RestPolicyChoice from '../components/RestPolicyChoice';
 import UnsavedChanges, { useUnsavedChanges } from '../components/UnsavedChanges';
 import { useNavigate } from 'react-router';
 import { NativeFlow } from '../backend/nativeFlow';
@@ -17,6 +18,8 @@ export default function BlockingSettings() {
   const updateProfile = useStore(s => s.updateProfile);
   const [limit, setLimit] = useState(profile.sessionLimit);
   const [restDuration, setRestDuration] = useState(profile.restDuration);
+  const [standard, setStandard] = useState(profile.allowNaturalRest === true);
+  const [cue, setCue] = useState(profile.restFinishCue === true);
   const [emergency, setEmergency] = useState(profile.allowEmergencyUnlock);
   const [strong, setStrong] = useState(profile.strongBlockingEnabled);
   const { isNative, permissions, checking, error: permissionError, refresh } = useNativePermissions();
@@ -32,6 +35,7 @@ export default function BlockingSettings() {
   const cannotSave = loading || loadFailed || saving || needsStrongCheck;
   const savingRef = useRef(false);
   const dirty = limit !== profile.sessionLimit || restDuration !== profile.restDuration
+    || standard !== (profile.allowNaturalRest === true) || cue !== (profile.restFinishCue === true)
     || strong !== profile.strongBlockingEnabled || emergency !== profile.allowEmergencyUnlock;
   const leave = useUnsavedChanges(dirty, saving, accessibilityDisclosureOpen);
   const goBack = () => window.history.length > 1 ? navigate(-1) : navigate('/profile');
@@ -41,11 +45,15 @@ export default function BlockingSettings() {
   const applyNativeSettings = useCallback((settings: Awaited<ReturnType<typeof NativeFlow.loadSettings>>) => {
     setLimit(settings.limitMinutes);
     setRestDuration(settings.restDuration);
+    setStandard(settings.allowNaturalRest === true);
+    setCue(settings.restFinishCue === true);
     setEmergency(settings.allowEmergencyUnlock);
     setStrong(settings.strongBlockingEnabled);
     updateProfile({
       sessionLimit: settings.limitMinutes,
       restDuration: settings.restDuration,
+      allowNaturalRest: settings.allowNaturalRest === true,
+      restFinishCue: settings.restFinishCue === true,
       allowEmergencyUnlock: settings.allowEmergencyUnlock,
       strongBlockingEnabled: settings.strongBlockingEnabled,
       ...(Array.isArray(settings.targetApps) ? { targetApps: settings.targetApps } : {}),
@@ -99,6 +107,8 @@ export default function BlockingSettings() {
         await NativeFlow.saveSettings({
           limitMinutes: limit,
           restDuration,
+          allowNaturalRest: standard,
+          restFinishCue: cue,
           allowEmergencyUnlock: emergency,
           strongBlockingEnabled: strong,
         });
@@ -106,6 +116,8 @@ export default function BlockingSettings() {
       updateProfile({
         sessionLimit: limit,
         restDuration,
+        allowNaturalRest: standard,
+        restFinishCue: cue,
         allowEmergencyUnlock: emergency,
         strongBlockingEnabled: strong,
       });
@@ -161,15 +173,15 @@ export default function BlockingSettings() {
           <p className="text-[14px] text-gray-600 mt-2">所有受限应用共享计时，切换应用不重置。</p>
           <input id="blocking-limit" aria-describedby="blocking-limit-help" aria-valuetext={`${limit} 分钟`} type="range" min="5" max="90" step="5" value={limit} onChange={e => setLimit(Number(e.target.value))} className="w-full h-[44px] mt-2 accent-primary cursor-pointer" />
           <div className="flex justify-between text-[13px] text-gray-500 mb-4"><span>5 分钟</span><span>90 分钟</span></div>
-          <p id="blocking-limit-help" className="text-[13px] text-gray-600 mb-3">到达限额的 80% 和 100% 时提醒，120% 时阻断。</p>
+          <p id="blocking-limit-help" className="text-[13px] text-gray-600 mb-3">到点可以休息，也可以留一点时间收尾。</p>
           <div className="grid grid-cols-3 gap-1 min-[360px]:gap-2">
             <div role="group" aria-label="轻提醒时间" className="rounded-xl bg-primary/5 px-1 py-3 text-primary text-center">
               <p className="text-[18px] font-semibold">{times.perceptionMinutes}<span className="text-[12px] font-normal ml-0.5 inline-block">分钟</span></p>
               <p className="text-[13px] mt-1">轻提醒</p>
             </div>
-            <div role="group" aria-label="强提醒时间" className="rounded-xl bg-secondary/5 px-1 py-3 text-[#24647d] text-center">
+            <div role="group" aria-label="主动选择时间" className="rounded-xl bg-secondary/5 px-1 py-3 text-[#24647d] text-center">
               <p className="text-[18px] font-semibold">{times.cognitionMinutes}<span className="text-[12px] font-normal ml-0.5 inline-block">分钟</span></p>
-              <p className="text-[13px] mt-1">强提醒</p>
+              <p className="text-[13px] mt-1">主动选择</p>
             </div>
             <div role="group" aria-label="暂停访问时间" className="rounded-xl bg-accent/10 px-1 py-3 text-gray-700 text-center">
               <p className="text-[18px] font-semibold">{times.blockedMinutes}<span className="text-[12px] font-normal ml-0.5 inline-block">分钟</span></p>
@@ -179,12 +191,17 @@ export default function BlockingSettings() {
         </section>
 
         <section className="card p-4 min-[360px]:p-5" aria-labelledby="blocking-rest-label">
-          <label id="blocking-rest-label" htmlFor="blocking-rest" className="text-[16px] font-semibold">解锁所需休息</label>
+          <label id="blocking-rest-label" htmlFor="blocking-rest" className="text-[16px] font-semibold">引导休息时长</label>
           <select id="blocking-rest" value={restDuration} onChange={e => setRestDuration(Number(e.target.value))} aria-describedby="blocking-rest-help" className="w-full min-h-[48px] mt-3 border border-gray-200 bg-gray-50 rounded-xl px-3 py-3 focus:ring-2 focus:ring-primary/30">
             {[120, 180, 300].map(value => <option key={value} value={value}>{value / 60} 分钟</option>)}
           </select>
-          <p id="blocking-rest-help" className="text-[14px] text-gray-600 mt-3 leading-relaxed">完成休息后，连续计时归零并开放 10 分钟访问窗口。提前结束不会解锁。</p>
+          <p id="blocking-rest-help" className="text-[14px] text-gray-600 mt-3 leading-relaxed">完成并确认后，下一轮从零开始。提前退出不会解除暂停。</p>
         </section>
+
+        {!unsupportedDevice && <RestPolicyChoice standard={standard} seconds={restDuration} native={isNative} onChange={setStandard} />}
+        {isNative && <section className="card p-4 min-[360px]:p-5">
+          <Toggle label="结束时轻振一下" description="引导休息到时可轻振。自由休息需停留在休息页。" value={cue} onChange={setCue} />
+        </section>}
 
         <section className="card p-4 min-[360px]:p-5">
         <Toggle label="允许每日一次紧急使用" description="长按 10 秒后开放 5 分钟，并记录本地事件。" value={emergency} onChange={setEmergency} />
