@@ -25,10 +25,10 @@
 - **看自己何时停下。** 标准或严格发出提醒后、暂停访问前，连续离开所选应用或锁屏满 30 秒，或开始并完成引导，同一轮最多记一次。提示前自行完成引导只记完成。只提醒、自然休息、主动记录的自由休息分别呈现，不能相加当作净收益。记录在本机，尚无真实群体使用效果数据。
 - **首页和扩展。** 首页与本机记录都能直接看变化，后台检查和扩展集中在「设置与工具」。初次打开扩展仍会先显示收发量并允许取消。原生设置、计时和休息不必加载网页。
 
-## 源码、分支与云端
+## 源码与云端验证
 
-- [PR #29](https://github.com/guo6x/flowbreak/pull/29) 的 `fix/fb-p1-08-protection-integrity` 是交付候选。包含主线 `67d1b7c3ee82ef4f6dd275299d51969869d7db4d`（PR #42）及 OEM 文档节点 `707c59d`。保留原工作区、备份分支和 [Draft PR #43](https://github.com/guo6x/flowbreak/pull/43)。
-- 第 18 版 APK 的应用源码为 [`82a7be833e035b2ab3a0f944c2128fb66d4e3ded`](https://github.com/guo6x/flowbreak/commit/82a7be833e035b2ab3a0f944c2128fb66d4e3ded)。第 17 版及先前中间包的结果留在[历史记录](TESTING.md#第-17-版)。后续模拟器工具和文档提交有独立 SHA。候选 HEAD、对应运行和工件复核见 [PR 说明](https://github.com/guo6x/flowbreak/pull/29) 与 [检查](https://github.com/guo6x/flowbreak/pull/29/checks)。
+- 第 18 版的整合记录见 [PR #29](https://github.com/guo6x/flowbreak/pull/29)，主线验证见 [master 的 Android 工作流](https://github.com/guo6x/flowbreak/actions/workflows/android.yml?query=branch%3Amaster)。[PR #43](https://github.com/guo6x/flowbreak/pull/43) 的休息中断保存与重试逻辑已纳入 #29，旧草稿仅用于追溯。
+- 第 18 版 APK 的应用源码为 [`82a7be833e035b2ab3a0f944c2128fb66d4e3ded`](https://github.com/guo6x/flowbreak/commit/82a7be833e035b2ab3a0f944c2128fb66d4e3ded)。第 17 版及先前中间包的结果留在[历史记录](TESTING.md#第-17-版)。后续模拟器工具和文档提交有独立 SHA。合并前的提交、运行和工件复核见 [PR 说明](https://github.com/guo6x/flowbreak/pull/29) 与 [检查](https://github.com/guo6x/flowbreak/pull/29/checks)。
 
 ## 工程验证
 
@@ -56,8 +56,8 @@
 
 ## 历史证据与维护规则
 
-- 2026-10-25 仓库清理：12 个已合并本地旧分支在独立 Git bundle 校验后删除；本地 master 仅快进到现有 origin/master。云端 3 个有效分支保留，未合并 PR。旧 Issue #22（晚到事件）和 #41（体验集成）按修复/证据关闭，#28/34/35/36/40 继续开放并更新。删除一次性/重复文档与两张无引用旧截图，真实验证历史归档保留；详见 [维护审计](docs-audit.md)。
+- 已核对并归档旧分支历史和未提交修改。休息诊断原型及中断处理的整合经过见[历史验证](TESTING.md)。旧 PR 和提交可用于追溯，安装包以第 18 版交付记录为准。
 - Redmi R1–R4、iQOO fail-closed、Gate E 支持范围与签名托管均有各自历史证据；详见 [TESTING](TESTING.md)、[RELEASE](RELEASE.md)、[KNOWN_ISSUES](KNOWN_ISSUES.md)。不自动转移为当前包通过。
 - 旧 PR、自动化数和历史审计见 [历史目录](archive/progress/README.md)。当前入口不再重复累计旧状态流水账。
 - 支持邮箱 `15015091629@163.com` 已获准公开，但收发未验证；公开隐私政策尚未托管。国内办理步骤见 [国内渠道指南](compliance/DOMESTIC_PUBLISHING_GUIDE.md)。
-- 本轮仅在独立工作区改动，保留原有本地修改、备份和体验分支。未操作真实手机、使用生产签名、付费注册、合并主线、打标签或发布应用。
+- 本次整合只涉及工程试用。未操作真实手机、使用生产签名、付费注册、创建发布标签或发布应用。

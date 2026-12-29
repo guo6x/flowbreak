@@ -4,7 +4,7 @@
 
 ## 当前状态与试用边界
 
-**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 18 版修正只提醒长时间停顿后的一种漏发，区分继续计时、提前结束与到时确认，减少首页重复绘制。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-18-版)和[机型说明](OEM_COMPATIBILITY.md)。只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
+**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 18 版修正只提醒长时间停顿后的一种漏发，区分继续计时、提前结束与到时确认，减少首页重复绘制。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-18-版)和[机型说明](OEM_COMPATIBILITY.md)。合并代码不改变发布状态。第 18 版仅用测试证书，未创建发布标签或上架。
 
 - 负责人已取消固定 24 小时验收：`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。采用日常反馈，不设置最低使用时长，也不要求提供日常 Redmi；历史 NOT_EXECUTED 不改成 PASS。
 - Gate F 仍 **FAIL / NOT_CLOSED**，Gate G/H/I 仍 **PENDING**。取消时长要求不关闭真实缺陷，也不授权正式发布。
@@ -40,8 +40,8 @@
 
 - A 覆盖前端、品牌、UI smoke、Provenance、Release policy、隐私静态检查、签名安全回归，模拟器工具离线测试，以及双渠道 JVM/Lint/Debug/unsigned Release、Room schema drift、R8 mapping。
 - CI 仅组装 `assemblePlayDebugAndroidTest` 与 `assembleDomesticDebugAndroidTest`，不执行 connected instrumentation。另行运行[独立模拟器检查](EMULATOR_LAB.md)。设备证据按安装包来源、系统和场景分别记录。
-- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[第 18 版工程复核](TESTING.md#第-18-版工程复核)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/pull/29/checks) 日志。
-- 最终推送 HEAD 必须核对自身 [PR #29 checks](https://github.com/guo6x/flowbreak/pull/29/checks) 与 artifact；旧绿色 Run、文档-only 父提交或相同运行时代码都不能替代当前 HEAD 的 CI。
+- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[第 18 版工程复核](TESTING.md#第-18-版工程复核)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/actions/workflows/android.yml) 日志。
+- [PR #29 检查](https://github.com/guo6x/flowbreak/pull/29/checks)与 [master 检查](https://github.com/guo6x/flowbreak/actions/workflows/android.yml?query=branch%3Amaster)分开核对。以相应提交的 CI 结果和工件为准，即使应用源码相同也不能沿用其他提交的结果。
 - B 的历史 Redmi R1–R4 关闭了当时指定的 FB-P1-01/02/03、FB-P2-01；不表示新候选、全部 P1/P2 或所有机型已通过。原始设备事实和后续偏差见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。
 
 ## Gate C — 产物来源与受控构建
