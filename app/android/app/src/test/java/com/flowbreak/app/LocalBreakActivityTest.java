@@ -294,6 +294,58 @@ public class LocalBreakActivityTest {
         }
     }
 
+    private void awaitReadout(MainActivity host, String expected) throws Exception {
+        android.view.View view = host.findViewById(android.R.id.content);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(6);
+        do {
+            // Drain posted UI work without advancing the 15-second refresh timer.
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            java.util.ArrayList<View> matches = new java.util.ArrayList<>();
+            view.findViewsWithText(matches, expected, View.FIND_VIEWS_WITH_TEXT);
+            for (View match : matches) {
+                if (match instanceof android.widget.TextView
+                        && expected.contentEquals(((android.widget.TextView) match).getText())) return;
+            }
+            Thread.sleep(10L);
+        } while (System.nanoTime() < deadline);
+        fail("Missing current home readout: " + expected);
+    }
+
+    @Test public void currentVisitReflectsLateUsageAndStopsWithoutWaitingForTheNextPoll() throws Exception {
+        prefs.edit().putInt("migrationVersion", 1).putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", false)
+                .putStringSet("targetApps", java.util.Set.of("test.example")).apply();
+        FlowDao dao = FlowDatabase.get(context).flowDao();
+        String today = FlowRepository.today();
+        java.util.concurrent.ExecutorService writes = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            writes.submit(() -> {
+                dao.clearAll();
+                dao.addUsage(today, "test.example", 14);
+            }).get();
+            try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+                MainActivity host = activity.get();
+                awaitReadout(host, "14 秒");
+                writes.submit(() -> dao.addUsage(today, "test.example", 8)).get();
+                awaitReadout(host, "22 秒");
+                writes.submit(() -> dao.recordPause("early_stop", System.currentTimeMillis(),
+                        "away", 30, "test-exit")).get();
+                awaitReadout(host, "拦截前停下 1 次");
+                activity.pause();
+                writes.submit(() -> dao.addUsage(today, "test.example", 3)).get();
+                activity.resume();
+                awaitReadout(host, "25 秒");
+                assertNull(Shadows.shadowOf(host).getNextStartedService());
+            }
+        } finally {
+            try {
+                writes.submit(dao::clearAll).get();
+            } finally {
+                writes.shutdown();
+            }
+        }
+    }
+
     @Test public void upgradeUsesNativeControlsEvenAfterOfflineWebChoiceAndKeepsSettings() {
         prefs.edit().putBoolean(LocalBreakActivity.FULL_MODE, true)
                 .putInt("migrationVersion", 1).putBoolean("serviceConfigured", true)

@@ -8,6 +8,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.room.InvalidationTracker;
 import com.getcapacitor.JSObject;
 import java.util.Collections;
 import java.util.Locale;
@@ -40,6 +41,22 @@ public final class MainActivity extends LocalBreakActivity {
     private String rendered;
     private boolean firstResume = true;
     private String message;
+    // Only the home worker touches the tracker. Register before reading, so a
+    // checkpoint landing just after onResume cannot leave the old total on screen.
+    private InvalidationTracker watched;
+    private final Runnable refreshSummary = () -> {
+        if (visible && !busy && today != null && alive() && screen().equals(rendered)) {
+            requestSummary();
+        }
+    };
+    private final InvalidationTracker.Observer recordsChanged =
+            new InvalidationTracker.Observer("daily_usage", "flow_events", "daily_summary") {
+                @Override public void onInvalidated(java.util.Set<String> tables) {
+                    if (!visible) return;
+                    main.removeCallbacks(refreshSummary);
+                    main.post(refreshSummary);
+                }
+            };
 
     static Intent home(Context context) {
         return new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -235,11 +252,7 @@ public final class MainActivity extends LocalBreakActivity {
             return;
         }
         int version = visit;
-        if (today != null && SystemClock.elapsedRealtime() >= nextSummary) {
-            nextSummary = SystemClock.elapsedRealtime() + SUMMARY_INTERVAL;
-            boolean reminder = wantsReminder();
-            worker.execute(() -> readSummary(version, reminder));
-        }
+        if (today != null && SystemClock.elapsedRealtime() >= nextSummary) requestSummary();
         if (title == null) return;
         boolean quiet = ReminderService.enabled(prefs());
         boolean attempt = !triedRestore || recovering;
@@ -295,8 +308,31 @@ public final class MainActivity extends LocalBreakActivity {
         });
     }
 
+    private void requestSummary() {
+        nextSummary = SystemClock.elapsedRealtime() + SUMMARY_INTERVAL;
+        int version = visit;
+        boolean reminder = wantsReminder();
+        worker.execute(() -> readSummary(version, reminder));
+    }
+
+    private void stopWatching() {
+        main.removeCallbacks(refreshSummary);
+        worker.execute(() -> {
+            if (watched == null) return;
+            InvalidationTracker tracker = watched;
+            watched = null;
+            tracker.removeObserver(recordsChanged);
+        });
+    }
+
     private void readSummary(int version, boolean reminder) {
+        if (!visible || visit != version) return;
         try {
+            if (watched == null) {
+                InvalidationTracker tracker = FlowDatabase.get(this).getInvalidationTracker();
+                tracker.addObserver(recordsChanged);
+                watched = tracker;
+            }
             org.json.JSONArray days = new NativeFlowStatisticsService(this).statisticsHistory(2).optJSONArray("days");
             org.json.JSONObject previous = days.optJSONObject(0);
             org.json.JSONObject current = days.optJSONObject(1);
@@ -433,6 +469,7 @@ public final class MainActivity extends LocalBreakActivity {
     }
 
     @Override void leavingHome() {
+        if (today != null) stopWatching();
         rendered = null;
         title = detail = progress = today = comparison = null;
         primary = toggle = configure = pausedRest = null;
@@ -464,6 +501,7 @@ public final class MainActivity extends LocalBreakActivity {
 
     @Override protected void onPause() {
         visible = false;
+        if (today != null) stopWatching();
         visit++;
         main.removeCallbacks(poll);
         main.removeCallbacks(recheckAccess);
