@@ -310,10 +310,37 @@ public class FlowOverlayControllerTest {
                 .getNotification(FlowNotificationController.ALERT_NOTIFICATION_ID);
         assertEquals(R.drawable.ic_stat_flowbreak, shown.getSmallIcon().getResId());
         assertEquals(android.app.Notification.PRIORITY_LOW, shown.priority);
+        assertEquals(FlowNotificationController.CHANNEL_SERVICE, shown.getChannelId());
+        assertEquals(android.app.NotificationManager.IMPORTANCE_LOW,
+                manager.getNotificationChannel(shown.getChannelId()).getImportance());
         notifications.alert("应用已暂停", "请先休息", true, false);
         android.app.Notification fallback = Shadows.shadowOf(manager)
                 .getNotification(FlowNotificationController.ALERT_NOTIFICATION_ID);
         assertEquals(android.app.Notification.PRIORITY_HIGH, fallback.priority);
+        assertEquals(FlowNotificationController.CHANNEL_ALERT, fallback.getChannelId());
+        assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH,
+                manager.getNotificationChannel(fallback.getChannelId()).getImportance());
+    }
+
+    @Test public void trayActionRespectsBothTheAlertAndStatusChannels() {
+        android.app.Application app = ApplicationProvider.getApplicationContext();
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        android.app.NotificationManager manager = app.getSystemService(android.app.NotificationManager.class);
+        FlowNotificationController notifications = new FlowNotificationController(app);
+        notifications.createChannels();
+        assertTrue(notifications.prompt("已用 4 分钟", "还有 1 分钟", true, "round", 120));
+        android.app.Notification note = Shadows.shadowOf(manager)
+                .getNotification(FlowNotificationController.ALERT_NOTIFICATION_ID);
+        assertEquals(1, note.actions.length);
+        assertEquals(FlowNotificationController.CHANNEL_SERVICE, note.getChannelId());
+        notifications.clearPrompt();
+        manager.deleteNotificationChannel(FlowNotificationController.CHANNEL_SERVICE);
+        assertFalse(notifications.prompt("提醒", "可休息", true, "round", 120));
+        assertTrue(notifications.prompt("提醒", "可休息", false, "round", 120));
+        notifications.createChannels();
+        manager.deleteNotificationChannel(FlowNotificationController.CHANNEL_ALERT);
+        assertFalse(notifications.prompt("提醒", "可休息", true, "round", 120));
+        assertFalse(notifications.prompt("提醒", "可休息", false, "round", 120));
     }
 
     private FlowOverlayController createOverlayController() {

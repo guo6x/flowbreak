@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import TargetApps from "../TargetApps";
 import { useStore } from "../../hooks/useStore";
@@ -293,10 +293,8 @@ describe("TargetApps", () => {
     fireEvent.click(screen.getByText("应用B"));
     const handler = (window as any).__flowbreakHandleBack;
     expect(typeof handler).toBe("function");
-    expect(handler()).toBe(true);
-    await waitFor(() => {
-      expect(screen.getByText("有未保存的修改")).toBeInTheDocument();
-    });
+    act(() => { expect(handler()).toBe(true); });
+    expect(await screen.findByRole("dialog", { name: "有未保存的修改" })).toBeVisible();
   });
 
   it("无未保存修改时系统返回键不被拦截", async () => {
@@ -408,8 +406,10 @@ describe("TargetApps", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "重新读取应用列表" })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "清空已选" }));
-    expect((window as any).__flowbreakHandleBack()).toBe(true);
-    await waitFor(() => expect(screen.getByText("有未保存的修改")).toBeInTheDocument());
+    // The Android back callback runs outside Testing Library's event wrappers.
+    // Wait for showModal(), not just the presence of its initially hidden title.
+    act(() => { expect((window as any).__flowbreakHandleBack()).toBe(true); });
+    expect(await screen.findByRole("dialog", { name: "有未保存的修改" })).toBeVisible();
     const saveAndReturnButton = screen.getByRole("button", { name: "保存并返回" });
     expect(saveAndReturnButton).toBeDisabled();
     fireEvent.click(saveAndReturnButton);

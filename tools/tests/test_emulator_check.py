@@ -12,6 +12,32 @@ import emulator_check as lab
 
 
 class LabTest(unittest.TestCase):
+    @patch("emulator_check.time.sleep")
+    def test_interruption_uses_only_the_matching_blocker_actions(self, _sleep):
+        for hold, start in [("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 2 分钟休息"),
+                            ("长按 10 秒紧急使用 · 每日一次", "开始休息")]:
+            device = Mock()
+            blocked = dict(blockState="BLOCKED", restDuration=120)
+            device.sample.side_effect = [blocked, blocked, dict(blockState="RESTING", restSessionId=7),
+                                         dict(blocked, interruptedRestSessionId=7),
+                                         dict(blockState="RESTING", restSessionId=8)]
+            device.controls.return_value = [(hold, 1, 1, 2, 2), (start, 1, 3, 2, 4)]
+            lab.Lab.interrupt(device, "domestic", "steps")
+            self.assertEqual([(hold, {"hold": 1750}), (start, {}), (start, {})],
+                             [(call.args[1], call.kwargs) for call in device.tap.call_args_list])
+
+    @patch("emulator_check.time.sleep")
+    def test_interruption_rejects_a_stale_or_incomplete_blocker(self, _sleep):
+        for labels in [("开始 2 分钟休息",), ("长按 10 秒紧急使用 · 每日一次", "开始 2 分钟休息"),
+                       ("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 3 分钟休息")]:
+            device = Mock()
+            device.sample.return_value = dict(blockState="BLOCKED", restDuration=120)
+            device.controls.return_value = [(label, 1, 2, 3, 4) for label in labels]
+            with self.assertRaisesRegex(RuntimeError, "blocker actions"):
+                lab.Lab.interrupt(device, "play", "steps")
+            device.tap.assert_not_called()
+
+
     def test_reminder_evidence_never_retains_package_names_or_tokens(self):
         self.assertEqual({"nativeSetup": True, "reminderTargetsCount": 1, "reminderEnabled": True,
                           "reminderMinutes": 1}, lab.usage_snapshot(

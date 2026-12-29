@@ -773,10 +773,18 @@ class Lab:
                 "Complete the 5 minute trial before checking interruptions")
         clock = self.clock()
         time.sleep(3)
-        self.tap(pkg, "长按", hold=1750)
+        # v17 includes the duration and leads with the action, v16 led with "长按".
+        # Match the enabled pair from one version, not arbitrary partial text.
+        buttons = {node[0] for node in self.controls(pkg)}
+        supported = [("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 2 分钟休息"),
+                     ("长按 10 秒紧急使用 · 每日一次", "开始休息")]
+        choices = [(hold, start) for hold, start in supported if {hold, start} <= buttons]
+        require(len(choices) == 1, "No unique pair of blocker actions")
+        hold, start = choices[0]
+        self.tap(pkg, hold, hold=1750)
         state = self.sample(channel, label + "-short")
         require(state.get("blockState") == "BLOCKED" and not state.get("graceUntil"), "Granted too early")
-        self.tap(pkg, "开始休息")
+        self.tap(pkg, start)
         time.sleep(4)
         first = self.sample(channel, label + "-first")
         require(first.get("blockState") == "RESTING" and first.get("restSessionId"), "Rest did not begin")
@@ -788,7 +796,7 @@ class Lab:
                 and ended.get("interruptedRestSessionId") == first["restSessionId"],
                 "Missing interruption of this rest")
         self.screen(label + "-interrupted", clock, pkg)
-        self.tap(pkg, "开始休息")
+        self.tap(pkg, start)
         time.sleep(5)
         second = self.sample(channel, label + "-retry")
         require(second.get("blockState") == "RESTING" and second.get("restSessionId")

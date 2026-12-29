@@ -165,13 +165,22 @@ public final class FlowNotificationController {
                 .areNotificationsEnabled()) return false;
         NotificationManager nm = context.getSystemService(NotificationManager.class);
         if (nm == null) return false;
+        // On Android 8+ a silent notification can still pop over an attached hint
+        // on a high-importance channel. Use the existing quiet status lane only
+        // when the user permits both notifications. Never raise channel importance.
+        String channelId = overlayVisible ? CHANNEL_SERVICE : CHANNEL_ALERT;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = nm.getNotificationChannel(CHANNEL_ALERT);
             if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+            if (overlayVisible) {
+                NotificationChannel status = nm.getNotificationChannel(CHANNEL_SERVICE);
+                if (status == null || status.getImportance() < NotificationManager.IMPORTANCE_MIN
+                        || status.getImportance() > NotificationManager.IMPORTANCE_LOW) return false;
+            }
         }
         PendingIntent pending = PendingIntent.getActivity(context, 2, MainActivity.home(context),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        NotificationCompat.Builder notification = new NotificationCompat.Builder(context, CHANNEL_ALERT)
+        NotificationCompat.Builder notification = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_flowbreak)
                 .setColor(0xff1c5943)
                 .setSilent(overlayVisible)
