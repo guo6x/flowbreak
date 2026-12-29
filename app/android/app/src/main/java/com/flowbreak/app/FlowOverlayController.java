@@ -236,6 +236,20 @@ public final class FlowOverlayController {
         showWarningBar(level, sessionMs, limitMinutes, "", 180);
     }
 
+    boolean promptAlreadyHandled(int level, String key) {
+        // A fast tap can dismiss the card before the delayed feedback runs.
+        return warningBar == null && !key.isEmpty() && key.equals(lastPrompt) && lastLevel == level;
+    }
+
+    void useNotificationFallback(int level, String key) {
+        if (!callbacks.canOffer(level, key)) return;
+        // Invalidate a queued attachment and let the usual de-duplication rule
+        // suppress only this stage. A failed notification never gets here.
+        dismissWarningBar();
+        lastPrompt = key;
+        lastLevel = level;
+    }
+
     void showWarningBar(int level, long sessionMs, int minutes, String key, int seconds) {
         if (level < 1 || level > 2 || !callbacks.canOffer(level, key)) return;
         if (warningBarLevel == level && (key.isEmpty() || key.equals(lastPrompt))) {

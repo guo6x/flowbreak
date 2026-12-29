@@ -804,6 +804,97 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         assertTrue(tickAt(fixtureWall));
     }
 
+    @Test public void firstPromptPublishesStageBeforeDispatchToMain() throws Exception {
+        ShadowSystemClock.advanceBy(80_000L, TimeUnit.MILLISECONDS);
+        fixtureWall = System.currentTimeMillis();
+        preferences.edit().putString("blockState", "IDLE").putLong("sessionMs", 239_000L)
+                .putInt("limitMinutes", 5).putBoolean("serviceConfigured", true).commit();
+        createServiceAndAwaitInitialLoad();
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 100L);
+        assertTrue(tickAt(fixtureWall));
+        AtomicReference<BlockStateMachine.State> first = new AtomicReference<>();
+        // A free UI thread can read the stage the instant the worker posts its task.
+        setField(service, "mainHandler", new android.os.Handler(Looper.getMainLooper()) {
+            @Override public boolean sendMessageAtTime(android.os.Message msg, long at) {
+                if (at <= SystemClock.uptimeMillis()) first.compareAndSet(null, FlowForegroundService.getState());
+                return super.sendMessageAtTime(msg, at);
+            }
+        });
+        advance(2_000L);
+        assertEquals(BlockStateMachine.State.PERCEPTION, first.get());
+    }
+
+    private void allowAlerts() {
+        android.app.Application app = ApplicationProvider.getApplicationContext();
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    private android.app.Notification stageAlert() {
+        return Shadows.shadowOf(context.getSystemService(android.app.NotificationManager.class))
+                .getNotification(FlowNotificationController.ALERT_NOTIFICATION_ID);
+    }
+
+    @Test public void slowMainThreadDoesNotCoverTheFirstHintWithASecondBanner() throws Exception {
+        allowAlerts();
+        promptRound(false);
+        // Let both the show request and the old fallback deadline become due before handling either.
+        ShadowSystemClock.advanceBy(500L, TimeUnit.MILLISECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(500L, TimeUnit.MILLISECONDS);
+        FlowOverlayController overlay = (FlowOverlayController) getField(service, "overlayController");
+        assertTrue(overlay.isStageVisible(BlockStateMachine.State.PERCEPTION));
+        assertEquals(FlowNotificationController.CHANNEL_SERVICE, stageAlert().getChannelId());
+    }
+
+    @Test public void immediateChoiceDoesNotReopenAsAHeadsUpAlert() throws Exception {
+        allowAlerts();
+        promptRound(false);
+        org.robolectric.shadows.ShadowLooper main = Shadows.shadowOf(Looper.getMainLooper());
+        main.idleFor(500L, TimeUnit.MILLISECONDS);
+        for (int i = 0; i < 30; i++) advance(2_000L);
+        main.idle();
+        FlowOverlayController overlay = (FlowOverlayController) getField(service, "overlayController");
+        assertTrue(overlay.isStageVisible(BlockStateMachine.State.COGNITION));
+        ((ChoicePromptView) getField(overlay, "warningBar")).finish.performClick();
+        main.idleFor(500L, TimeUnit.MILLISECONDS);
+        assertFalse(overlay.isStageVisible(BlockStateMachine.State.COGNITION));
+        android.app.Notification alert = stageAlert();
+        assertTrue(alert == null || FlowNotificationController.CHANNEL_SERVICE.equals(alert.getChannelId()));
+    }
+
+    @Test public void acceptedFallbackReplacesOnlyItsOwnStage() throws Exception {
+        allowAlerts();
+        String key = promptRound(false);
+        FlowOverlayController overlay = (FlowOverlayController) getField(service, "overlayController");
+        ShadowSettings.setCanDrawOverlays(false);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(500L, TimeUnit.MILLISECONDS);
+        assertEquals(FlowNotificationController.CHANNEL_ALERT, stageAlert().getChannelId());
+        ShadowSettings.setCanDrawOverlays(true);
+        advance(2_000L);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(overlay.isStageVisible(BlockStateMachine.State.PERCEPTION));
+        for (int i = 0; i < 30; i++) advance(2_000L);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(500L, TimeUnit.MILLISECONDS);
+        assertEquals(key, getField(service, "promptKey"));
+        assertTrue(overlay.isStageVisible(BlockStateMachine.State.COGNITION));
+        assertEquals(FlowNotificationController.CHANNEL_SERVICE, stageAlert().getChannelId());
+    }
+
+    @Test public void rejectedFallbackAllowsTheNextOverlayAttempt() throws Exception {
+        allowAlerts();
+        promptRound(false);
+        context.getSystemService(android.app.NotificationManager.class)
+                .deleteNotificationChannel(FlowNotificationController.CHANNEL_ALERT);
+        ShadowSettings.setCanDrawOverlays(false);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(500L, TimeUnit.MILLISECONDS);
+        assertTrue(stageAlert() == null);
+        ShadowSettings.setCanDrawOverlays(true);
+        advance(2_000L);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(((FlowOverlayController) getField(service, "overlayController"))
+                .isStageVisible(BlockStateMachine.State.PERCEPTION));
+    }
+
     @Test public void onlyObservedPromptCountsAndReloadDoesNotEraseItsAnchor() throws Exception {
         String key = promptRound(true);
         onMonitor(() -> invoke(service, "load"));

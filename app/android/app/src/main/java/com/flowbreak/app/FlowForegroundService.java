@@ -1901,6 +1901,8 @@ public class FlowForegroundService extends Service {
                 || state == BlockStateMachine.State.COGNITION)) {
             int level = state == BlockStateMachine.State.PERCEPTION ? 1 : 2;
             int currentLimitMinutes = limitMinutes;
+            // canOffer() may run before this tick persists its checkpoint.
+            if (stateChanged) publishState();
             // After process recreation the saved state can already be an early stage.
             // Restore its controls on a live target, never replay its usage or intervention count.
             if (promptKey.isEmpty()) {
@@ -3506,9 +3508,9 @@ public class FlowForegroundService extends Service {
     private void postStateTransitionFeedback(PendingStateTransition transition) {
         long serviceGeneration = livenessServiceGeneration;
         String key = promptKey;
-        // Let WindowManager attach first. A failed or unavailable overlay still
-        // needs a heads-up notification, a visible one only needs a tray entry.
-        mainHandler.postDelayed(() -> {
+        // Start the attachment window on the UI thread. A busy queue must not
+        // consume the timeout before the first show request even runs.
+        mainHandler.post(() -> mainHandler.postDelayed(() -> {
             synchronized (runtimeTracking) {
                 if (!runtimeTracking.isCurrentServiceGeneration(serviceGeneration)
                         || monitorShutdownRequested || transition.state != staticState
@@ -3521,11 +3523,19 @@ public class FlowForegroundService extends Service {
                     && overlayController.isStageVisible(transition.state);
             if (isEarlyStage(transition.state)) {
                 boolean first = transition.state == BlockStateMachine.State.PERCEPTION;
+                int level = first ? 1 : 2;
+                if (overlayController != null && overlayController.promptAlreadyHandled(level, key)) {
+                    clearPromptNotification();
+                    return;
+                }
                 int minutes = staticLimitMinutes;
                 boolean posted = notificationController.prompt(
                         first ? "本轮已用满 " + BreakPlan.duration(minutes * 48L)
                                 : minutes + " 分钟到了，歇一下吗？",
                         BreakPlan.notificationMessage(first, minutes), visible, key, restSeconds);
+                if (!visible && posted && overlayController != null) {
+                    overlayController.useNotificationFallback(level, key);
+                }
                 if (visible || posted) prompted(transition.state, key);
                 if (!first && visible) vibrate(new long[]{0, 80, 70, 80});
             } else if (transition.state == BlockStateMachine.State.BLOCKED) {
@@ -3533,7 +3543,7 @@ public class FlowForegroundService extends Service {
                         + "，下一轮重新计时。", true, visible);
                 vibrate(new long[]{0, 140, 80, 140});
             }
-        }, 300L);
+        }, 300L));
     }
 
     private static final class PendingStateTransition {
