@@ -17,6 +17,12 @@ public class BreakPlanTest {
         assertEquals("2 分钟", BreakPlan.rest(120));
     }
 
+    @Test public void persistentAlertsNameTheThresholdInsteadOfARemainingDuration() {
+        assertEquals("用到 5 分钟时，可以选择休息或收尾。", BreakPlan.notificationMessage(true, 5));
+        assertEquals("本轮用到 6 分钟将暂停访问。", BreakPlan.notificationMessage(false, 5));
+        assertEquals("本轮用到 2 分 24 秒将暂停访问。", BreakPlan.notificationMessage(false, 2));
+    }
+
     @Test public void timelineUsesExactThresholds() {
         assertEquals("4 分钟轻提醒 · 5 分钟问你 · 6 分钟暂停", BreakPlan.timeline(5));
         assertEquals("20 分钟轻提醒 · 25 分钟问你 · 30 分钟暂停", BreakPlan.timeline(25));

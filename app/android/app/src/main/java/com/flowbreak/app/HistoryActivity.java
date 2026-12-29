@@ -137,7 +137,8 @@ public final class HistoryActivity extends NativePage {
             largest = Math.max(largest, day.optLong("screenTimeSeconds"));
             rests += day.optInt("restCount");
         }
-        text(week, "近 7 天 · 完成引导 " + rests + " 次", 18, INK, 0, true);
+        text(week, "近 7 天所选应用用时", 18, INK, 0, true);
+        text(week, "完成引导 " + rests + " 次", 14, MUTED, 4, false);
         if (largest == 0L && rests == 0) {
             text(week, "暂无使用记录。标准与严格模式会记录所选应用的用时。", 14, MUTED, 10, false);
         } else for (int i = 0; i < days.length(); i++) {

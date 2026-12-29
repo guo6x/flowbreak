@@ -85,7 +85,9 @@ public class LocalBreakActivity extends NativePage {
                 finish();
                 return;
             }
-            if (!timer.active()) timer.start(2, SystemClock.elapsedRealtime());
+            // A finished timer stays available for recording, but is not a running break.
+            long now = SystemClock.elapsedRealtime();
+            if (timer.secondsLeft(now) == 0) timer.start(2, now);
         }
         createPage();
         getOnBackPressedDispatcher().addCallback(this, toolBack);
@@ -340,8 +342,9 @@ public class LocalBreakActivity extends NativePage {
         saved.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         record = action(page, "记下这次自由休息", true, 14, v -> saveLocal());
         record.setVisibility(View.GONE);
+        LocalBreakTimer displayed = timer;
         end = action(page, "结束计时", false, 12, v -> {
-            if (recordBusy) return;
+            if (recordBusy || timer != displayed) return;
             if (timer.ownsClock(SystemClock.elapsedRealtime())) timer.clear();
             result = null;
             if (fromReminder()) {

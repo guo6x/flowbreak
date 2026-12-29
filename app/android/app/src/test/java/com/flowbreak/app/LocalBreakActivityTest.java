@@ -5,6 +5,8 @@ import static org.junit.Assert.*;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
@@ -21,6 +23,7 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import java.util.function.Consumer;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, shadows = LocalBreakActivityTest.Startup.class)
@@ -472,6 +475,49 @@ public class LocalBreakActivityTest {
         assertFalse(new LocalBreakTimer(prefs, 7, 800_000).active());
         new LocalBreakTimer(prefs, -1, 2).start(2, 10);
         assertTrue(prefs.getAll().isEmpty());
+    }
+
+    @Test public void aNewReminderKeepsAnOngoingBreakButStartsFreshAfterItExpires() {
+        Settings.Global.putInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, 7);
+        java.util.Set<String> targets = java.util.Set.of("test.feed");
+        prefs.edit().putStringSet(ReminderService.TARGETS, targets)
+                .putBoolean(ReminderService.ENABLED, true).putInt(ReminderService.MINUTES, 1).apply();
+        var instance = Robolectric.buildService(ReminderService.class).create();
+        ReminderService service = instance.get();
+        // Only the notification action matters here. Do not start the polling thread.
+        ReflectionHelpers.setStaticField(ReminderService.class, "owner", service);
+        ReflectionHelpers.setField(service, "targets", targets);
+        ReflectionHelpers.setField(service, "minutes", 1);
+        ReflectionHelpers.setField(service, "noticeKey", "first");
+        Intent first = new Intent(context, LocalBreakActivity.class).putExtra("noticeKey", "first");
+        Intent next = new Intent(context, LocalBreakActivity.class).putExtra("noticeKey", "next");
+        LocalBreakTimer running = new LocalBreakTimer(prefs, 7, SystemClock.elapsedRealtime());
+        running.start(3, SystemClock.elapsedRealtime());
+        try (var previous = Robolectric.buildActivity(LocalBreakActivity.class, first).setup()) {
+            assertTrue(running.ownsClock(SystemClock.elapsedRealtime()));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(3));
+            Button oldEnd = find(previous.get().findViewById(android.R.id.content), "返回首页");
+            assertNotNull(oldEnd);
+            previous.pause().stop();
+            ReflectionHelpers.setField(service, "noticeKey", "next");
+            try (var stale = Robolectric.buildActivity(LocalBreakActivity.class, first).setup()) {
+                assertTrue(stale.get().isFinishing());
+                assertTrue(running.ownsClock(SystemClock.elapsedRealtime()));
+            }
+            try (var fresh = Robolectric.buildActivity(LocalBreakActivity.class, next).setup()) {
+                View root = fresh.get().findViewById(android.R.id.content);
+                assertNotNull(find(root, "结束计时"));
+                assertNull(find(root, "记下这次自由休息"));
+                LocalBreakTimer current = new LocalBreakTimer(prefs, 7, SystemClock.elapsedRealtime());
+                assertEquals(120L, current.secondsLeft(SystemClock.elapsedRealtime()));
+                assertNotEquals(running.identity(), current.identity());
+                // The old page can read the new clock on restart before a queued tap arrives.
+                previous.restart().start().resume();
+                oldEnd.performClick();
+                assertTrue(current.ownsClock(SystemClock.elapsedRealtime()));
+                assertFalse(ReminderService.canStartBreak("next"));
+            }
+        } finally { instance.destroy(); }
     }
 
     @Test public void lostOwnerCannotClearAnotherPagesBreak() {

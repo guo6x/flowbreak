@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import RestActivityView, { type RestActivityViewProps } from '../RestActivityView';
 import { activities } from '../activities';
 
@@ -17,6 +17,8 @@ function renderActivity(overrides: Partial<RestActivityViewProps> = {}) {
 describe('RestActivityView accessible controls', () => {
   it('names icon controls and exposes progress without announcing every timer tick', () => {
     const props = renderActivity();
+    const choices = screen.getByRole('group', { name: '休息方式' });
+    expect(within(choices).getAllByRole('button').map(b => b.textContent)).toEqual(['看远处', '深呼吸', '松肩颈']);
     expect(screen.getByRole('timer', { name: '剩余休息时间' })).toHaveAttribute('aria-live', 'off');
     expect(screen.getByRole('progressbar', { name: '休息进度' })).toHaveAttribute('aria-valuenow', '50');
     fireEvent.click(screen.getByRole('button', { name: '松肩颈' }));

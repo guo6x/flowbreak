@@ -115,13 +115,15 @@ public final class AppPickerActivity extends NativePage {
                 JSONObject entry = visible.getJSONObject(i);
                 String name = entry.getString("packageName");
                 if (reminder && "com.tencent.mm".equals(name)) continue;
-                items.add(new Item(name, entry.getString("label")));
+                String hint = "domestic".equals(BuildConfig.CHANNEL) && "com.tencent.mm".equals(name)
+                        ? "只计视频号用时，需开启可选的「无障碍强阻断」。识别可能不准。" : null;
+                items.add(new Item(name, entry.getString("label"), hint));
             }
             runOnUiThread(() -> {
                 if (!alive()) return;
                 Set<String> missing = new HashSet<>(selected);
                 for (Item item : items) missing.remove(item.name);
-                for (String name : missing) all.add(new Item(name, "暂不可用 · 可取消选择"));
+                for (String name : missing) all.add(new Item(name, "暂不可用 · 可取消选择", null));
                 for (Item item : items) if (selected.contains(item.name)) all.add(item);
                 for (Item item : items) if (!selected.contains(item.name)) all.add(item);
                 ready = true;
@@ -167,17 +169,18 @@ public final class AppPickerActivity extends NativePage {
     }
 
     private static final class Item {
-        final String name, label, key;
-        Item(String name, String label) {
+        final String name, label, key, hint;
+        Item(String name, String label, String hint) {
             this.name = name;
             this.label = label;
+            this.hint = hint;
             key = (label + " " + name).toLowerCase(Locale.ROOT);
         }
     }
 
     private final class Row extends LinearLayout {
         final ImageView icon;
-        final TextView label, name;
+        final TextView label, name, hint;
         final CheckBox mark;
         Row() {
             super(AppPickerActivity.this);
@@ -193,6 +196,7 @@ public final class AppPickerActivity extends NativePage {
             name = text(info, "", 12, MUTED, 2, false);
             name.setSingleLine();
             name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            hint = text(info, "", 13, MUTED, 4, false);
             mark = new CheckBox(AppPickerActivity.this);
             mark.setClickable(false);
             mark.setFocusable(false);
@@ -210,9 +214,12 @@ public final class AppPickerActivity extends NativePage {
             Item item = getItem(position);
             row.label.setText(item.label);
             row.name.setText(item.name);
+            row.hint.setText(item.hint);
+            row.hint.setVisibility(item.hint == null ? View.GONE : View.VISIBLE);
             boolean checked = selected.contains(item.name);
             row.mark.setChecked(checked);
-            row.setContentDescription(item.label + "，" + item.name + (checked ? "，已选" : "，未选"));
+            row.setContentDescription(item.label + "，" + item.name + (checked ? "，已选" : "，未选")
+                    + (item.hint == null ? "" : "。" + item.hint));
             row.setBackground(checked ? round(TINT, 14) : null);
             row.icon.setImageDrawable(icons.get(item.name));
             if (row.icon.getDrawable() == null && !worker.isShutdown() && requested.add(item.name)) {

@@ -68,6 +68,14 @@ describe('InterventionOverlay', () => {
     expect(first).toHaveFocus();
   });
 
+  it('uses the native ordering while keeping the existing breathing route', () => {
+    render(<InterventionOverlay level="ACTION" elapsed={1800} onDismiss={vi.fn()} />);
+    const choices = screen.getAllByRole('button');
+    expect(choices[1]).toHaveAccessibleName(/深呼吸/);
+    fireEvent.click(choices[1]);
+    expect(navigate).toHaveBeenCalledWith('/rest', { state: { activityIdx: 2 } });
+  });
+
   it('preserves selected activity routing from the blocking action', () => {
     const dismiss = vi.fn();
     render(<InterventionOverlay level="ACTION" elapsed={1800} onDismiss={dismiss} />);

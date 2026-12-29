@@ -158,7 +158,8 @@ export default function ProfilePreferences() {
         <Palette size={18} className="text-secondary" aria-hidden="true" />
         休息背景
       </h2>
-      <div className="grid grid-cols-2 gap-3" role="group" aria-label="休息背景">
+      <p id="background-help" className="text-[13px] text-gray-500 leading-relaxed mb-3">仅用于扩展功能里的休息页。从首页、提醒或暂停页开始休息时，仍显示森林。</p>
+      <div className="grid grid-cols-2 gap-3" role="group" aria-label="休息背景" aria-describedby="background-help">
         {bgNames.map((label, idx) => (
           <button key={label} onClick={() => setBackground(idx)} aria-pressed={background === idx}
             className={`relative h-[clamp(96px,27vw,145px)] rounded-2xl overflow-hidden first:col-span-2 first:h-[clamp(128px,40vw,226px)]

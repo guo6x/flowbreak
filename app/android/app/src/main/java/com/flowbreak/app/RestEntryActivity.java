@@ -44,6 +44,7 @@ public final class RestEntryActivity extends NativePage {
     private boolean visible;
     private boolean busy;
     private boolean ready;
+    private boolean confirmationFailed;
     private boolean done;
     private boolean interruptedResult;
     private int visit;
@@ -79,6 +80,7 @@ public final class RestEntryActivity extends NativePage {
             requestedAt = state.getLong("at");
             exercise = state.getString("exercise", "eye");
             interruptedResult = state.getBoolean("interruptedResult");
+            confirmationFailed = state.getBoolean("confirmationFailed");
         }
         clock.setVisibility(View.GONE);
         message = text(page, "", 15, INK, 10, true);
@@ -274,10 +276,12 @@ public final class RestEntryActivity extends NativePage {
         update(clock, valid ? MainActivity.time(seconds) : "—");
         update(hint, !permitted ? "回来后会重新核对本次休息。记录不完整时不会放行。"
                 : !valid || !active ? "计时尚未确认，请返回首页检查。不会自动放行。"
-                : ready ? "确认后会核对这次休息。下次打开所选应用时重新计时。也可以稍后回来确认。"
+                : ready ? "可以稍后确认。确认前使用所选应用累计满 5 秒，仍会中断休息。\n确认成功后，下次使用从零计时。"
                 : "锁屏也能计时，到时回来确认。使用所选应用累计满 5 秒会中断。");
-        home.setVisibility(ready ? View.GONE : View.VISIBLE);
-        buttons(ready, !ready && active && !token.isEmpty() && !value.optBoolean("restCancellationPending"));
+        // If completion cannot be verified, keep the user in control without granting access.
+        boolean canLeave = !ready || confirmationFailed;
+        home.setVisibility(canLeave ? View.VISIBLE : View.GONE);
+        buttons(ready, canLeave && active && !token.isEmpty() && !value.optBoolean("restCancellationPending"));
     }
 
     private void buttons(boolean finish, boolean quit) {
@@ -309,7 +313,7 @@ public final class RestEntryActivity extends NativePage {
     private void askToCancel() {
         if (busy || done || !visible || id <= 0 || token.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle("结束本次休息？")
-                .setMessage("提前结束不计入完成次数，并恢复原来的使用进度。")
+                .setMessage("结束后不计入完成次数，并恢复原来的使用进度。")
                 .setNegativeButton("继续休息", null)
                 .setPositiveButton("确认结束", (dialog, which) -> cancelSession()).show();
     }
@@ -333,6 +337,7 @@ public final class RestEntryActivity extends NativePage {
     private void retry(String reason) {
         main.post(() -> {
             if (!alive()) return;
+            if (ready) confirmationFailed = true;
             notice(reason);
             resumeReading();
         });
@@ -384,6 +389,7 @@ public final class RestEntryActivity extends NativePage {
         }
         state.putLong("id", id);
         state.putString("token", token);
+        state.putBoolean("confirmationFailed", confirmationFailed);
         state.putLong("at", requestedAt);
         state.putString("exercise", exercise);
         super.onSaveInstanceState(state);

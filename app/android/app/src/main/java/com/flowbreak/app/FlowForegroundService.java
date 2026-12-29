@@ -687,6 +687,8 @@ public class FlowForegroundService extends Service {
         // Publish the in-memory transition only after the matching durable state
         // and session cleanup have committed together.
         machine.cancelRest(limitMinutes * 60_000L, nowWallMs);
+        // Resuming an existing threshold is not a new intervention or block.
+        lastAnnouncedState = machine.getState();
         clearActiveRestWindow();
         machine.seedCheckpoint(nowWallMs, checkpointTargetActive);
         if (usageAccumulator != null) {
@@ -1807,9 +1809,10 @@ public class FlowForegroundService extends Service {
         // departure may be the very interval which resets an ordinary round.
         if (observePause(now, nowElapsed, false, foreground)) covered = false;
         if (covered) {
-            // Preserve the sticky block and the foreground identity for the next
-            // check, without creating another target observation for accounting.
-            trackPullbackOutcome(false, 0L, now);
+            // A covered target is still in front. Do not count covered time
+            // as use, or mistake the overlay for a voluntary departure.
+            if (foregroundPresent) trackPullbackOutcome(isTarget, 0L, now);
+            else if (observationStartElapsed > 0L) clearPullbackTracker();
             timingCheck.breakContinuity();
             runtimeTracking.recordAccumulator(0L, false);
             runtimeTracking.recordMachineSession(machine.getSessionMs(), machine.getSessionMs());
@@ -3518,12 +3521,11 @@ public class FlowForegroundService extends Service {
                     && overlayController.isStageVisible(transition.state);
             if (isEarlyStage(transition.state)) {
                 boolean first = transition.state == BlockStateMachine.State.PERCEPTION;
+                int minutes = staticLimitMinutes;
                 boolean posted = notificationController.prompt(
-                        first ? BreakPlan.first(staticSessionMs, staticLimitMinutes)
-                                : staticLimitMinutes + " 分钟到了，歇一下吗？",
-                        first ? "看完这一条，可以准备收尾了。" : "再用 "
-                                + BreakPlan.remaining(staticSessionMs, staticLimitMinutes) + " 将暂停访问。",
-                        visible, key, restSeconds);
+                        first ? "本轮已用满 " + BreakPlan.duration(minutes * 48L)
+                                : minutes + " 分钟到了，歇一下吗？",
+                        BreakPlan.notificationMessage(first, minutes), visible, key, restSeconds);
                 if (visible || posted) prompted(transition.state, key);
                 if (!first && visible) vibrate(new long[]{0, 80, 70, 80});
             } else if (transition.state == BlockStateMachine.State.BLOCKED) {

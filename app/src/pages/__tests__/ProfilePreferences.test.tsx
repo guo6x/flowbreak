@@ -90,8 +90,8 @@ describe("ProfilePreferences", () => {
 
   it("修改背景Store更新", () => {
     renderProfilePreferences();
-    const bgBtns = screen.getAllByText(/森林|海洋|山脉|花园|日落/);
-    fireEvent.click(bgBtns[1]);
+    expect(screen.getByRole("group", { name: "休息背景" })).toHaveAccessibleDescription(/仅用于扩展功能/);
+    fireEvent.click(screen.getByRole("button", { name: "海洋" }));
     fireEvent.click(screen.getByText("保存"));
     expect(useStore.getState().profile.selectedBackground).toBe(1);
   });

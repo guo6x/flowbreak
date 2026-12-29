@@ -4,15 +4,10 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { Moon, X, Check, Play, Pause, Volume2, VolumeX } from 'lucide-react';
 import type { RestActivity } from './types';
 import { themeGlows } from './themeData';
+import { guideChoices } from './activities';
 import { formatTime } from './colorUtils';
 import RestExitDialog from './RestExitDialog';
 import Landscape from '../../components/Landscape';
-
-const modes = [
-  { id: 'eye', label: '看远处' },
-  { id: 'stretch', label: '松肩颈' },
-  { id: 'breathe', label: '深呼吸' },
-] as const;
 
 function Exercise({ id, theme, second, active, color }: {
   id: string; theme: number; second: number; active: boolean; color: string;
@@ -153,11 +148,11 @@ export default function RestActivityView({ selectedBackground, activity, activit
                   <h1 className="text-[23px] font-semibold">{activity.title}</h1>
                   <p className="text-[15px] text-white/85 mt-1">{activity.desc}</p>
                   <div className="grid grid-cols-3 gap-1.5 my-4" role="group" aria-label="休息方式">
-                    {modes.map((mode, index) => (
-                      <button key={mode.id} aria-pressed={index === activityIdx} disabled={busy}
+                    {guideChoices.map(({ id, label, index }) => (
+                      <button key={id} aria-pressed={index === activityIdx} disabled={busy}
                         onClick={() => { if (index !== activityIdx) onSwitchActivity((index - activityIdx + 3) % 3 === 1 ? 1 : -1); }}
                         className={`min-h-12 px-1 py-2 rounded-2xl text-[15px] font-semibold ${index === activityIdx ? 'bg-white text-[#153b31]' : 'bg-white/15 text-white'}`}>
-                        {mode.label}
+                        {label}
                       </button>
                     ))}
                   </div>

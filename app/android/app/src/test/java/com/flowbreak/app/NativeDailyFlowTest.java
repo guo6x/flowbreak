@@ -223,6 +223,33 @@ public class NativeDailyFlowTest {
         }
     }
 
+    @Test public void unverifiedCompletionCanRetryOrEndWithoutGettingAccess() {
+        Bundle saved = new Bundle();
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(0), true, true, true);
+            assertNull(find(rest.page, "结束本次休息"));
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(rest, "retry",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class,
+                            RestCompletionIntegrityGate.RETRYABLE_MESSAGE));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            rest.render(sample(0), true, true, true);
+            assertNotNull(find(rest.page, "确认完成，回到桌面"));
+            assertNotNull(find(rest.page, "结束本次休息"));
+            assertNotNull(find(rest.page, "返回首页"));
+            rest.onSaveInstanceState(saved);
+        }
+        try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create(saved)) {
+            RestEntryActivity rest = host.get();
+            rest.render(sample(0), true, true, true);
+            assertNotNull(find(rest.page, "结束本次休息"));
+            rest.render(sample(0).put("restCancellationPending", true), true, true, true);
+            assertNull(find(rest.page, "结束本次休息"));
+            assertNull(find(rest.page, "确认完成，回到桌面"));
+            assertFalse(prefs.contains("graceUntil"));
+        }
+    }
+
     @Test public void staleConfirmationCannotConsumeANewerSessionAndResultSurvivesRecreation() {
         prefs.edit().putLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 71L).commit();
         Bundle saved = new Bundle();

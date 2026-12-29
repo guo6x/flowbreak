@@ -360,6 +360,8 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
     }
 
     private void assertObservationAtExpiry(long intervalMs) throws Exception {
+        // Assert this rest's outcome, not a previous case's same-day total.
+        FlowRepository.get(context).clearAllBlocking();
         ShadowSystemClock.advanceBy(700_000L, TimeUnit.MILLISECONDS);
         long start = System.currentTimeMillis();
         long deadline = start + 1_500L;
@@ -890,6 +892,11 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
     }
 
     private void observeFromRecentCompletion(long checkpointAge, int boot) throws Exception {
+        observeFromRecentCompletion(checkpointAge, boot, 598_500L);
+    }
+
+    private void observeFromRecentCompletion(long checkpointAge, int boot, long observationAge)
+            throws Exception {
         ShadowSystemClock.advanceBy(700_000L, TimeUnit.MILLISECONDS);
         fixtureWall = System.currentTimeMillis();
         long ticks = SystemClock.elapsedRealtime();
@@ -900,11 +907,37 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
                 .putString("checkpointForegroundPackage", "")
                 .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 881L)
                 .putLong(FlowForegroundService.PREF_PULLBACK_SESSION_ID, 881L)
-                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_AT, fixtureWall - 598_500L)
-                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED, ticks - 598_500L)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_AT, fixtureWall - observationAge)
+                .putLong(FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED, ticks - observationAge)
                 .putInt(FlowForegroundService.PREF_PULLBACK_BOOT, boot).commit();
         createServiceAndAwaitInitialLoad();
         onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+    }
+
+    @Test public void stayingUnderTheBlockerIsNotLeavingAfterAReturn() throws Exception {
+        // The new 10-minute observation can span another block at a 5-minute limit.
+        preferences.edit().putInt("limitMinutes", 5).putLong("sessionMs", 359_000L).commit();
+        observeFromRecentCompletion(500L, BOOT_COUNT, 380_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 200L);
+        assertTrue(tickAt(fixtureWall));
+        advance(2_000L);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(((FlowOverlayController) getField(service, "overlayController")).isBlockerAttached());
+        long atBlock = currentSession();
+        for (int i = 0; i < 18; i++) advance(2_000L);
+        assertEquals(atBlock, currentSession());
+        assertEquals(1, count("post_rest_return"));
+        assertEquals(0, count("pullback_success"));
+
+        // Actually leave the covered target, then remain away for the full interval.
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 200L);
+        advance(2_000L);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        for (int i = 0; i < 14; i++) advance(2_000L);
+        assertEquals(0, count("pullback_success"));
+        advance(2_000L);
+        assertEquals(1, count("pullback_success"));
+        assertEquals(atBlock, currentSession());
     }
 
     @Test public void observationDoesNotGiveExtraAccessOrConsumeTheNextSession() throws Exception {
@@ -949,6 +982,27 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
     private void screenOff() throws Exception {
         addUsageEvent("android", UsageEvents.Event.SCREEN_NON_INTERACTIVE, fixtureWall - 1);
         onMonitor(() -> invoke(service, "handleScreenOff", new Class<?>[]{long.class}, fixtureWall));
+    }
+
+    @Test public void cancellingGuidanceDoesNotRecordTheSameBlockTwice() throws Exception {
+        preferences.edit().putLong("sessionMs", 1_800_000L)
+                .putString("blockedPackage", TARGET).putBoolean("serviceConfigured", true).commit();
+        RestWindow rest = persistActiveRest(984L);
+        preferences.edit().putString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, "cancel").commit();
+        createServiceAndAwaitInitialLoad();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, rest.startedAtWallMs + 100L);
+        fixtureWall = System.currentTimeMillis();
+        assertTrue(tickAt(fixtureWall));
+        assertEquals("RESTING", preferences.getString("blockState", ""));
+        assertTrue(onMonitor(() -> (Boolean) invoke(service, "cancelRestOnMonitor",
+                new Class<?>[]{long.class, String.class}, 984L, "cancel")));
+        assertEquals("BLOCKED", preferences.getString("blockState", ""));
+        advance(2_000L);
+        FlowRepository.get(context).awaitWrites();
+        assertEquals(0, count("block_attempt"));
+        assertEquals(0, count("rest_complete"));
+        assertEquals("BLOCKED", preferences.getString("blockState", ""));
     }
 
     @Test public void standardSleepResetsBlockWithoutIssuingAccessOrPoints() throws Exception {

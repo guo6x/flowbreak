@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import type { InterventionLevel } from '../backend/fatigueEngine';
 import { ArrowRight, Eye, StretchHorizontal, Wind } from 'lucide-react';
 import { BrandMark } from './Brand';
+import { activities, guideChoices } from '../pages/rest-mode/activities';
 import Landscape from "./Landscape";
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -15,11 +16,18 @@ interface Props {
   onDismiss: () => void;
 }
 
-const suggestedActivities = [
-  { icon: Eye, label: '眼部放松', detail: '把视线，从屏幕移向远处', color: 'text-primary', background: 'bg-primary/8' },
-  { icon: StretchHorizontal, label: '身体拉伸', detail: '轻轻舒展一下颈肩', color: 'text-secondary', background: 'bg-secondary/8' },
-  { icon: Wind, label: '深呼吸', detail: '让呼吸回到舒服的节奏', color: 'text-primary', background: 'bg-primary/8' },
-];
+const suggestedActivities = guideChoices.map(({ id, index }) => {
+  const activity = activities[index];
+  const stretch = id === 'stretch';
+  return {
+    index,
+    label: activity.title,
+    icon: { eye: Eye, stretch: StretchHorizontal, breathe: Wind }[id],
+    detail: activity.desc,
+    color: stretch ? 'text-secondary' : 'text-primary',
+    background: stretch ? 'bg-secondary/8' : 'bg-primary/8',
+  };
+});
 
 function duration(seconds: number) {
   const left = Math.max(0, Math.ceil(seconds));
@@ -105,7 +113,7 @@ export default function InterventionOverlay({ level, elapsed, limit = 25, rest =
         <div className="w-full h-[clamp(72px,17dvh,152px)] rounded-3xl mb-5 overflow-hidden"><Landscape theme={0} preview /></div>
         <h2 id="action-title" className="text-[26px] font-bold text-gray-900 tracking-tight">先在这里停一下</h2>
         <p id="action-description" className="text-[15px] text-gray-600 leading-relaxed mt-2 mb-4">这轮用了 {elapsedMin} 分钟。选一种舒服的方式歇一歇，完成后下一轮从零计时。</p>
-        <div className="flex flex-col gap-2 mb-4">{suggestedActivities.map(({ icon: Icon, label, detail, color, background }, index) => <button key={label} onClick={() => { onDismiss(); navigate('/rest', { state: { activityIdx: index } }); }} className="card flex items-center gap-3 p-3 text-left"><span className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${background}`}><Icon size={21} className={color} aria-hidden="true" /></span><span className="flex-1"><span className="block text-[16px] font-semibold text-gray-900">{label}</span><span className="block text-[13px] text-gray-600 mt-1">{detail}</span></span><ArrowRight size={17} className="text-gray-500" aria-hidden="true" /></button>)}</div>
+        <div className="flex flex-col gap-2 mb-4">{suggestedActivities.map(({ icon: Icon, label, detail, color, background, index }) => <button key={label} onClick={() => { onDismiss(); navigate('/rest', { state: { activityIdx: index } }); }} className="card flex items-center gap-3 p-3 text-left"><span className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${background}`}><Icon size={21} className={color} aria-hidden="true" /></span><span className="flex-1"><span className="block text-[16px] font-semibold text-gray-900">{label}</span><span className="block text-[13px] text-gray-600 mt-1">{detail}</span></span><ArrowRight size={17} className="text-gray-500" aria-hidden="true" /></button>)}</div>
         <button onClick={() => { onDismiss(); navigate('/rest'); }} className="btn-primary w-full">开始休息 {duration(rest)}</button>
       </div>
     </motion.div>

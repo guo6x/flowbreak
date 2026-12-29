@@ -49,6 +49,16 @@ export const activities: RestActivity[] = [
   },
 ];
 
+// Match the native controls without changing existing /rest route indices.
+export const guideChoices = ([
+  { id: 'eye', label: '看远处' },
+  { id: 'breathe', label: '深呼吸' },
+  { id: 'stretch', label: '松肩颈' },
+] as const).map(choice => ({
+  ...choice,
+  index: activities.findIndex(activity => activity.id === choice.id),
+}));
+
 export function getActivityByIndex(idx: number): RestActivity {
   const safe = ((idx % activities.length) + activities.length) % activities.length;
   return activities[safe];

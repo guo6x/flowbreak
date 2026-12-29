@@ -30,6 +30,12 @@ final class BreakPlan {
                 Math.max(0, minutes * 60_000L - used + 999L) / 1000L);
     }
 
+    // Tray notifications can outlive the visible card. Never freeze a countdown in them.
+    static String notificationMessage(boolean first, int minutes) {
+        return first ? "用到 " + duration(minutes * 60L) + "时，可以选择休息或收尾。"
+                : "本轮用到 " + duration(minutes * 72L) + "将暂停访问。";
+    }
+
     static String remaining(long used, int minutes) {
         return duration(Math.max(0L, minutes * 72_000L - used + 999L) / 1000L);
     }
