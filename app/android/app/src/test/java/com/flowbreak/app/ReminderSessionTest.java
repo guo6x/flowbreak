@@ -75,6 +75,51 @@ public class ReminderSessionTest {
         assertTrue(session.reminded());
     }
 
+    private TargetSessionGapReconciler.Result recent(long now, TargetSessionGapReconciler.Event... events) {
+        return TargetSessionGapReconciler.reconcile(new TargetSessionGapReconciler.Input(
+                now - 2_000L, now, "", false, true, apps, Arrays.asList(events)));
+    }
+
+    @Test public void onlyGapsBeyondTheHistoryLimitRestartAtZeroOnAFreshEntry() {
+        at(1_000L, "home");
+        assertTrue(session.needsHistory(181_000L, 181_000L));
+        assertFalse(replay(181_000L, "feed", foreground("feed", "A", 180_000L)));
+        assertEquals(1_000L, session.usedMs());
+        assertTrue(session.replayed());
+
+        long now = 361_001L;
+        assertFalse(session.sample(now, now, "video", recent(now,
+                foreground("video", "B", now - 1_000L), background("feed", "A", now - 500L))));
+        assertFalse(session.needsEvent());
+        assertFalse(session.replayed());
+        assertEquals(180_001L, session.delayMs());
+        assertEquals(0L, session.usedMs());
+        assertFalse(at(now + 2_000L, "video"));
+        assertEquals(2_000L, session.usedMs());
+    }
+
+    @Test public void aLongGapCannotRestartOnStaleConflictingOrUnavailableEvidence() {
+        long now = 182_000L;
+        var entry = foreground("feed", "A", now - 1_000L);
+        for (var evidence : Arrays.asList(null, recent(now), recent(now, foreground("feed", "A", now - 2_001L)),
+                recent(now, foreground("video", "B", now - 1_000L)),
+                recent(now, foreground("video", "B", now - 1_000L), entry),
+                recent(now, entry, background("feed", "A", now - 50L)),
+                recent(now, entry, screenNonInteractive(now - 900L), screenInteractive(now - 100L)),
+                recent(now, entry, keyguardShown(now - 900L), keyguardHidden(now - 100L)),
+                recent(now, entry, foreground("feed", "B", now - 1_100L)))) {
+            at(1_000L, "feed");
+            assertFalse(session.sample(now, now, "feed", evidence));
+            assertTrue(session.needsEvent());
+            assertEquals(0L, session.wall());
+            assertEquals(0L, session.usedMs());
+        }
+        at(1_000L, "feed");
+        assertFalse(session.sample(now, now + 1_001L, "feed", recent(now, entry)));
+        assertTrue(session.needsEvent());
+        assertEquals(0L, session.usedMs());
+    }
+
     @Test public void aCompletedOldVisitCannotAlertOverAnotherAppOrAfterUnlock() {
         at(1000, "home");
         assertFalse(replay(101635, "home", foreground("feed", "X", 2000),

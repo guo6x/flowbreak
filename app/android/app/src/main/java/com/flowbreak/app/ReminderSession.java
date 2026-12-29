@@ -7,6 +7,7 @@ import java.util.Set;
  * or hands time to the blocker. Losing the clock or query breaks continuity.
  */
 final class ReminderSession {
+    static final long STEP_MS = 2_000L;
     static final long LATE_MS = 6_000L;
     static final long HISTORY_MS = 180_000L;
     private final Set<String> targets;
@@ -36,6 +37,10 @@ final class ReminderSession {
     boolean inTarget() { return targets.contains(previous); }
     long wall() { return wall; }
     String previous() { return previous; }
+
+    boolean pastHistory(long ticks) {
+        return wall > 0L && ticks - elapsed > HISTORY_MS;
+    }
 
     boolean needsHistory(long now, long ticks) {
         long delta = ticks - elapsed;
@@ -88,7 +93,10 @@ final class ReminderSession {
             lastDelay = delta;
             replayed = false;
         }
-        if (valid && delta <= HISTORY_MS && matches(interval, app, current, now, late)) {
+        if (valid && delta > HISTORY_MS && current && freshEntry(interval, app, now)) {
+            // A new foreground event proves where we are now, never how long we were there.
+            reset();
+        } else if (valid && delta <= HISTORY_MS && matches(interval, app, current, wall, now, late)) {
             // Map event boundaries to elapsed time. Small wall-clock corrections
             // must not build up into an early notice or reset the away timeout.
             long start = elapsed;
@@ -116,11 +124,26 @@ final class ReminderSession {
         return current && used >= limitMs && !notified;
     }
 
-    private boolean matches(TargetSessionGapReconciler.Result interval, String app, boolean current, long now, boolean needsLongProof) {
+    private static boolean freshEntry(TargetSessionGapReconciler.Result interval, String app, long now) {
+        if (!matches(interval, app, true, now - STEP_MS, now, false)) return false;
+        boolean resumed = false;
+        for (TargetSessionGapReconciler.Transition event : interval.transitions) {
+            // Old activities may stop after the new one resumed. Reject competing
+            // foregrounds or screen/keyguard changes within this short window.
+            if (event.eventType == TargetSessionGapReconciler.EventType.BACKGROUND) continue;
+            if (event.eventType != TargetSessionGapReconciler.EventType.FOREGROUND
+                    || !event.interactionAvailable || !app.equals(event.foregroundPackage)) return false;
+            resumed = true;
+        }
+        return resumed;
+    }
+
+    private static boolean matches(TargetSessionGapReconciler.Result interval, String app,
+            boolean current, long start, long now, boolean needsLongProof) {
         if (interval == null || interval.status != TargetSessionGapReconciler.Status.SUCCESS
-                || interval.coverageMs != now - wall || !interval.finalInteractionAvailable
+                || interval.coverageMs != now - start || !interval.finalInteractionAvailable
                 || !app.equals(interval.finalForegroundPackage) || interval.finalTargetActive != current
-                || interval.segments.isEmpty() || interval.segments.get(0).startWallMs != wall) return false;
+                || interval.segments.isEmpty() || interval.segments.get(0).startWallMs != start) return false;
         // An empty event list plus an unchanged stale endpoint cannot prove
         // continuous use across a freeze. Require an actual foreground event.
         if (interval.coverageMs <= LATE_MS && !needsLongProof) return true;

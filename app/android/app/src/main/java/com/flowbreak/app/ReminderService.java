@@ -33,7 +33,7 @@ public final class ReminderService extends Service {
     static final String CHOICE = "reminderChosen";
     static final int ONGOING = 1011;
     static final int ALERT = 1012;
-    private static final long STEP = 2_000L;
+    private static final long STEP = ReminderSession.STEP_MS;
     private static volatile ReminderService owner;
     private static volatile Snapshot latest = new Snapshot("尚未启动");
     private SharedPreferences prefs;
@@ -272,7 +272,7 @@ public final class ReminderService extends Service {
                 requireEventAfter = System.currentTimeMillis();
                 publish("锁屏后重新计时", 0L);
             } else {
-                readSample();
+                readSample(System.currentTimeMillis(), SystemClock.elapsedRealtime());
             }
             if (current()) worker.postDelayed(sample, STEP);
         } catch (RuntimeException error) {
@@ -288,9 +288,7 @@ public final class ReminderService extends Service {
         publish(reason, 0L);
     }
 
-    private void readSample() {
-        long now = System.currentTimeMillis();
-        long ticks = SystemClock.elapsedRealtime();
+    private void readSample(long now, long ticks) {
         String app = detector.detect(now);
         if (!detector.wasLastLiveUsageQuerySuccessful()) {
             unconfirmed("系统使用记录暂不可用", now);
@@ -305,8 +303,13 @@ public final class ReminderService extends Service {
         }
         requireEventAfter = 0;
         boolean active = targets.contains(app);
+        boolean pastHistory = session.pastHistory(ticks);
         TargetSessionGapReconciler.Result interval = null;
-        if (session.needsHistory(now, ticks)) {
+        if (pastHistory) {
+            // The last poll is too old to replay. Check only the detector's cached
+            // tail, starting without a foreground so an old target cannot carry over.
+            if (active) interval = detector.liveInterval(now - STEP, now, "", false, targets, app, true, false);
+        } else if (session.needsHistory(now, ticks)) {
             ForegroundUsageDetector.GapQuery history = detector.queryEventsForReconciliation(session.wall(), now);
             if (history.succeeded) {
                 interval = TargetSessionGapReconciler.reconcile(new TargetSessionGapReconciler.Input(
@@ -321,7 +324,8 @@ public final class ReminderService extends Service {
             unconfirmed("正在重新核对使用记录", now);
             return;
         }
-        observePause(now, ticks, false, app);
+        if (pastHistory) pause.clear();
+        else observePause(now, ticks, false, app);
         boolean due = session.sample(now, ticks, app, interval);
         // A return may prove the previous exit. Never carry its alert into the new visit.
         if (active && !session.reminded()) pause.clear();

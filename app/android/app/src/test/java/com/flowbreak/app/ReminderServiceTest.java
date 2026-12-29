@@ -9,6 +9,8 @@ import android.app.Application;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -17,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -26,6 +29,7 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlarmManager;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
@@ -212,6 +216,87 @@ public class ReminderServiceTest {
                 }
             }
         } finally { instance.destroy(); }
+    }
+
+    @Test public void freshReentryAfterThreeMinutesStartsANewMinuteWithoutAnotherSwitch() {
+        allow();
+        var instance = Robolectric.buildService(ReminderService.class).create();
+        ReminderService service = instance.get();
+        var notifications = Shadows.shadowOf(app.getSystemService(NotificationManager.class));
+        var usage = Shadows.shadowOf(app.getSystemService(UsageStatsManager.class));
+        try {
+            new FlowNotificationController(service).createChannels();
+            ReminderSession session = new ReminderSession(Set.of("test.feed"), 1);
+            ReflectionHelpers.setStaticField(ReminderService.class, "owner", service);
+            ReflectionHelpers.setField(service, "session", session);
+            ReflectionHelpers.setField(service, "minutes", 1);
+            ReflectionHelpers.setField(service, "targets", Set.of("test.feed"));
+            ReflectionHelpers.setField(service, "alarms", null); // Drive the polling clock explicitly.
+            ShadowSystemClock.advanceBy(10_000L, TimeUnit.MILLISECONDS);
+            resumeFeed(wallTime() - 100L);
+            readAfter(service, 0L);
+            assertEquals(ReminderService.status().state, "test.feed", session.previous());
+            for (int i = 1; i <= 30; ++i) {
+                readAfter(service, 2_000L);
+                assertEquals(ReminderService.status().state, i * 2_000L, session.usedMs());
+            }
+            String oldKey = ReflectionHelpers.getField(service, "noticeKey");
+            assertTrue(ReminderService.canStartBreak(oldKey));
+
+            ShadowSystemClock.advanceBy(181_000L, TimeUnit.MILLISECONDS);
+            resumeFeed(wallTime() - 1_000L);
+            readAfter(service, 0L);
+            assertTrue(ReminderService.status().confirmed);
+            assertEquals(0L, session.usedMs());
+            assertFalse(session.replayed());
+            assertFalse(ReminderService.canStartBreak(oldKey));
+            assertTrue(((PauseEvidence) ReflectionHelpers.getField(service, "pause")).key().isEmpty());
+            assertNull(notifications.getNotification(ReminderService.ALERT));
+            for (int i = 0; i < 29; ++i) readAfter(service, 2_000L);
+            readAfter(service, 1_999L);
+            assertEquals(59_999L, session.usedMs());
+            assertNull(notifications.getNotification(ReminderService.ALERT));
+            readAfter(service, 1L);
+            String key = ReflectionHelpers.getField(service, "noticeKey");
+            assertNotEquals(oldKey, key);
+            assertTrue(ReminderService.canStartBreak(key));
+            assertNotNull(notifications.getNotification(ReminderService.ALERT));
+            readAfter(service, 0L);
+            assertEquals(key, ReflectionHelpers.getField(service, "noticeKey"));
+
+            // The same endpoint with no fresh resume is not sufficient after another stall.
+            readAfter(service, 181_000L);
+            assertFalse(ReminderService.canStartBreak(key));
+            assertFalse(ReminderService.status().confirmed);
+            readAfter(service, 2_000L);
+            assertFalse(ReminderService.status().confirmed);
+            assertEquals(0L, session.usedMs());
+            assertNull(notifications.getNotification(ReminderService.ALERT));
+        } finally {
+            usage.reset();
+            instance.destroy();
+        }
+    }
+
+    private void resumeFeed(long at) {
+        UsageEvents.Event event = new UsageEvents.Event();
+        ReflectionHelpers.setField(event, "mPackage", "test.feed");
+        ReflectionHelpers.setField(event, "mClass", "MainActivity");
+        ReflectionHelpers.setField(event, "mTimeStamp", at);
+        ReflectionHelpers.setField(event, "mEventType", UsageEvents.Event.ACTIVITY_RESUMED);
+        Shadows.shadowOf(app.getSystemService(UsageStatsManager.class)).addEvent(event);
+    }
+
+    // ShadowSystemClock advances elapsed time, but the JVM wall clock keeps real time.
+    private long wallTime() {
+        return 1_800_000_000_000L + SystemClock.elapsedRealtime();
+    }
+
+    private void readAfter(ReminderService service, long ms) {
+        if (ms > 0L) ShadowSystemClock.advanceBy(ms, TimeUnit.MILLISECONDS);
+        ReflectionHelpers.callInstanceMethod(service, "readSample",
+                ClassParameter.from(long.class, wallTime()),
+                ClassParameter.from(long.class, SystemClock.elapsedRealtime()));
     }
 
     private void publish(ReminderService service, String label) {
