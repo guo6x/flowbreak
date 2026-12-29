@@ -254,15 +254,29 @@ def frame_durations(raw):
             "maxDrawToSwapMs": round(max_draw / 1e6, 1) if max_draw else None}
 
 
+def live_windows(shell):
+    # A full window dump can start with a stale LAST ANR snapshot, including
+    # its old mCurrentFocus. Only query live sections, including on older APIs.
+    windows = shell("dumpsys", "window", "displays")
+    if "mCurrentFocus=" not in windows:
+        windows = shell("dumpsys", "window", "windows")
+    return windows
+
+
+def current_focus(windows):
+    rows = [row for row in windows.splitlines() if "mCurrentFocus=" in row]
+    return rows[0] if len(rows) == 1 else ""
+
+
 def focused(windows, pkg):
-    focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
+    focus = current_focus(windows)
     # System alert windows use just the owning package (no activity suffix).
     return bool(re.search(r"\bu\d+\s+" + re.escape(pkg) + r"(?=[/}\s])", focus))
 
 
 def focused_screen(windows, pkg):
     """Only report known FlowBreak activities. Never record unrelated window titles."""
-    focus = next((row for row in windows.splitlines() if "mCurrentFocus=" in row), "")
+    focus = current_focus(windows)
     match = re.search(r"\bu\d+\s+" + re.escape(pkg)
                       + r"/(?:com\.flowbreak\.app)?\.(Main|LocalBreak|Flow|Block|AppPicker|Setup|History|RestEntry)Activity(?=[}\s])", focus)
     return match[1] + "Activity" if match else None
@@ -516,9 +530,7 @@ class Lab:
         require(source and re.fullmatch("[0-9a-f]{40}", source), "Supply --source for installed APKs")
         uids, packages, apks = {}, {}, {}
         running = []
-        windows = self.shell("dumpsys", "window", "windows")
-        if "mCurrentFocus=" not in windows:
-            windows = self.shell("dumpsys", "window")
+        windows = live_windows(self.shell)
         foreground = next((key for key, pkg in PACKAGES.items() if focused(windows, pkg)), None)
         activity = focused_screen(windows, PACKAGES[foreground]) if foreground else None
         boot = self.shell("settings", "get", "global", "boot_count")
@@ -634,14 +646,14 @@ class Lab:
         """Open the extension on a lab image. A metered prompt needs explicit opt-in."""
         self.identity()
         pkg = PACKAGES[channel]
-        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+        require(focused_screen(live_windows(self.shell), pkg) == "MainActivity",
                 "Start on the local first screen")
         if not any(row[0] == "更多功能与备份" for row in self.controls(pkg)):
             self.tap(pkg, "设置与工具", scroll=True)
         self.tap(pkg, "更多功能与备份", scroll=True)
         checked_prompt = False
         for _ in range(24):
-            current = focused_screen(self.shell("dumpsys", "window"), pkg)
+            current = focused_screen(live_windows(self.shell), pkg)
             if current == "FlowActivity":
                 break
             if current == "MainActivity" and not checked_prompt:
@@ -650,14 +662,14 @@ class Lab:
                 if "打开扩展功能" in buttons:
                     require(buttons.count("打开扩展功能") == buttons.count("留在首页") == 1
                             and "仍然打开" not in buttons, "Ambiguous native extension choice")
-                    require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                    require(focused_screen(live_windows(self.shell), pkg) == "MainActivity",
                             "No longer on the native extension choice")
                     self.tap(pkg, "打开扩展功能")
                 elif "仍然打开" in buttons:
                     require(buttons.count("仍然打开") == buttons.count("留在首页") == 1,
                             "Ambiguous metered data confirmation")
                     require(accept_metered, "Metered data confirmation required on this emulator")
-                    require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+                    require(focused_screen(live_windows(self.shell), pkg) == "MainActivity",
                             "No longer on the metered data confirmation")
                     self.tap(pkg, "仍然打开")
             time.sleep(1)
@@ -671,7 +683,7 @@ class Lab:
         self.identity()
         pkg = PACKAGES[channel]
         require(self.shell("wm", "size").splitlines()[-1].endswith("720x1520"), "Use lab display size")
-        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+        require(focused_screen(live_windows(self.shell), pkg) == "MainActivity",
                 "Expected the native launcher")
         buttons = [row[0] for row in self.controls(pkg)]
         restricted = "设置自动提醒" in buttons
@@ -684,7 +696,7 @@ class Lab:
         self.tap(pkg, entry)
         if reminder and not restricted:
             self.tap(pkg, "只提醒")
-        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "SetupActivity",
+        require(focused_screen(live_windows(self.shell), pkg) == "SetupActivity",
                 "Setup not focused")
         self.tap(pkg, "选择应用", scroll=True)
         self.tap(pkg, "Clock", scroll=True)
@@ -696,7 +708,7 @@ class Lab:
         self.shell("input", "swipe", "511", "1180", "511", "365", "390")
         time.sleep(0.8)
         start = "开启自动提醒" if reminder else "开启保护"
-        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "SetupActivity",
+        require(focused_screen(live_windows(self.shell), pkg) == "SetupActivity",
                 "Unexpected foreground, no lab permissions granted")
         require([row[0] for row in self.controls(pkg)].count(start) == 1,
                 "Expected the activation button for the chosen mode before AppOps")
@@ -709,7 +721,7 @@ class Lab:
         self.tap(pkg, start, scroll=True)
         time.sleep(2)
         state = self.sample(channel, label)
-        require(focused_screen(self.shell("dumpsys", "window"), pkg) == "MainActivity",
+        require(focused_screen(live_windows(self.shell), pkg) == "MainActivity",
                 "Activation did not return home")
         if reminder:
             require(state.get("reminderEnabled") and state.get("reminderTargetsCount") == 1
@@ -870,9 +882,7 @@ class Lab:
         print("No app UID bytes or packets observed in", count, "samples with positive control")
 
     def foreground(self, pkg, overlay=None):
-        windows = self.shell("dumpsys", "window", "windows")
-        if "mCurrentFocus=" not in windows:
-            windows = self.shell("dumpsys", "window")
+        windows = live_windows(self.shell)
         require(focused(windows, pkg) or (overlay and focused(windows, overlay)),
                 "Not in expected app " + pkg)
 

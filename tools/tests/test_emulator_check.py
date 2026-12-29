@@ -162,7 +162,36 @@ class LabTest(unittest.TestCase):
         self.assertEqual([(pkg, "设置与工具"), (pkg, "更多功能与备份")],
                          [call.args for call in device.tap.call_args_list])
         device.screen.assert_called_once_with("check", pkg)
-        self.assertTrue(all(c.args == ("dumpsys", "window") for c in device.shell.call_args_list))
+        self.assertTrue(all(c.args == ("dumpsys", "window", "displays") for c in device.shell.call_args_list))
+
+    def test_anr_snapshot_cannot_authorize_a_tap_on_a_different_screen(self):
+        pkg = lab.PACKAGES["domestic"]
+        stale = f"mCurrentFocus=Window{{old u0 {pkg}/.HistoryActivity}}"
+        fresh = "mCurrentFocus=Window{live u0 com.android.launcher3/.Launcher}"
+        combined = ("WINDOW MANAGER LAST ANR (dumpsys window lastanr)\n" + stale
+                    + "\nWINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n" + fresh)
+        device = Mock()
+        device.shell.side_effect = lambda *args: {
+            ("dumpsys", "window"): combined,
+            ("dumpsys", "window", "windows"): "",
+            ("dumpsys", "window", "displays"): fresh,
+        }[args]
+        with self.assertRaisesRegex(RuntimeError, "Not in expected app"):
+            lab.Lab.foreground(device, pkg)
+        self.assertFalse(lab.focused(combined, pkg))
+        self.assertIsNone(lab.focused_screen(combined, pkg))
+
+    def test_legacy_window_fallback_and_ambiguous_focus(self):
+        pkg = lab.PACKAGES["play"]
+        main = f"mCurrentFocus=Window{{a u0 {pkg}/.MainActivity}}"
+        device = Mock()
+        device.shell.side_effect = ["no focus in display section", main]
+        lab.Lab.foreground(device, pkg)
+        self.assertEqual([c.args for c in device.shell.call_args_list],
+                         [("dumpsys", "window", "displays"), ("dumpsys", "window", "windows")])
+        mixed = main + "\nmCurrentFocus=null"
+        self.assertFalse(lab.focused(mixed, pkg))
+        self.assertIsNone(lab.focused_screen(mixed, pkg))
 
     def test_only_the_exact_activity_or_overlay_owner_counts(self):
         window = "mCurrentFocus=Window{aaa u0 com.flowbreak.app.cn}"
