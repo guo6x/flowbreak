@@ -1901,8 +1901,9 @@ public class FlowForegroundService extends Service {
                 || state == BlockStateMachine.State.COGNITION)) {
             int level = state == BlockStateMachine.State.PERCEPTION ? 1 : 2;
             int currentLimitMinutes = limitMinutes;
-            // canOffer() may run before this tick persists its checkpoint.
-            if (stateChanged) publishState();
+            // Replaying a foreground event may have updated lastAnnouncedState
+            // without publishing the stage that canOffer() reads on the UI thread.
+            if (staticState != state) publishState();
             // After process recreation the saved state can already be an early stage.
             // Restore its controls on a live target, never replay its usage or intervention count.
             if (promptKey.isEmpty()) {
@@ -3499,8 +3500,11 @@ public class FlowForegroundService extends Service {
                     repository.recordBlock();
                 }
             }
-            postStateTransitionFeedback(transition);
         }
+        // Keep every historical count, but only present the current stage. Two
+        // rounds can cross the same threshold within one recovered interval.
+        PendingStateTransition latest = pendingStateTransitions.get(pendingStateTransitions.size() - 1);
+        if (latest.state == staticState) postStateTransitionFeedback(latest);
         pendingStateTransitions.clear();
     }
 

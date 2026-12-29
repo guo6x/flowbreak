@@ -805,6 +805,14 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
     }
 
     @Test public void firstPromptPublishesStageBeforeDispatchToMain() throws Exception {
+        assertPublishedBeforeFirstPost(false);
+    }
+
+    @Test public void firstPromptFromVerifiedIntervalPublishesStageBeforeDispatchToMain() throws Exception {
+        assertPublishedBeforeFirstPost(true);
+    }
+
+    private void seedNearFirstPrompt() throws Exception {
         ShadowSystemClock.advanceBy(80_000L, TimeUnit.MILLISECONDS);
         fixtureWall = System.currentTimeMillis();
         preferences.edit().putString("blockState", "IDLE").putLong("sessionMs", 239_000L)
@@ -812,6 +820,30 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
         createServiceAndAwaitInitialLoad();
         addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall - 100L);
         assertTrue(tickAt(fixtureWall));
+    }
+
+    @Test public void replayedPromptsOnlyOfferTheLastRoundsFallback() throws Exception {
+        allowAlerts();
+        seedNearFirstPrompt();
+        FlowRepository.get(context).awaitWrites();
+        onMonitor(() -> { FlowDatabase.get(context).flowDao().clearAll(); return null; });
+        addUsageEvent(SAFE, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 2_000L);
+        addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 34_000L);
+        advance(285_000L);
+        assertEquals(BlockStateMachine.State.PERCEPTION, FlowForegroundService.getState());
+        ShadowSettings.setCanDrawOverlays(false);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(500L, TimeUnit.MILLISECONDS);
+        android.app.Notification alert = stageAlert();
+        assertTrue("An older prompt cannot consume the current fallback", alert != null);
+        assertEquals(FlowNotificationController.CHANNEL_ALERT, alert.getChannelId());
+        FlowRepository.get(context).awaitWrites();
+        DailySummaryEntity day = onMonitor(() -> FlowDatabase.get(context).flowDao()
+                .summaryForDay(FlowRepository.today()));
+        assertEquals("Both threshold crossings must still be recorded", 2, day.interventionCount);
+    }
+
+    private void assertPublishedBeforeFirstPost(boolean resumed) throws Exception {
+        seedNearFirstPrompt();
         AtomicReference<BlockStateMachine.State> first = new AtomicReference<>();
         // A free UI thread can read the stage the instant the worker posts its task.
         setField(service, "mainHandler", new android.os.Handler(Looper.getMainLooper()) {
@@ -820,6 +852,7 @@ public class FlowForegroundServiceRestReplayEvidenceRegressionTest {
                 return super.sendMessageAtTime(msg, at);
             }
         });
+        if (resumed) addUsageEvent(TARGET, UsageEvents.Event.ACTIVITY_RESUMED, fixtureWall + 1_500L);
         advance(2_000L);
         assertEquals(BlockStateMachine.State.PERCEPTION, first.get());
     }
