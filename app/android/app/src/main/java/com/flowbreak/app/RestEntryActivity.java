@@ -94,8 +94,8 @@ public final class RestEntryActivity extends NativePage {
         });
         repair.setVisibility(View.GONE);
         confirm = action(page, "确认完成，回到桌面", true, 16, v -> complete());
+        home = action(page, "返回首页", false, 12, v -> goHome());
         cancel = action(page, "结束本次休息", false, 10, v -> askToCancel());
-        home = action(page, "返回首页", false, 10, v -> goHome());
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { goHome(); }
         });
@@ -231,6 +231,13 @@ public final class RestEntryActivity extends NativePage {
         if (!value.contentEquals(view.getText())) view.setText(value);
     }
 
+    static long remainingSeconds(JSObject value) {
+        long required = value.optLong("restRequiredSeconds");
+        long seconds = value.optLong("restRemainingSeconds", -1L);
+        return value.optBoolean("restClockValid") && !value.optBoolean("restCancellationPending")
+                && required > 0L && seconds >= 0L && seconds <= required ? seconds : -1L;
+    }
+
     void render(JSObject value, boolean active, boolean usage, boolean overlay) {
         if (done) return;
         long current = value.optLong("restSessionId");
@@ -258,17 +265,16 @@ public final class RestEntryActivity extends NativePage {
             return;
         }
         if (selectedSession == id) exercise = sessionExercise;
-        boolean valid = value.optBoolean("restClockValid") && !value.optBoolean("restCancellationPending")
-                && value.optLong("restRequiredSeconds") > 0L;
-        long seconds = value.optLong("restRemainingSeconds", -1L);
-        valid &= seconds >= 0L && seconds <= value.optLong("restRequiredSeconds");
+        long seconds = remainingSeconds(value);
+        boolean valid = seconds >= 0L;
         missingUsage = !usage;
         boolean permitted = usage && overlay;
         repair.setVisibility(permitted ? View.GONE : View.VISIBLE);
         if (!permitted) update(repair, !usage ? "检查使用情况访问" : "检查悬浮窗权限");
         ready = valid && seconds == 0L && active && permitted;
         clock.setVisibility(ready ? View.GONE : View.VISIBLE);
-        if (valid && active && permitted && !ready) guide.show(exercise);
+        boolean counting = seconds > 0L && active && permitted;
+        if (counting) guide.show(exercise);
         else guide.hide();
         update(heading, !permitted ? "请先恢复权限" : !valid || !active ? "需要核对休息状态"
                 : ready ? BreakPlan.duration(value.optLong("restRequiredSeconds")) + "到了"
@@ -277,7 +283,13 @@ public final class RestEntryActivity extends NativePage {
         update(hint, !permitted ? "回来后会重新核对本次休息。记录不完整时不会放行。"
                 : !valid || !active ? "计时尚未确认，请返回首页检查。不会自动放行。"
                 : ready ? "可以稍后确认。确认前使用所选应用累计满 5 秒，仍会中断休息。\n确认成功后，下次使用从零计时。"
-                : "锁屏也能计时，到时回来确认。使用所选应用累计满 5 秒会中断。");
+                : "引导休息 · 锁屏也计时，到时回来确认。使用所选应用累计满 5 秒会中断。");
+        update(cancel, counting ? "提前结束休息" : "结束本次休息");
+        String destination = counting ? "返回首页，继续计时" : "返回首页";
+        if (!destination.contentEquals(home.getText())) {
+            home.setText(destination);
+            style(home, counting);
+        }
         // If completion cannot be verified, keep the user in control without granting access.
         boolean canLeave = !ready || confirmationFailed;
         home.setVisibility(canLeave ? View.VISIBLE : View.GONE);
@@ -356,6 +368,7 @@ public final class RestEntryActivity extends NativePage {
         buttons(false, false);
         repair.setVisibility(View.GONE);
         guide.hide();
+        update(home, "返回首页");
         home.setVisibility(View.VISIBLE);
         clock.setVisibility(View.GONE);
         update(heading, title);

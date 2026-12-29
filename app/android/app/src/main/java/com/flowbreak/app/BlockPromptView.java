@@ -79,7 +79,7 @@ final class BlockPromptView extends ScrollView {
         app.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(app, width, LayoutParams.WRAP_CONTENT);
         TextView detail = label(standard
-                ? "可以直接锁屏，或离开所选应用 " + length + "。记录完整时会自动重新计时。"
+                ? BreakPlan.standardRestHint(length)
                 : "跟着提示放松一会儿，也可以开始后锁屏。到时回来确认，下一轮重新计时。",
                 15, NativePage.MUTED);
         detail.setGravity(Gravity.START);
@@ -88,7 +88,7 @@ final class BlockPromptView extends ScrollView {
         content.addView(detail, width, LayoutParams.WRAP_CONTENT);
 
         rest = new Button(context);
-        rest.setText("开始 " + length + "休息");
+        rest.setText("引导休息 " + length);
         rest.setTextColor(Color.WHITE);
         rest.setTextSize(17);
         rest.setMinHeight(dp(56));

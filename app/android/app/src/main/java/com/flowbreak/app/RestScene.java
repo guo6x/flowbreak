@@ -13,10 +13,14 @@ import android.view.View;
 import android.widget.ImageView;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 
 /** The bundled local landscape doubles as the background for the two moving guides. */
 @android.annotation.SuppressLint("AppCompatCustomView")
 final class RestScene extends ImageView {
+    // The immutable bundled image is shared by the home page, history and the blocker.
+    // Keep no Activity reference, and allow it to be reclaimed when those views disappear.
+    private static WeakReference<Bitmap> cached = new WeakReference<>(null);
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path shoulders = new Path();
     private final Runnable next = this::invalidate;
@@ -26,8 +30,12 @@ final class RestScene extends ImageView {
     private boolean running;
 
     static Bitmap landscape(Context context) {
+        Bitmap existing = cached.get();
+        if (existing != null && !existing.isRecycled()) return existing;
         try (InputStream stream = context.getAssets().open("public/scenes/0-small.webp")) {
-            return BitmapFactory.decodeStream(stream);
+            Bitmap decoded = BitmapFactory.decodeStream(stream);
+            if (decoded != null) cached = new WeakReference<>(decoded);
+            return decoded;
         } catch (IOException ignored) { return null; }
     }
 
@@ -36,7 +44,7 @@ final class RestScene extends ImageView {
         setScaleType(ImageView.ScaleType.CENTER_CROP);
         setImageBitmap(landscape);
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(0xff175448);
+        shape.setColor(landscape == null ? 0xff175448 : android.graphics.Color.TRANSPARENT);
         shape.setCornerRadius(getResources().getDisplayMetrics().density * 23f);
         setBackground(shape);
         setClipToOutline(true);
@@ -109,7 +117,13 @@ final class RestScene extends ImageView {
             c.drawPath(shoulders, ink);
         }
         removeCallbacks(next);
-        if (animate && isShown()) postDelayed(next, 50L);
+        if (animate && isShown() && getWindowVisibility() == VISIBLE) postOnAnimationDelayed(next, 40L);
+    }
+
+    @Override public void onVisibilityAggregated(boolean visible) {
+        super.onVisibilityAggregated(visible);
+        if (!visible) removeCallbacks(next);
+        else if (animate && running && !"eye".equals(mode)) invalidate();
     }
 
     @Override protected void onDetachedFromWindow() {

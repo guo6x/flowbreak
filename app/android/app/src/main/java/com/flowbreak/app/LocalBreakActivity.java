@@ -30,6 +30,9 @@ public class LocalBreakActivity extends NativePage {
     static final String LOCAL_FIRST = "preferLocalStart";
     static final String FULL_MODE = "fullModeChosen";
     static final String NO_WEBVIEW = "rendererUnavailable";
+    // The reminder page and the launcher can display the same free break in this process.
+    private static String selectedTimer;
+    private static String selectedExercise;
     final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::updateTimer;
     private final OnBackPressedCallback toolBack = new OnBackPressedCallback(false) {
@@ -37,7 +40,10 @@ public class LocalBreakActivity extends NativePage {
             if (!checking) showHome();
         }
     };
+    private int boot;
     private LocalBreakTimer timer;
+    private Button resumeLocal;
+    private Button leaveTimer;
     private TextView clock;
     private TextView heading;
     private TextView description;
@@ -78,7 +84,7 @@ public class LocalBreakActivity extends NativePage {
         } else if (!(this instanceof MainActivity) && getIntent().getBooleanExtra(NO_WEBVIEW, false)) {
             result = "完整功能尚未加载。如多次打不开，请启用或更新 Android 系统 WebView。仍可使用自由休息。";
         }
-        int boot = RestSessionClock.currentBootCount(this);
+        boot = RestSessionClock.currentBootCount(this);
         timer = new LocalBreakTimer(prefs(), boot, SystemClock.elapsedRealtime());
         if (state == null && fromReminder()) {
             if (!ReminderService.acceptBreak(getIntent().getStringExtra("noticeKey"))) {
@@ -100,7 +106,7 @@ public class LocalBreakActivity extends NativePage {
             showDataConfirmation();
             return;
         }
-        if (timer.active() && (!showProtectionFirst() || (state != null && state.getBoolean("timer")))) showTimer();
+        if (timer.active() && (state == null ? !showProtectionFirst() : state.getBoolean("timer"))) showTimer();
         else showHome();
     }
 
@@ -221,6 +227,7 @@ public class LocalBreakActivity extends NativePage {
         if (guide != null) guide.hide();
         guide = null;
         clock = null;
+        resumeLocal = leaveTimer = null;
     }
 
     void showHome() {
@@ -239,8 +246,10 @@ public class LocalBreakActivity extends NativePage {
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             status.post(() -> scroll.smoothScrollTo(0, status.getTop() - dp(12)));
         }
+        syncLocalTimer();
         if (launcher) {
             if (!showProtectionFirst()) freeControls(false);
+            else if (!MainActivity.hasRest(prefs()) && timer.active()) localResumeAction(page, false);
             pair(page, option("本机记录", false, v -> startActivity(new Intent(this, HistoryActivity.class))),
                     option("设置与工具", false, v -> showTools(unsupported)), 14);
         } else {
@@ -277,12 +286,21 @@ public class LocalBreakActivity extends NativePage {
         action(page, "检查后台计时", false, 12, v -> showCheck());
     }
 
+    boolean showingLocalBreak() { return resumeLocal != null; }
+
+    String localStartLabel() { return "自由休息 " + selected + " 分钟"; }
+
+    private void localResumeAction(LinearLayout parent, boolean primary) {
+        resumeLocal = action(parent, "继续自由休息", primary, 12, v -> startLocal());
+        updateTimer();
+    }
+
     private void freeControls(boolean primary) {
         LinearLayout card = card(16);
         text(card, "自由休息", 18, INK, 0, true);
         text(card, "无需授权，不改变保护状态。", 14, MUTED, 4, false);
         if (timer.ownsClock(SystemClock.elapsedRealtime())) {
-            action(card, "继续自由休息", primary, 12, v -> startLocal());
+            localResumeAction(card, primary);
             return;
         }
         LinearLayout choices = new LinearLayout(this);
@@ -295,7 +313,7 @@ public class LocalBreakActivity extends NativePage {
                 option.setSelected(minutes[i] == selected);
                 style(option, option.isSelected());
             }
-            start.setText(String.format(Locale.CHINA, "休息 %d 分钟", selected));
+            start.setText(localStartLabel());
         };
         for (int item : minutes) {
             Button choice = button(item + " 分钟");
@@ -312,47 +330,68 @@ public class LocalBreakActivity extends NativePage {
         add(card, start, 12);
     }
 
+    private void syncLocalTimer() {
+        long now = SystemClock.elapsedRealtime();
+        if (timer.ownsClock(now)) return;
+        timer = new LocalBreakTimer(prefs(), boot, now);
+        exercise = "eye";
+        cuePlayed = false;
+    }
+
     void startLocal() {
-        if (!timer.ownsClock(SystemClock.elapsedRealtime())) {
-            timer = new LocalBreakTimer(prefs(), RestSessionClock.currentBootCount(this), SystemClock.elapsedRealtime());
-        }
-        if (!timer.active()) {
-            exercise = "eye";
-            cuePlayed = false;
-            timer.start(selected, SystemClock.elapsedRealtime());
-        }
+        syncLocalTimer();
+        if (!timer.active()) timer.start(selected, SystemClock.elapsedRealtime());
         showTimer();
     }
 
     private void showTimer() {
         resetPage();
+        // Opening a result is not a timer crossing zero while this page was visible.
+        if (timer.secondsLeft(SystemClock.elapsedRealtime()) == 0) cuePlayed = true;
         brand();
         RestScene scene = artwork();
+        if (timer.identity().equals(selectedTimer)) exercise = selectedExercise;
         heading = text(page, RestGuide.heading(exercise), 23, INK, 20, true);
         guide = new RestGuide(this, scene, false, mode -> {
-            exercise = mode;
+            selectedTimer = timer.identity();
+            exercise = selectedExercise = mode;
             heading.setText(RestGuide.heading(mode));
         });
         guide.show(exercise);
         clock = text(page, "", 27, GREEN, 8, true);
         clock.setFontFeatureSettings("tnum");
-        description = text(page, "自由休息 · 锁屏也计时。不会改变保护状态，结束后可自行选择是否记录。", 14, MUTED, 6, false);
+        description = text(page, "自由休息 · 不改变保护状态。锁屏也计时，到时可选择是否记录。", 14, MUTED, 6, false);
         saved = text(page, "", 14, INK, 10, false);
         saved.setVisibility(View.GONE);
         saved.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         record = action(page, "记下这次自由休息", true, 14, v -> saveLocal());
         record.setVisibility(View.GONE);
         LocalBreakTimer displayed = timer;
-        end = action(page, "结束计时", false, 12, v -> {
-            if (recordBusy || timer != displayed) return;
-            if (timer.ownsClock(SystemClock.elapsedRealtime())) timer.clear();
+        String back = this instanceof MainActivity || fromReminder() ? "返回首页，继续计时" : "返回，继续计时";
+        leaveTimer = action(page, back, true, 14, v -> {
+            if (!recordBusy && timer == displayed && v == leaveTimer) leaveLocalTimer();
+        });
+        // Without a boot identifier a notification timer cannot be transferred to the launcher.
+        if (fromReminder() && boot < 0) leaveTimer.setVisibility(View.GONE);
+        end = action(page, "提前结束休息", false, 12, v -> {
+            if (recordBusy || timer != displayed || clock == null || v != end) return;
+            long now = SystemClock.elapsedRealtime();
+            if (clock.getVisibility() == View.VISIBLE && timer.secondsLeft(now) == 0) {
+                updateTimer();
+                return;
+            }
+            if (timer.ownsClock(now)) timer.clear();
             result = null;
-            if (fromReminder()) {
-                startActivity(MainActivity.home(this));
-                finish();
-            } else showHome();
+            leaveLocalTimer();
         });
         updateTimer();
+    }
+
+    private void leaveLocalTimer() {
+        if (fromReminder()) {
+            startActivity(MainActivity.home(this));
+            finish();
+        } else showHome();
     }
 
     private void saveLocal() {
@@ -391,14 +430,18 @@ public class LocalBreakActivity extends NativePage {
 
     private void updateTimer() {
         main.removeCallbacks(refresh);
-        if (clock == null || !timer.active()) return;
+        if ((clock == null && resumeLocal == null) || !timer.active()) return;
         long now = SystemClock.elapsedRealtime();
         if (!timer.ownsClock(now)) {
-            timer = new LocalBreakTimer(prefs(), RestSessionClock.currentBootCount(this), now);
             showHome();
             return;
         }
         long seconds = timer.secondsLeft(now);
+        if (resumeLocal != null) {
+            if (seconds == 0) resumeLocal.setText("自由休息已到时，查看结果");
+            else main.postDelayed(refresh, seconds * 1000L);
+            return;
+        }
         clock.setText(MainActivity.time(seconds));
         if (seconds == 0) {
             if (!cuePlayed && resumed && prefs().getBoolean(BreakPlan.CUE, false)) RestGuide.vibrate(this);
@@ -406,6 +449,7 @@ public class LocalBreakActivity extends NativePage {
             heading.setText("这次休息结束了");
             guide.hide();
             clock.setVisibility(View.GONE);
+            leaveTimer.setVisibility(View.GONE);
             description.setText("感觉怎么样？可以再放松一会儿，或把这次 " + timer.minutes() + " 分钟的自由休息记下来。");
             if (saved.getVisibility() != View.VISIBLE) record.setVisibility(View.VISIBLE);
             end.setText(fromReminder() ? "返回首页" : "返回");

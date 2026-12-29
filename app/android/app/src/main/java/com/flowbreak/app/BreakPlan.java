@@ -25,6 +25,10 @@ final class BreakPlan {
         return duration(Math.max(30, seconds));
     }
 
+    static String standardRestHint(String duration) {
+        return "锁屏或离开所选应用，持续满 " + duration + "。记录完整时会自动重新计时。";
+    }
+
     static String first(long used, int minutes) {
         return "已用 " + used / 60_000L + " 分钟 · 还有 " + duration(
                 Math.max(0, minutes * 60_000L - used + 999L) / 1000L);

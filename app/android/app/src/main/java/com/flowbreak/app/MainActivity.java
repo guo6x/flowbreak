@@ -30,6 +30,7 @@ public final class MainActivity extends LocalBreakActivity {
     private Button toggle;
     private Button configure;
     private Button pausedRest;
+    private Button resumeRest;
     private TextView accessNotice;
     private final Runnable recheckAccess = this::updatePausedRest;
     private volatile boolean visible;
@@ -40,6 +41,7 @@ public final class MainActivity extends LocalBreakActivity {
     private volatile int visit;
     private String rendered;
     private boolean firstResume = true;
+    private boolean homeRequested;
     private String message;
     // Only the home worker touches the tracker. Register before reading, so a
     // checkpoint landing just after onResume cannot leave the old total on screen.
@@ -108,6 +110,7 @@ public final class MainActivity extends LocalBreakActivity {
     }
 
     @Override void dailyControls() {
+        homeRequested = false;
         rendered = screen();
         if ("backup".equals(rendered)) {
             text(page, "有一份恢复记录待核对", 23, INK, 22, true);
@@ -134,13 +137,16 @@ public final class MainActivity extends LocalBreakActivity {
             if (configured) {
                 text(page, summary(reminder), 15, GREEN, 8, true);
             }
-            text(page, configured ? reminder ? "开启后到时发通知，后台受限时可能延迟。"
-                    : "可以调整限额，也可以先休息一下。"
+            text(page, configured ? reminder ? "已保留设置，核对后再开启。后台受限时通知可能延迟。"
+                    : "已保留设置，可调整模式和限额，确认后再开启。"
                     : restricted() ? "选几个想少刷的应用，到时发通知。后台可能延迟，这台设备暂不支持拦截。"
                     : "选几个想少刷的应用，让 FlowBreak 在你忘了时间时轻轻提醒。", 15, MUTED, 6, false);
-            action(page, restricted() ? "设置自动提醒" : "设置使用限额", true, 16, v -> setup(reminder));
+            String setupLabel = configured ? reminder ? "检查并恢复提醒" : "检查并恢复保护"
+                    : restricted() ? "设置自动提醒" : "设置使用限额";
+            action(page, setupLabel, true, 16, v -> setup(reminder));
             if (configured && !restricted() && !reminder) {
-                pausedRest = action(page, "开始引导休息", false, 10, v -> rest());
+                String duration = BreakPlan.rest(prefs().getInt("restDuration", 180));
+                pausedRest = action(page, "引导休息 " + duration, false, 10, v -> rest());
                 accessNotice = text(page, "访问时间结束后可再开始引导休息。", 15, MUTED, 10, false);
                 updatePausedRest();
             }
@@ -161,7 +167,7 @@ public final class MainActivity extends LocalBreakActivity {
             toggle = option(reminder ? "暂停提醒" : "暂停保护", false, v -> pause(reminder));
             pair(status, configure, toggle, 10);
         } else {
-            action(status, "继续休息", true, 12, v -> rest());
+            resumeRest = action(status, "查看引导休息", true, 12, v -> rest());
         }
     }
 
@@ -302,6 +308,7 @@ public final class MainActivity extends LocalBreakActivity {
                     progress.setVisibility(View.GONE);
                     primary.setVisibility(View.GONE);
                     if (configure != null) update(configure, "检查设置");
+                    if (resumeRest != null) update(resumeRest, "查看引导休息");
                     main.postDelayed(poll, 2000L);
                 });
             }
@@ -418,14 +425,15 @@ public final class MainActivity extends LocalBreakActivity {
                 : !confirmed ? status.state + "。切换应用后再查看。"
                 : status.reminded ? "离开所选应用 30 秒后开始下一轮。"
                 : "只发通知，不会拦截。后台受限时可能延迟。";
-        if (permitted && status.delay > 0) {
+        if (confirmed && status.delay > 0) {
             note += " 上次间隔 " + status.delay / 1000 + " 秒，" + (status.replayed
-                    ? "已按系统记录核对。" : "记录不足，需重新计时。");
+                    ? "已按系统记录核对。" : "停顿期间未补计。");
         }
         update(detail, note);
         if (configure != null) update(configure, permitted ? "调整设置" : "检查设置");
         if (permitted && !fresh && !starting() && !ReminderService.running()) buttonAction("恢复提醒", this::retry);
-        else buttonAction("开始自由休息", this::startLocal);
+        else if (showingLocalBreak()) primary.setVisibility(View.GONE);
+        else buttonAction(localStartLabel(), this::startLocal);
     }
 
     private void showProgress(JSObject block, JSObject health) {
@@ -435,9 +443,19 @@ public final class MainActivity extends LocalBreakActivity {
             primary.setVisibility(View.GONE);
         }
         if ("RESTING".equals(state)) {
-            update(title, "正在休息");
-            displayTime(block.optBoolean("restClockValid") ? time(block.optLong("restRemainingSeconds")) : "待核对");
-            update(detail, "回到休息页核对计时，完成后再确认。");
+            org.json.JSONObject permissions = health.optJSONObject("permissions");
+            boolean permitted = permissions != null && permissions.optBoolean("hasUsageStats")
+                    && (!wantsProtection(prefs()) || permissions.optBoolean("hasOverlay"));
+            long remaining = permitted && health.optBoolean("serviceRuntimeActive")
+                    ? RestEntryActivity.remainingSeconds(block) : -1L;
+            update(title, remaining < 0 ? "引导休息待核对" : remaining == 0 ? "引导休息到时，待确认" : "引导休息中");
+            displayTime(remaining > 0 ? time(remaining) : "");
+            update(detail, !permitted ? "请回到引导休息页检查所需权限。"
+                    : remaining < 0 ? "请回到引导休息页检查计时。"
+                    : remaining == 0 ? "确认前使用所选应用累计满 5 秒，仍会中断休息。"
+                    : "锁屏也计时，到时请回到引导休息页确认。");
+            if (resumeRest != null) update(resumeRest, remaining < 0 ? "查看引导休息"
+                    : remaining == 0 ? "去确认完成" : "继续引导休息");
             return;
         }
         if (!available) {
@@ -461,18 +479,18 @@ public final class MainActivity extends LocalBreakActivity {
         boolean degraded = health.optBoolean("strongBlockingRequested") && !health.optBoolean("strongBlockingOperational");
         String rest = BreakPlan.rest(prefs().getInt("restDuration", 180));
         String note = grace ? "访问时间结束后恢复限额。"
-                : blocked ? (BreakPlan.standard(prefs()) ? "锁屏或离开所选应用满 " + rest + "，核对后重新计时。"
+                : blocked ? (BreakPlan.standard(prefs()) ? BreakPlan.standardRestHint(rest)
                         : "完成引导休息后，下一轮从零计时。")
                 : seconds == 0 ? "使用所选应用时开始计时。" : "离开所选应用 30 秒后重新计时。";
         update(detail, (degraded ? "基础保护已开启，强阻断暂不可用。" : "") + note);
-        if (!grace) buttonAction("休息 " + rest, this::rest);
+        if (!grace) buttonAction("引导休息 " + rest, this::rest);
     }
 
     @Override void leavingHome() {
         if (today != null) stopWatching();
         rendered = null;
         title = detail = progress = today = comparison = null;
-        primary = toggle = configure = pausedRest = null;
+        primary = toggle = configure = pausedRest = resumeRest = null;
         accessNotice = null;
         main.removeCallbacks(recheckAccess);
         visit++;
@@ -481,17 +499,21 @@ public final class MainActivity extends LocalBreakActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (rendered != null || showProtectionFirst()) showHome();
+        // Android resumes after dispatching an intent. Build the page once, using
+        // the latest preferences, rather than also rebuilding it while paused.
+        homeRequested = rendered != null || showProtectionFirst();
     }
 
     @Override protected void onResume() {
+        int beforeResume = visit;
         super.onResume();
         visible = true;
         triedRestore = false;
         boolean initial = firstResume;
         firstResume = false;
-        if (rendered == null) return;
-        if ((!initial && !busy) || !rendered.equals(screen())) showHome();
+        if (rendered == null && !homeRequested) return;
+        boolean returning = !initial && !busy && beforeResume == visit;
+        if (homeRequested || returning || !screen().equals(rendered)) showHome();
         else {
             if (pausedRest != null) updatePausedRest();
             nextSummary = 0;

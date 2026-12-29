@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -37,7 +38,6 @@ abstract class NativePage extends ComponentActivity {
     static final int PAPER = 0xfff4f7f3;
     ScrollView scroll;
     LinearLayout page;
-    private Bitmap landscape;
     boolean draftChanged;
     boolean savingDraft;
     private AlertDialog discard;
@@ -61,7 +61,7 @@ abstract class NativePage extends ComponentActivity {
 
     void createPage() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(PAPER);
+        // LocalBreakTheme already provides the full-window paper background.
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             androidx.core.graphics.Insets bars = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
@@ -164,16 +164,18 @@ abstract class NativePage extends ComponentActivity {
         return button;
     }
 
-    private RestScene landscapeView() {
-        if (landscape == null) landscape = RestScene.landscape(this);
-        return new RestScene(this, landscape);
-    }
-
     LinearLayout landscapeCard() {
         FrameLayout panel = new FrameLayout(this);
-        panel.setBackground(round(0xff124639, 23));
+        Bitmap image = RestScene.landscape(this);
+        panel.setBackground(round(image == null ? 0xff124639 : Color.TRANSPARENT, 23));
         panel.setClipToOutline(true);
-        panel.addView(landscapeView(), new FrameLayout.LayoutParams(-1, -1));
+        if (image != null) {
+            ImageView background = new ImageView(this);
+            background.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            background.setImageBitmap(image);
+            background.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            panel.addView(background, new FrameLayout.LayoutParams(-1, -1));
+        }
         LinearLayout content = column();
         content.setPadding(dp(18), dp(16), dp(18), dp(16));
         content.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
@@ -184,7 +186,7 @@ abstract class NativePage extends ComponentActivity {
     }
 
     RestScene artwork() {
-        RestScene view = landscapeView();
+        RestScene view = new RestScene(this, RestScene.landscape(this));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(
                 Math.max(100, Math.min(178, getResources().getConfiguration().screenHeightDp / 5))));
         size.topMargin = dp(16);

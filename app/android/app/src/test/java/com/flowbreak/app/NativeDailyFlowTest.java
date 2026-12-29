@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -71,6 +72,41 @@ public class NativeDailyFlowTest {
         assertFalse(ReminderService.enabled(prefs));
     }
 
+    @Test public void returningFromANotificationRebuildsHomeOnceWithCurrentSettings() {
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity home = host.get();
+            View original = find(home.page, "设置使用限额");
+            assertNotNull(original);
+            host.pause();
+            home.onNewIntent(MainActivity.home(home));
+            // Android resumes after delivering the intent. Do not build a stale, hidden page.
+            assertSame(original, find(home.page, "设置使用限额"));
+            prefs.edit().putBoolean(ReminderService.CHOICE, true)
+                    .putStringSet(ReminderService.TARGETS, java.util.Set.of("test.feed"))
+                    .putInt(ReminderService.MINUTES, 10).apply();
+            host.resume();
+            assertNotNull(find(home.page, "检查并恢复提醒"));
+            assertNotNull(find(home.page, "1 个应用 10 分钟 · 只提醒"));
+            assertNull(find(home.page, "设置使用限额"));
+        }
+    }
+
+    @Test public void aHomeIntentFromToolsStillOpensTheRunningReminderOnResume() {
+        prefs.edit().putBoolean(ReminderService.CHOICE, true)
+                .putStringSet(ReminderService.TARGETS, java.util.Set.of("test.feed"))
+                .putInt(ReminderService.MINUTES, 10).apply();
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity home = host.get();
+            tap(home, "设置与工具");
+            host.pause();
+            prefs.edit().putBoolean(ReminderService.ENABLED, true).apply();
+            home.onNewIntent(MainActivity.home(home));
+            host.resume();
+            assertNotNull(find(home.page, "暂停提醒"));
+            assertNull(find(home.page, "后台计时"));
+        }
+    }
+
     @Test public void iqooCanConfigureRemindersButCannotPickBlockingOrRequestOverlay() {
         ShadowBuild.setBrand("iQOO");
         Shadows.shadowOf(context.getSystemService(AppOpsManager.class)).setMode(
@@ -101,6 +137,7 @@ public class NativeDailyFlowTest {
             assertTrue(find(host.get().page, "严格").isSelected());
             tap(host.get(), "标准");
             assertTrue(find(host.get().page, "标准").isSelected());
+            assertNotNull(find(host.get().page, "到点可以休息或收尾。暂停后，锁屏或离开所选应用，持续满 3 分钟。记录完整时会自动重新计时。"));
             assertFalse(prefs.contains(BreakPlan.NATURAL));
         }
     }
@@ -176,6 +213,34 @@ public class NativeDailyFlowTest {
         assertFalse(prefs.getBoolean("serviceConfigured", false));
     }
 
+    @Test public void pausedReminderOpensEditableSettingsWithoutTurningItBackOn() {
+        prefs.edit().putBoolean(ReminderService.CHOICE, true)
+                .putStringSet(ReminderService.TARGETS, java.util.Set.of("test.feed"))
+                .putInt(ReminderService.MINUTES, 5).apply();
+        java.util.Map<String, ?> saved = prefs.getAll();
+        try (var host = Robolectric.buildActivity(MainActivity.class).create()) {
+            MainActivity home = host.get();
+            assertNotNull(find(home.page, "自动提醒已暂停"));
+            assertNull(find(home.page, "检查并恢复保护"));
+            tap(home, "检查并恢复提醒");
+            Intent edit = Shadows.shadowOf(home).getNextStartedActivity();
+            assertEquals(SetupActivity.class.getName(), edit.getComponent().getClassName());
+            assertTrue(edit.getBooleanExtra("reminder", false));
+            try (var draft = Robolectric.buildActivity(SetupActivity.class, edit).create()) {
+                SetupActivity setup = draft.get();
+                assertTrue(find(setup.page, "只提醒").isSelected());
+                assertTrue(find(setup.page, "5 分").isSelected());
+                assertNotNull(find(setup.page, "开启自动提醒"));
+                tap(setup, "标准");
+                assertTrue(find(setup.page, "标准").isSelected());
+                assertNotNull(find(setup.page, "开启保护"));
+                assertNull(Shadows.shadowOf(setup).getNextStartedService());
+            }
+            assertNull(Shadows.shadowOf(home).getNextStartedService());
+            assertEquals(saved, prefs.getAll());
+        }
+    }
+
     private Intent request() {
         return RestEntryActivity.intent(context).putExtra("requestToken", "pending");
     }
@@ -186,6 +251,62 @@ public class NativeDailyFlowTest {
                 .put("restRemainingSeconds", seconds).put("restClockValid", true);
     }
 
+    private void showRestProgress(MainActivity home, JSObject state) {
+        showRestProgress(home, state, true, true, true);
+    }
+
+    private void showRestProgress(MainActivity home, JSObject state,
+            boolean running, boolean usage, boolean overlay) {
+        JSObject permissions = new JSObject().put("hasUsageStats", usage).put("hasOverlay", overlay);
+        JSObject health = new JSObject().put("serviceRuntimeActive", running).put("permissions", permissions);
+        ReflectionHelpers.callInstanceMethod(home, "showProgress",
+                ReflectionHelpers.ClassParameter.from(JSObject.class, state),
+                ReflectionHelpers.ClassParameter.from(JSObject.class, health));
+    }
+
+    @Test public void homeOnlyOffersConfirmationWhenTheGuideCanVerifyIt() {
+        prefs.edit().putLong(FlowForegroundService.PREF_REST_SESSION_ID, 71L)
+                .putString("blockState", "RESTING").putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true).apply();
+        try (var host = Robolectric.buildActivity(MainActivity.class).create()) {
+            MainActivity home = host.get();
+            for (int missing = 0; missing < 3; missing++) {
+                showRestProgress(home, sample(0), missing != 0, missing != 1, missing != 2);
+                assertNull(find(home.page, "去确认完成"));
+                assertNotNull(find(home.page, "引导休息待核对"));
+                assertNotNull(find(home.page, "查看引导休息"));
+            }
+            // A voluntary guide with protection paused needs usage access, not overlay permission.
+            prefs.edit().putBoolean("monitoringEnabled", false).apply();
+            showRestProgress(home, sample(0), true, true, false);
+            assertNotNull(find(home.page, "去确认完成"));
+            assertTrue(MainActivity.hasRest(prefs));
+            assertFalse(MainActivity.wantsProtection(prefs));
+        }
+    }
+
+    @Test public void homeDistinguishesAnActiveGuidedRestFromAnUnverifiedOrElapsedClock() {
+        prefs.edit().putLong(FlowForegroundService.PREF_REST_SESSION_ID, 71L)
+                .putString("blockState", "RESTING").apply();
+        try (var host = Robolectric.buildActivity(MainActivity.class).create()) {
+            MainActivity home = host.get();
+            showRestProgress(home, sample(33));
+            assertNotNull(find(home.page, "0:33"));
+            assertNotNull(find(home.page, "继续引导休息"));
+            showRestProgress(home, sample(0).put("restCancellationPending", true));
+            assertNotNull(find(home.page, "查看引导休息"));
+            assertNull(find(home.page, "去确认完成"));
+            showRestProgress(home, sample(0));
+            assertNotNull(find(home.page, "引导休息到时，待确认"));
+            assertNull(find(home.page, "继续引导休息"));
+            tap(home, "去确认完成");
+            assertEquals(RestEntryActivity.class.getName(),
+                    Shadows.shadowOf(home).getNextStartedActivity().getComponent().getClassName());
+            assertNull(Shadows.shadowOf(home).getNextStartedService());
+            assertTrue(MainActivity.hasRest(prefs));
+        }
+    }
+
     @Test public void restWaitsForTheMatchingTokenALiveOwnerAndCompleteTime() {
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();
@@ -193,6 +314,8 @@ public class NativeDailyFlowTest {
             assertNull(find(rest.page, "确认完成，回到桌面"));
             rest.render(sample(91), true, true, true);
             assertNotNull(find(rest.page, "1:31"));
+            assertNotNull(find(rest.page, "提前结束休息"));
+            assertNotNull(find(rest.page, "返回首页，继续计时"));
             assertNull(find(rest.page, "确认完成，回到桌面"));
             tap(rest, "深呼吸");
             rest.render(sample(58), true, true, true);
@@ -203,6 +326,8 @@ public class NativeDailyFlowTest {
             assertTrue(find(rest.page, "松肩颈").isSelected());
             rest.render(sample(0), false, true, true);
             assertNull(find(rest.page, "确认完成，回到桌面"));
+            assertNull(find(rest.page, "返回首页，继续计时"));
+            assertNotNull(find(rest.page, "返回首页"));
             rest.render(sample(0), true, false, true);
             assertNotNull(find(rest.page, "检查使用情况访问"));
             assertNull(find(rest.page, "确认完成，回到桌面"));
@@ -216,6 +341,8 @@ public class NativeDailyFlowTest {
             rest.render(sample(0), true, true, true);
             assertNotNull(find(rest.page, "确认完成，回到桌面"));
             assertNull(find(rest.page, "深呼吸"));
+            assertNull(find(rest.page, "提前结束休息"));
+            assertNull(find(rest.page, "返回首页，继续计时"));
             assertNull(find(rest.page, "结束本次休息"));
             assertNull(find(rest.page, "返回首页"));
             assertNotNull(find(rest.page, "2 分钟到了"));
@@ -229,8 +356,8 @@ public class NativeDailyFlowTest {
             RestEntryActivity rest = host.get();
             rest.render(sample(0), true, true, true);
             assertNull(find(rest.page, "结束本次休息"));
-            org.robolectric.util.ReflectionHelpers.callInstanceMethod(rest, "retry",
-                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class,
+            ReflectionHelpers.callInstanceMethod(rest, "retry",
+                    ReflectionHelpers.ClassParameter.from(String.class,
                             RestCompletionIntegrityGate.RETRYABLE_MESSAGE));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             rest.render(sample(0), true, true, true);
@@ -260,6 +387,8 @@ public class NativeDailyFlowTest {
                     .put("interruptedRestSessionId", 71L), true, true, true);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertNotNull(find(rest.page, "本次休息中断了"));
+            assertNotNull(find(rest.page, "返回首页"));
+            assertNull(find(rest.page, "返回首页，继续计时"));
             assertNull(find(rest.page, "确认完成，回到桌面"));
             assertNull(find(rest.page, "结束本次休息"));
             assertNull(find(rest.page, "看远处"));
@@ -279,17 +408,19 @@ public class NativeDailyFlowTest {
         android.provider.Settings.Global.putInt(context.getContentResolver(),
                 android.provider.Settings.Global.BOOT_COUNT, 3);
         SharedPreferences.Editor saved = prefs.edit().putBoolean("serviceConfigured", true)
-                .putBoolean("monitoringEnabled", false)
+                .putBoolean("monitoringEnabled", false).putInt("restDuration", 120)
                 .putStringSet(PreferenceUtils.PREF_TARGET_APPS, java.util.Set.of("test.feed"))
                 .putString("blockState", "GRACE").putLong("graceUntil", System.currentTimeMillis() + 60000L);
         new AccessWindowClock(android.os.SystemClock.elapsedRealtime(), 3, 60000L, 216L).write(saved);
         saved.apply();
         try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity home = host.get();
-            assertNull(find(home.page, "开始引导休息"));
+            assertNull(find(home.page, "引导休息 2 分钟"));
             assertNotNull(find(home.page, "访问时间结束后可再开始引导休息。"));
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(62));
-            assertNotNull(find(home.page, "开始引导休息"));
+            assertNotNull(find(home.page, "引导休息 2 分钟"));
+            assertNotNull(find(home.page, "自由休息 2 分钟"));
+            assertNotNull(find(home.page, "检查并恢复保护"));
             assertNull(find(home.page, "访问时间结束后可再开始引导休息。"));
             assertNull(Shadows.shadowOf(home).getNextStartedService());
         }
@@ -300,7 +431,7 @@ public class NativeDailyFlowTest {
             RestEntryActivity rest = host.get();
             rest.render(sample(80).put("restSessionId", 217L), true, true, true);
             tap(rest, "深呼吸");
-            tap(rest, "返回首页");
+            tap(rest, "返回首页，继续计时");
         }
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();
@@ -320,7 +451,7 @@ public class NativeDailyFlowTest {
         try (var host = Robolectric.buildActivity(RestEntryActivity.class, request()).create()) {
             RestEntryActivity rest = host.get();
             rest.render(sample(16), true, true, true);
-            tap(rest, "返回首页");
+            tap(rest, "返回首页，继续计时");
             assertEquals(MainActivity.class.getName(),
                     Shadows.shadowOf(rest).getNextStartedActivity().getComponent().getClassName());
             assertNull(Shadows.shadowOf(rest).getNextStartedService());

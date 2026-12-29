@@ -677,7 +677,8 @@ class Lab:
         restricted = "设置自动提醒" in buttons
         entry = "设置自动提醒" if restricted else "设置使用限额"
         require(buttons.count(entry) == 1 and not (restricted and "设置使用限额" in buttons)
-                and not any(key in buttons for key in ("继续休息", "调整设置", "暂停提醒", "暂停保护")),
+                and not any(key in buttons for key in ("继续休息", "查看引导休息", "继续引导休息", "去确认完成",
+                                                      "调整设置", "暂停提醒", "暂停保护")),
                 "Expected an unconfigured native launcher")
         require(reminder or not restricted, "Blocking is not offered on this image")
         self.tap(pkg, entry)
@@ -773,10 +774,11 @@ class Lab:
                 "Complete the 5 minute trial before checking interruptions")
         clock = self.clock()
         time.sleep(3)
-        # v17 includes the duration and leads with the action, v16 led with "长按".
+        # v18 distinguishes guided and free breaks. Keep older pairs for upgrade checks.
         # Match the enabled pair from one version, not arbitrary partial text.
         buttons = {node[0] for node in self.controls(pkg)}
-        supported = [("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 2 分钟休息"),
+        supported = [("紧急使用 5 分钟 · 长按 10 秒，每日一次", "引导休息 2 分钟"),
+                     ("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 2 分钟休息"),
                      ("长按 10 秒紧急使用 · 每日一次", "开始休息")]
         choices = [(hold, start) for hold, start in supported if {hold, start} <= buttons]
         require(len(choices) == 1, "No unique pair of blocker actions")

@@ -39,6 +39,33 @@ public class LocalBreakActivityTest {
         }
     }
 
+    @Implements(value = RestGuide.class, isInAndroidSdk = false)
+    public static class Cue {
+        static int calls;
+        @Implementation protected static void vibrate(Context context) { calls++; }
+    }
+
+    @Test @Config(shadows = Cue.class)
+    public void freeBreakOnlyVibratesOnTheTimerPageWhenTheTimeRunsOut() {
+        Cue.calls = 0;
+        prefs.edit().putBoolean(BreakPlan.CUE, true).apply();
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            View root = host.get().findViewById(android.R.id.content);
+            var ui = Shadows.shadowOf(android.os.Looper.getMainLooper());
+            find(root, "自由休息 2 分钟").performClick();
+            find(root, "返回首页，继续计时").performClick();
+            ui.idleFor(java.time.Duration.ofSeconds(121));
+            find(root, "自由休息已到时，查看结果").performClick();
+            assertEquals("Opening the result must not play a late cue", 0, Cue.calls);
+            find(root, "返回").performClick();
+            find(root, "自由休息 2 分钟").performClick();
+            ui.idleFor(java.time.Duration.ofSeconds(121));
+            assertEquals(1, Cue.calls);
+            host.pause().stop().restart().start().resume();
+            assertEquals(1, Cue.calls);
+        }
+    }
+
     private Context context;
     private SharedPreferences prefs;
 
@@ -91,7 +118,7 @@ public class LocalBreakActivityTest {
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
             assertNotNull(find(root, "仍然打开"));
             find(root, "留在首页").performClick();
-            assertNotNull(find(root, "休息 2 分钟"));
+            assertNotNull(find(root, "自由休息 2 分钟"));
             openTools(root);
             find(root, "更多功能与备份").performClick();
             host.getOnBackPressedDispatcher().onBackPressed();
@@ -214,9 +241,9 @@ public class LocalBreakActivityTest {
             find(root, "更多功能与备份").performClick();
             find(root, "打开扩展功能").performClick();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(21));
-            find(root, "休息 2 分钟").performClick();
+            find(root, "自由休息 2 分钟").performClick();
             Startup.complete.accept(true);
-            assertNotNull(find(root, "结束计时"));
+            assertNotNull(find(root, "提前结束休息"));
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
             assertFalse(prefs.contains(LocalBreakActivity.FULL_MODE));
         }
@@ -360,9 +387,11 @@ public class LocalBreakActivityTest {
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
             assertNull(Shadows.shadowOf(host).getNextStartedService());
             View root = host.findViewById(android.R.id.content);
-            find(root, "设置使用限额").performClick();
-            assertEquals(SetupActivity.class.getName(),
-                    Shadows.shadowOf(host).getNextStartedActivity().getComponent().getClassName());
+            find(root, "检查并恢复保护").performClick();
+            Intent edit = Shadows.shadowOf(host).getNextStartedActivity();
+            assertEquals(SetupActivity.class.getName(), edit.getComponent().getClassName());
+            assertFalse(edit.getBooleanExtra("reminder", true));
+            assertNull(Shadows.shadowOf(host).getNextStartedService());
             assertEquals(saved, prefs.getAll());
             assertEquals(0, Startup.calls);
         }
@@ -376,7 +405,7 @@ public class LocalBreakActivityTest {
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity host = activity.get();
             View root = host.findViewById(android.R.id.content);
-            assertNotNull(find(root, "继续休息"));
+            assertNotNull(find(root, "查看引导休息"));
             assertNull(find(root, "设置使用限额"));
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
         }
@@ -407,9 +436,9 @@ public class LocalBreakActivityTest {
             assertNotNull(find(root, "设置自动提醒"));
             assertNull(find(root, "设置使用限额"));
             find(root, "5 分钟").performClick();
-            find(root, "休息 5 分钟").performClick();
+            find(root, "自由休息 5 分钟").performClick();
             assertNull(find(root, "更多功能与备份"));
-            find(root, "结束计时").performClick();
+            find(root, "提前结束休息").performClick();
             openTools(root);
             assertNotNull(find(root, "检查后台计时"));
             assertEquals(before, prefs.getAll());
@@ -440,7 +469,7 @@ public class LocalBreakActivityTest {
             assertNull(next.getData());
             assertNull(next.getExtras());
             find(root, "返回").performClick();
-            assertNotNull(find(root, "休息 2 分钟"));
+            assertNotNull(find(root, "自由休息 2 分钟"));
             assertNull(Shadows.shadowOf(launcher).getNextStartedService());
             assertTrue(prefs.getAll().isEmpty());
         }
@@ -454,7 +483,7 @@ public class LocalBreakActivityTest {
             View root = host.findViewById(android.R.id.content);
             assertNotNull(find(root, "关闭"));
             assertNull(find(root, "更多功能与备份"));
-            assertNotNull(find(root, "休息 2 分钟"));
+            assertNotNull(find(root, "自由休息 2 分钟"));
             assertNull(Shadows.shadowOf(host).getNextStartedService());
         }
     }
@@ -506,7 +535,7 @@ public class LocalBreakActivityTest {
             }
             try (var fresh = Robolectric.buildActivity(LocalBreakActivity.class, next).setup()) {
                 View root = fresh.get().findViewById(android.R.id.content);
-                assertNotNull(find(root, "结束计时"));
+                assertNotNull(find(root, "提前结束休息"));
                 assertNull(find(root, "记下这次自由休息"));
                 LocalBreakTimer current = new LocalBreakTimer(prefs, 7, SystemClock.elapsedRealtime());
                 assertEquals(120L, current.secondsLeft(SystemClock.elapsedRealtime()));
@@ -516,6 +545,16 @@ public class LocalBreakActivityTest {
                 oldEnd.performClick();
                 assertTrue(current.ownsClock(SystemClock.elapsedRealtime()));
                 assertFalse(ReminderService.canStartBreak("next"));
+                find(root, "深呼吸").performClick();
+                find(root, "返回首页，继续计时").performClick();
+                Intent result = Shadows.shadowOf(fresh.get()).getNextStartedActivity();
+                assertEquals(MainActivity.class.getName(), result.getComponent().getClassName());
+                try (var launcher = Robolectric.buildActivity(MainActivity.class, result).create()) {
+                    View home = launcher.get().findViewById(android.R.id.content);
+                    find(home, "继续自由休息").performClick();
+                    assertTrue(find(home, "深呼吸").isSelected());
+                    assertTrue(current.ownsClock(SystemClock.elapsedRealtime()));
+                }
             }
         } finally { instance.destroy(); }
     }
@@ -531,11 +570,54 @@ public class LocalBreakActivityTest {
         assertEquals(59, second.secondsLeft(122_000));
     }
 
+    @Test public void protectedHomeKeepsAnIndependentFreeBreakUntilTheUserDismissesItsResult() {
+        Settings.Global.putInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, 7);
+        prefs.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true)
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, java.util.Set.of("test.feed")).apply();
+        try (var activity = Robolectric.buildActivity(MainActivity.class).create()) {
+            MainActivity home = activity.get();
+            View root = home.findViewById(android.R.id.content);
+            openTools(root);
+            find(root, "自由休息 2 分钟").performClick();
+            find(root, "深呼吸").performClick();
+            find(root, "返回首页，继续计时").performClick();
+            assertNotNull(find(root, "暂停保护"));
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(30));
+            find(root, "继续自由休息").performClick();
+            assertTrue(find(root, "深呼吸").isSelected());
+            find(root, "返回首页，继续计时").performClick();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(90));
+            find(root, "自由休息已到时，查看结果").performClick();
+            assertNotNull(find(root, "记下这次自由休息"));
+            assertNull(find(root, "返回首页，继续计时"));
+            assertNull(find(root, "提前结束休息"));
+            assertNull(find(root, "确认完成，回到桌面"));
+            find(root, "返回").performClick();
+            assertNull(find(root, "自由休息已到时，查看结果"));
+            assertTrue(MainActivity.wantsProtection(prefs));
+            assertFalse(MainActivity.hasRest(prefs));
+            assertFalse(prefs.contains("graceUntil"));
+            assertNull(Shadows.shadowOf(home).getNextStartedService());
+        }
+    }
+
+    @Test public void standaloneTimerReturnsToItsOwnToolsAndKeepsCounting() {
+        try (var host = Robolectric.buildActivity(LocalBreakActivity.class).setup()) {
+            View root = host.get().findViewById(android.R.id.content);
+            find(root, "自由休息 2 分钟").performClick();
+            assertNull(find(root, "返回首页，继续计时"));
+            find(root, "返回，继续计时").performClick();
+            assertNotNull(find(root, "继续自由休息"));
+            assertNotNull(find(root, "返回 FlowBreak"));
+            assertNull(Shadows.shadowOf(host.get()).getNextStartedActivity());
+        }
+    }
+
     @Test public void recordingIsOptInAfterTheLocalTimerAndNeverRewardsOrOpensTheBrowser() {
         try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity home = activity.get();
             View root = home.findViewById(android.R.id.content);
-            find(root, "休息 2 分钟").performClick();
+            find(root, "自由休息 2 分钟").performClick();
             assertNull(find(root, "记下这次自由休息"));
             find(root, "深呼吸").performClick();
             assertTrue(find(root, "深呼吸").isSelected());
@@ -563,13 +645,13 @@ public class LocalBreakActivityTest {
                 find(root, tool).performClick();
                 assertTrue(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
                 host.getOnBackPressedDispatcher().onBackPressed();
-                assertNotNull(find(root, "休息 2 分钟"));
+                assertNotNull(find(root, "自由休息 2 分钟"));
                 assertFalse(host.isFinishing());
                 assertFalse(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
             }
-            find(root, "休息 2 分钟").performClick();
+            find(root, "自由休息 2 分钟").performClick();
             assertFalse(host.getOnBackPressedDispatcher().hasEnabledCallbacks());
-            assertNotNull(find(root, "结束计时"));
+            assertNotNull(find(root, "提前结束休息"));
             assertNull(Shadows.shadowOf(host).getNextStartedService());
             assertNull(Shadows.shadowOf(host).getNextStartedActivity());
         }

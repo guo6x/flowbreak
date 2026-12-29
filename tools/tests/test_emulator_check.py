@@ -14,7 +14,8 @@ import emulator_check as lab
 class LabTest(unittest.TestCase):
     @patch("emulator_check.time.sleep")
     def test_interruption_uses_only_the_matching_blocker_actions(self, _sleep):
-        for hold, start in [("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 2 分钟休息"),
+        for hold, start in [("紧急使用 5 分钟 · 长按 10 秒，每日一次", "引导休息 2 分钟"),
+                            ("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 2 分钟休息"),
                             ("长按 10 秒紧急使用 · 每日一次", "开始休息")]:
             device = Mock()
             blocked = dict(blockState="BLOCKED", restDuration=120)
@@ -28,7 +29,10 @@ class LabTest(unittest.TestCase):
 
     @patch("emulator_check.time.sleep")
     def test_interruption_rejects_a_stale_or_incomplete_blocker(self, _sleep):
-        for labels in [("开始 2 分钟休息",), ("长按 10 秒紧急使用 · 每日一次", "开始 2 分钟休息"),
+        for labels in [("引导休息 2 分钟",), ("长按 10 秒紧急使用 · 每日一次", "引导休息 2 分钟"),
+                       ("紧急使用 5 分钟 · 长按 10 秒，每日一次", "引导休息 2 分钟", "开始 2 分钟休息"),
+                       ("紧急使用 5 分钟 · 长按 10 秒，每日一次", "自由休息 2 分钟"),
+                       ("开始 2 分钟休息",), ("长按 10 秒紧急使用 · 每日一次", "开始 2 分钟休息"),
                        ("紧急使用 5 分钟 · 长按 10 秒，每日一次", "开始 3 分钟休息")]:
             device = Mock()
             device.sample.return_value = dict(blockState="BLOCKED", restDuration=120)

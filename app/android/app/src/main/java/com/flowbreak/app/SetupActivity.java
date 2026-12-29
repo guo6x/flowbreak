@@ -187,9 +187,9 @@ public final class SetupActivity extends NativePage {
         String duration = BreakPlan.rest(rest);
         modeDescription.setText(quiet
                 ? (restricted ? "这台设备支持自动提醒，暂不拦截。后台受限时通知可能延迟。"
-                        : "温和提醒，只发通知，不拦截。") + "可从通知直接开始休息。"
-                : standard ? "到点可以休息或收尾。暂停后，锁屏或离开所选应用 " + duration + "，记录完整就重新计时。"
-                : "到点可以休息或收尾。暂停后需开始 " + duration + "引导休息，并在结束时确认。");
+                        : "温和提醒，只发通知，不拦截。") + "可从通知直接开始自由休息。"
+                : standard ? "到点可以休息或收尾。暂停后，" + BreakPlan.standardRestHint(duration)
+                : "到点可以休息或收尾。暂停后需引导休息 " + duration + "，到时确认完成。");
     }
 
     private void changeMode(int index) {
