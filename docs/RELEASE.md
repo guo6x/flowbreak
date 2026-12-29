@@ -4,7 +4,7 @@
 
 ## 当前状态与试用边界
 
-**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 16 版把设置限额、引导休息、本机记录和只提醒放到原生界面。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-16-版)和[机型说明](OEM_COMPATIBILITY.md)。只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
+**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 17 版用分层提醒和主动休息降低连续刷屏，新增标准模式自然休息和分项本机记录。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-17-版)和[机型说明](OEM_COMPATIBILITY.md)。只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
 
 - 负责人已取消固定 24 小时验收：`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。采用日常反馈，不设置最低使用时长，也不要求提供日常 Redmi；历史 NOT_EXECUTED 不改成 PASS。
 - Gate F 仍 **FAIL / NOT_CLOSED**，Gate G/H/I 仍 **PENDING**。取消时长要求不关闭真实缺陷，也不授权正式发布。
@@ -16,7 +16,7 @@
 ### 安装前的最小核对
 
 - Play 包名为 `com.flowbreak.app`，Domestic 为 `com.flowbreak.app.cn`；分发时说明渠道，不能把同名图标当作同一应用身份。
-- 本轮工程试用 `versionCode=16`，版本名使用 `trial-native-` 加应用源码短 SHA。检查 [交付清单](TESTING.md#本轮本地工件与可安装交付) 里的证书和哈希。PR 自动化生成的 unsigned 产物使用 CI 版本规则，不能拿来更新试用包。
+- 本轮工程试用 `versionCode=17`，版本名 `trial-pause-85ffffb`，来自[应用源码 85ffffb](https://github.com/guo6x/flowbreak/commit/85ffffbe3440cf942c4ca6d742bd5b80e7f01114)。检查[交付清单](TESTING.md#第-17-版交付包)里的证书和哈希。文档提交和 CI 未签名工件有独立来源。
 - 工程试用更新也须同证书、合法版本和正确来源；安装冲突交由负责人处理，不要求试用者卸载既有应用或冒险清除数据。
 - 使用换机备份前先保留原设备数据。导入只支持本版备份和结构完整、范围合规的旧版 Android 完整导出。导入后核对应用与授权，再手动开启保护。系统权限、强阻断和访问窗口不随备份迁移。
 
@@ -40,7 +40,7 @@
 
 - A 覆盖前端、品牌、UI smoke、Provenance、Release policy、隐私静态检查、签名安全回归，模拟器工具离线测试，以及双渠道 JVM/Lint/Debug/unsigned Release、Room schema drift、R8 mapping。
 - CI 仅组装 `assemblePlayDebugAndroidTest` 与 `assembleDomesticDebugAndroidTest`，不执行 connected instrumentation。另行运行[独立模拟器检查](EMULATOR_LAB.md)。设备证据按安装包来源、系统和场景分别记录。
-- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[源码绑定检查](TESTING.md#源码绑定检查)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/pull/29/checks) 日志。
+- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[第 17 版工程复核](TESTING.md#第-17-版工程复核)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/pull/29/checks) 日志。
 - 最终推送 HEAD 必须核对自身 [PR #29 checks](https://github.com/guo6x/flowbreak/pull/29/checks) 与 artifact；旧绿色 Run、文档-only 父提交或相同运行时代码都不能替代当前 HEAD 的 CI。
 - B 的历史 Redmi R1–R4 关闭了当时指定的 FB-P1-01/02/03、FB-P2-01；不表示新候选、全部 P1/P2 或所有机型已通过。原始设备事实和后续偏差见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。
 
@@ -73,6 +73,7 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 ## Gate F — Protection Integrity 与核心复验：FAIL
 
 - Issue #28 / `FB-P1-08` 是支持范围内发布阻塞项。历史真实设备显示 Bilibili 前台约 33 秒时 REST 页仍倒计时，但缺少同期原生状态、tick、分类器和取消判定证据，根因仍 UNDETERMINED。
+- 第 17 版将「确认休息」和「发放临时访问」分开。引导确认后应为 IDLE，连续用时清零，普通休息不再生成 GRACE。只有标准允许凭完整证据认可自然休息。已在 [Android 13 模拟器](TESTING.md#第-17-版在-android-13-的两次选择)核对主动休息、选择收尾和标准模式自然休息，在 [Android 11 模拟器](TESTING.md#第-17-版在-android-11-的覆盖升级与严格模式)核对严格模式中断和重新确认。仍须观察真实设备中断、覆盖及同轮结果。以下旧版本的十分钟访问仅描述当时行为。
 - 第 16 版交付包在 [Android 11 上从第 15 版升级](TESTING.md#第-16-版交付包复测)后观察到两级提醒、阻断、中断不放行和新一轮手动确认后获得十分钟。中间包在 Android 16 模拟器完成[原生提醒、阻断、休息中断和单次放行](TESTING.md#原生保护和休息)。[品牌判断模拟](TESTING.md#第-16-版-vivo-与-iqoo-自动提醒)覆盖有无记录的长停顿。没有 OriginOS 云真机验收，不能据此放开 vivo / iQOO 拦截或关闭 Redmi 失败。
 - [第 15 版自然计时](TESTING.md#自然计时和单次放行)在 Android 16 模拟器覆盖两次提醒、阻断、重试、归零确认及跨访问截止点的计时。撤销使用情况访问后即使服务仍在，首页仍显示降级。恢复授权后重新计时，手动暂停后服务退出。
 - [第 15 版人工停顿复查](TESTING.md#android-13-人工停顿复查)中，模拟器上恢复执行后补回可核对的累计用时，休息中断场景没有误放行。没有证据表明在系统不给执行时间时能准时提醒。另见[启动与快退](TESTING.md#第-15-版启动耗时)，保留 Android 13 长帧风险。
@@ -90,6 +91,8 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 | --- | --- | --- |
 | 跨机器签名恢复 | `CROSS_MACHINE_SIGNING_RECOVERY=NOT_YET_TESTED` | 在真正独立、获授权环境恢复原最终身份，并核对两渠道公开证书与 policy；原笔记本恢复仍未测 |
 | 真实版本升级 | `TRUE_VERSION_UPGRADE=NOT_TESTED_NO_VALID_LOWER_FINAL_SIGNED_BUILD` | 实际较低版本、同一最终证书产物升级到较高版本，核对数据与持久状态；不得私造“正式低版本”充数 |
+
+使用 Android Debug 证书从第 16 版[原位升级到第 17 版](TESTING.md#第-17-版在-android-11-的覆盖升级与严格模式)。Android 11 模拟器保留了国内版已开启的保护与严格规则，Play 版保留已暂停的只提醒。另测[同机跨渠道文件恢复](TESTING.md#第-17-版的备份和恢复)。这些检查不能代替生产签名升级与换机恢复。
 
 第 16 版中间包在 Android 13 模拟器做了[第 15 → 16 版双渠道覆盖升级](TESTING.md#第-16-版升级与-android-13)。国内版暂停意图、已有配置和记录保留，Play 保持未配置。[最终包](TESTING.md#第-16-版交付包复测)在 Android 13 从第 15 版两渠道均未配置时覆盖安装，核对设置、提醒和暂停。在 Android 11 另从国内版已开启、Play 未配置时覆盖，国内版保留原 11 项状态和 40 秒历史，启动后继续保护。只覆盖同机、同 Debug 证书。
 
@@ -134,6 +137,8 @@ Android 16（API 36）模拟器验证了两渠道的 3 → 4 → 5、5 → 6、6
 
 第 14 版两个渠道分别在模拟器首次打开时有归在应用 UID 下的收发计数，见[运行时记录](TESTING.md#双渠道运行时观察)和 [#40](https://github.com/guo6x/flowbreak/issues/40)。第 15 版试用包 `99e9db2` 在新系统上先打开 Play 版完整功能时，被计入 2,865,062 字节接收量和 18,977 字节发送量。另换顺序的独立系统未见两渠道收发。第三台断网进入完整功能、联网重开后，国内版被计入接收 2,860,966 字节、发送 17,562 字节。两个中间包在完整功能也各有一次非零计数。第 15 版增加 `ACCESS_NETWORK_STATE` 普通权限供计费提醒，继续拒绝 `INTERNET`。分开核对[原生入口与完整功能](TESTING.md#第-15-版首次流量)。商店申报前要核清来源与适用范围，不能据静态无联网权限填写运行时结论。
 
+第 17 版仍将日常功能和扩展分开。原生入口计数不能排除扩展和系统组件的流量。实际样本见[本轮记录](TESTING.md#第-17-版)。
+
 第 16 版新装、升级、日常设置及提醒/拦截路径不再主动准备内核。进入扩展需另行确认，系统读数只反映本应用 UID 上的累计收发。[两次轮换渠道先后顺序的对照](TESTING.md#第-16-版首次流量)中，原生窗口两渠道均未观察到收发量，首次确认扩展的渠道分别记录约 2.87 MB 和 2.86 MB 接收量。[最终包与独立字体实验](TESTING.md#第-16-版扩展流量与独立字体对照)分别复现 2,867,756 和 2,864,741 字节接收量。有系统字体服务参与的证据，通信内容和目的地待核，不能宣称零流量。检查两个 `specialUse` 服务及子用途，按渠道分别复核实际安装集、权限和用户提示。
 
 实际材料入口：[Gate H 准备核对表](compliance/GATE_H_READINESS_20261012.md)、[国内渠道办理指南](compliance/DOMESTIC_PUBLISHING_GUIDE.md)、[政策草稿](compliance/PRIVACY_PUBLICATION_DRAFT.md)、[商店文案草稿](compliance/STORE_CONTENT_DRAFT.md)、[网络与 SDK 静态审计](compliance/NETWORK_SDK_STATIC_AUDIT_20261012.md)。无最终发行人/包/账号确认时不代填提交、不付费、不虚构资质。
@@ -149,6 +154,6 @@ Android 16（API 36）模拟器验证了两渠道的 3 → 4 → 5、5 → 6、6
 
 1. 核对当前精确 HEAD 的 CI、工件来源、版本/渠道、签名与校验和；不得复用历史绿色记录认证新 HEAD。
 2. 确认 KNOWN_ISSUES 中支持范围内 release-blocking 问题已按证据处理；非阻塞风险、未测机型和实验性微信视频号能力如实披露。
-3. 保留提醒与拦截模式的产品规则：80/100/120%，30 秒 reset 只适用于 pre-BLOCKED；BLOCKED sticky 只能经正式休息、合法紧急使用或明确监控/配置生命周期转换退出。不恢复已移除的定时提醒要求。 只提醒按所选连续用时发一次通知，单独复验，不参与放行判断。
+3. 标准和严格都检查 80% 感知、100% 选择和 120% 暂停。普通 30 秒重置只适用于暂停前。暂停后，标准可在整段自然休息有依据时重置，严格要求确认引导完成。另核对合法紧急使用、主动停用和配置转换。只提醒按所选连续用时发一次通知，进入自由休息不得改变保护状态。
 4. 当前 Gate F FAIL、G/H/I PENDING，不能正式发布；常规工程合并单独决策，不等于设备或发布验收。工程试用包与最终生产发行物必须分开标识。
 5. 同批汇总代码/文档/材料/反馈及外部依赖后普通推送；是否合并、正式签名、创建 tag、商店提交分别遵守授权，不由清理任务自动触发。
