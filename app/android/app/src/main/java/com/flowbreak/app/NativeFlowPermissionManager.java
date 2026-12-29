@@ -1,6 +1,7 @@
 package com.flowbreak.app;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -30,9 +31,9 @@ public final class NativeFlowPermissionManager {
             "UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING";
     public static final String UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING_MESSAGE =
             UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING
-                    + "：当前版本暂不支持在此设备上开启保护。"
+                    + "：当前版本暂不支持在此设备上开启拦截。"
                     + "系统后台限制可能导致连续计时停止。"
-                    + "为避免显示已保护但实际失效，FlowBreak 暂时不会在此设备上启动保护。";
+                    + "为避免显示已保护但实际失效，FlowBreak 暂时不会在此设备上启动拦截。";
     public static final String BACKGROUND_STABILITY_REQUIRED_MESSAGE =
             "请先开启电池优化豁免，否则 vivo/iQOO 可能冻结后台保护服务";
 
@@ -42,7 +43,7 @@ public final class NativeFlowPermissionManager {
         this.context = context.getApplicationContext();
     }
 
-    /** 与原 NativeFlowPlugin.permissionState() 字段、顺序、语义完全一致。 */
+    /** 保留原权限字段；系统后台限制仅作可选诊断，不改变核心权限门禁。 */
     public JSObject permissionState() {
         JSObject result = new JSObject();
         boolean usage = hasUsageStats();
@@ -56,16 +57,34 @@ public final class NativeFlowPermissionManager {
         result.put("hasUsageStats", usage);
         result.put("hasOverlay", overlay);
         result.put("isIgnoringBattery", battery);
+        result.put("backgroundRestriction", backgroundRestriction());
         result.put("hasNotification", notification);
         result.put("hasAccessibility", hasAccessibility());
         result.put("isDomestic", "domestic".equals(BuildConfig.CHANNEL));
         result.put("channel", BuildConfig.CHANNEL);
         result.put("manufacturer", Build.MANUFACTURER == null
                 ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT));
-        boolean unsupported = requiresUnsupportedOemFailClosed(Build.MANUFACTURER);
+        boolean unsupported = isUnsupportedDevice();
         result.put("unsupportedDevice", unsupported);
         result.put("protectionRuntimeAvailable", !unsupported);
         return result;
+    }
+
+    /**
+     * Standard Android restriction state, not proof of an OEM keep-alive grant.
+     * Unsupported APIs and unreadable state remain explicitly unknown.
+     */
+    public String backgroundRestriction() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return "unknown";
+        try {
+            ActivityManager activityManager = (ActivityManager) context.getSystemService(
+                    Context.ACTIVITY_SERVICE
+            );
+            if (activityManager == null) return "unknown";
+            return activityManager.isBackgroundRestricted() ? "restricted" : "not_restricted";
+        } catch (RuntimeException ignored) {
+            return "unknown";
+        }
     }
 
     /** Returns the current Usage Access app-op without requiring JSObject parsing. */
@@ -117,24 +136,29 @@ public final class NativeFlowPermissionManager {
         return !requiresUnsupportedOemFailClosed(manufacturer);
     }
 
+    /** Some ROMs report the selling brand separately from the manufacturer. */
+    static boolean isUnsupportedDevice() {
+        return requiresUnsupportedOemFailClosed(Build.MANUFACTURER)
+                || requiresUnsupportedOemFailClosed(Build.BRAND);
+    }
+
     /**
      * Device evidence currently covers vivo/iQOO only. Keep this allowlist
      * narrow until another OEM has the same observed freezer failure.
      */
     public static boolean requiresBackgroundStability(String manufacturer) {
-        String normalized = manufacturer == null ? "" : manufacturer.trim().toLowerCase(Locale.ROOT);
-        return normalized.contains("vivo") || normalized.contains("iqoo");
+        return requiresUnsupportedOemFailClosed(manufacturer);
     }
 
     /** Whether this device can safely run continuous foreground monitoring. */
     public boolean isBackgroundStabilitySatisfied() {
-        if (!requiresBackgroundStability(Build.MANUFACTURER)) return true;
+        if (!isUnsupportedDevice()) return true;
         return permissionState().optBoolean("isIgnoringBattery", false);
     }
 
     /** Whether protection may truthfully be presented as runtime-available. */
     public boolean isProtectionRuntimeAvailable() {
-        return isProtectionRuntimeAvailable(Build.MANUFACTURER);
+        return !isUnsupportedDevice();
     }
 
     public Intent usageStatsSettingsIntent() {
@@ -181,6 +205,11 @@ public final class NativeFlowPermissionManager {
         );
         detail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return detail;
+    }
+
+    /** OEM-specific and app-detail pages can both be absent/restricted. */
+    public Intent generalSettingsFallbackIntent() {
+        return withNewTask(new Intent(Settings.ACTION_SETTINGS));
     }
 
     public boolean isAccessibilityEnabled() {

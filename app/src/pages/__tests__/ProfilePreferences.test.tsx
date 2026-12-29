@@ -4,7 +4,7 @@ import { BrowserRouter } from "react-router";
 import ProfilePreferences from "../ProfilePreferences";
 import { useStore } from "../../hooks/useStore";
 import { NativeFlow } from "../../backend/nativeFlow";
-import { themeGlows } from "../rest-mode/themeData";
+import Landscape from "../../components/Landscape";
 
 const mockNavigate = vi.fn();
 
@@ -72,6 +72,15 @@ describe("ProfilePreferences", () => {
     expect(useStore.getState().profile.name).toBe("新昵称");
   });
 
+  it('昵称含不可见方向控制符时提示修改，避免生成不能恢复的备份', () => {
+    renderProfilePreferences();
+    fireEvent.change(screen.getByRole('textbox', { name: '昵称' }), { target: { value: '昵称\u202e' } });
+    fireEvent.click(screen.getByText('保存'));
+    expect(screen.getByRole('alert')).toHaveTextContent('昵称');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(useStore.getState().profile.name).toBe('测试用户');
+  });
+
   it("修改每日目标Store更新", () => {
     renderProfilePreferences();
     fireEvent.click(screen.getByText("2小时"));
@@ -81,8 +90,8 @@ describe("ProfilePreferences", () => {
 
   it("修改背景Store更新", () => {
     renderProfilePreferences();
-    const bgBtns = screen.getAllByText(/森林|海洋|山脉|花园|日落/);
-    fireEvent.click(bgBtns[1]);
+    expect(screen.getByRole("group", { name: "休息背景" })).toHaveAccessibleDescription(/仅用于扩展功能/);
+    fireEvent.click(screen.getByRole("button", { name: "海洋" }));
     fireEvent.click(screen.getByText("保存"));
     expect(useStore.getState().profile.selectedBackground).toBe(1);
   });
@@ -92,6 +101,18 @@ describe("ProfilePreferences", () => {
     fireEvent.click(screen.getByText("上班族"));
     fireEvent.click(screen.getByText("保存"));
     expect(useStore.getState().profile.type).toBe("worker");
+  });
+
+  it("有修改时返回先确认，继续编辑保留昵称草稿", () => {
+    renderProfilePreferences();
+    const input = screen.getByPlaceholderText("FlowBreak 用户");
+    fireEvent.change(input, { target: { value: "草稿" } });
+    fireEvent.click(screen.getByLabelText("返回个人中心"));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect(input).toHaveValue("草稿");
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(useStore.getState().profile.name).toBe("测试用户");
   });
 
   it("保存后返回Profile", () => {
@@ -150,11 +171,26 @@ describe("ProfilePreferences", () => {
     expect(screen.getByText(/每日参考目标，不会触发额外阻断/)).toBeInTheDocument();
   });
 
-  it("背景选择预览使用实际休息主题而不是独立旧色板", () => {
+  it("五套预览和休息页取自相同的本地插图，缩略图保留右侧主体", () => {
     renderProfilePreferences();
     ["森林", "海洋", "山脉", "花园", "日落"].forEach((name, index) => {
-      const preview = screen.getByRole("button", { name }).querySelector<HTMLElement>("div[aria-hidden='true']");
-      expect(preview?.style.background).toBe(themeGlows[index].baseBg);
+      const preview = screen.getByRole("button", { name }).querySelector("img.landscape");
+      const scene = render(<Landscape theme={index} />);
+      const full = scene.container.querySelector("img.landscape");
+      expect(preview).toHaveAttribute("src", `/scenes/${index}-small.webp`);
+      expect(preview).toHaveStyle({ objectPosition: "right center" });
+      expect(full).toHaveAttribute("src", `/scenes/${index}.webp`);
+      expect(full).toHaveAttribute("alt", "");
+      expect(full).toHaveStyle({ objectPosition: "center" });
+      scene.unmount();
     });
+  });
+
+  it("失效的背景编号回到森林，不请求未知路径", () => {
+    const { container, rerender } = render(<Landscape theme={-1} />);
+    for (const theme of [-1, 5, 0.5, NaN]) {
+      rerender(<Landscape theme={theme} />);
+      expect(container.querySelector("img")).toHaveAttribute("src", "/scenes/0.webp");
+    }
   });
 });

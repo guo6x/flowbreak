@@ -6,33 +6,25 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.os.Handler;
 import android.provider.Settings;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * 悬浮层控制器，封装 blocker 全屏层、warning 顶部浮条、grace 底部倒计时条。
- *
- * 从 FlowForegroundService 抽取，保持原有：
- * - 所有颜色、字号、padding、文案
- * - TYPE_APPLICATION_OVERLAY 和旧版本 TYPE_PHONE
- * - LayoutParams flags
- * - warning 顶部 y=40dp，grace 底部 y=40dp
- * - warning 相同 level 不重建，level 变化时先 dismiss
- * - grace 已存在时只更新文字
+ * 悬浮层控制器。80% 只显示时间，100% 提供可点选的收尾卡片。
+ * 同一轮内每个提醒只出现一次，选择收尾不会延长时间。
+ * 访问窗口倒计时仅用于紧急使用和旧版本已获得的窗口。
  * - 无 overlay 权限时打开 BlockActivity
  * - addView 失败时 fallback
- * - 紧急长按 10 秒 Runnable
- * - 紧急长按顺序：tryUnlock → log → machine.emergencyUnlock → persistState → dismiss
+ * - 紧急长按 10 秒，用户松开时取消
+ * - 紧急长按由 Service 异步确认；结果仅作用于发起请求的 blocker generation
  *
  * 控制器不持有 Service 或 Activity，通过 Callbacks 回调业务。
  */
@@ -45,11 +37,19 @@ public final class FlowOverlayController {
     private final Callbacks callbacks;
 
     private volatile View blockerView;
+    private volatile boolean blockerAttached;
+    private volatile TextView blockerEmergencyAction;
+    private static final long WARNING_DURATION_MS = 6_000L;
     private volatile View warningBar;
     private volatile int warningBarLevel; // 0=无, 1=80%, 2=100%
-    private volatile View graceCountdownBar;
-    private volatile TextView graceCountdownText;
-    private volatile Runnable emergencyRunnable;
+    private String lastPrompt = "";
+    private int lastLevel;
+    private static final long CHOICE_DURATION_MS = 20_000L;
+    private static final long GRACE_COUNTDOWN_MS = 120_000L;
+    private TextView graceCountdownBar;
+    private long graceCountdownUntil;
+    private volatile long pendingEmergencyUnlockId;
+    private long nextEmergencyUnlockId;
 
     /**
      * 每个异步 overlay 都有独立的 generation。dismiss* 即使在 show Runnable
@@ -62,9 +62,12 @@ public final class FlowOverlayController {
     public interface Callbacks {
         /** 用户点击"开始休息"。 */
         void onStartRest();
+        default void onEarlyRest(String key) {}
+        default boolean canOffer(int level, String key) { return true; }
+        default void onPromptVisible(int level, String key) {}
 
-        /** 紧急长按 10 秒触发。由 Service 执行 tryUnlock、log、machine.emergencyUnlock、persistState，返回是否成功。 */
-        boolean onEmergencyLongPress();
+        /** 紧急长按 10 秒触发；结果异步返回，避免阻塞主线程等待 monitor worker。 */
+        void onEmergencyLongPress(EmergencyUnlockCompletion completion);
 
         /** 紧急长按失败时发送通知。 */
         void onEmergencyExhausted();
@@ -79,6 +82,10 @@ public final class FlowOverlayController {
         boolean allowEmergencyUnlock();
     }
 
+    public interface EmergencyUnlockCompletion {
+        void onComplete(boolean unlocked);
+    }
+
     public FlowOverlayController(Context context, WindowManager windowManager, Handler handler, Callbacks callbacks) {
         this.context = context.getApplicationContext();
         this.windowManager = windowManager;
@@ -86,9 +93,33 @@ public final class FlowOverlayController {
         this.callbacks = callbacks;
     }
 
+    boolean isBlockerAttached() {
+        return blockerAttached;
+    }
+
+    boolean isStageVisible(BlockStateMachine.State stage) {
+        if (stage == BlockStateMachine.State.BLOCKED) return isBlockerAttached();
+        if (stage != BlockStateMachine.State.PERCEPTION
+                && stage != BlockStateMachine.State.COGNITION) return false;
+        int level = stage == BlockStateMachine.State.PERCEPTION ? 1 : 2;
+        View view = warningBar;
+        return warningBarLevel == level && view != null && view.isAttachedToWindow();
+    }
+
     /** 显示阻断全屏层。 */
     public void showBlocker(String packageName, long sessionMs, boolean allowEmergency) {
-        if (blockerView != null) return;
+        View existingBlocker = blockerView;
+        if (existingBlocker != null) {
+            TextView emergencyAction = blockerEmergencyAction;
+            if (emergencyAction != null) {
+                handler.post(() -> {
+                    if (blockerView != existingBlocker
+                            || blockerEmergencyAction != emergencyAction) return;
+                    ((BlockPromptView) existingBlocker).setEmergencyAllowed(allowEmergency);
+                });
+            }
+            return;
+        }
         final long generation = blockerGeneration.issue();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && !Settings.canDrawOverlays(context)) {
@@ -98,46 +129,26 @@ public final class FlowOverlayController {
             return;
         }
         handler.post(() -> {
-            LinearLayout root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setGravity(Gravity.CENTER);
-            root.setPadding(dp(28), dp(48), dp(28), dp(48));
-            root.setBackgroundColor(Color.rgb(245, 248, 245));
+            BlockPromptView root = new BlockPromptView(context, packageName, sessionMs, allowEmergency);
+            root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View view) {
+                    if (isCurrentBlocker(view, generation)) blockerAttached = true;
+                }
 
-            TextView title = text("先休息，再继续", 28, Color.rgb(24, 45, 33));
-            title.setGravity(Gravity.CENTER);
-            root.addView(title);
-
-            TextView detail = text(
-                    appLabel(packageName) + " 已暂停\n连续使用 "
-                            + Math.max(1, sessionMs / 60_000L)
-                            + " 分钟 · 完成休息可解锁 10 分钟",
-                    16,
-                    Color.rgb(83, 101, 91)
-            );
-            detail.setGravity(Gravity.CENTER);
-            detail.setPadding(0, dp(18), 0, dp(28));
-            root.addView(detail);
-
-            Button rest = new Button(context);
-            rest.setText("开始休息");
-            rest.setTextSize(17);
-            rest.setTextColor(Color.WHITE);
-            rest.setBackgroundColor(Color.rgb(50, 145, 87));
-            rest.setOnClickListener(v -> callbacks.onStartRest());
-            root.addView(rest, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(56)
-            ));
-
-            if (allowEmergency) {
-                TextView emergency = text("紧急使用（长按 10 秒，每日一次）", 13, Color.rgb(150, 73, 62));
-                emergency.setGravity(Gravity.CENTER);
-                emergency.setPadding(0, dp(28), 0, dp(20));
-                emergency.setOnTouchListener((v, event) -> handleEmergencyTouch(event));
-                root.addView(emergency, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(72)
-                ));
-            }
+                @Override public void onViewDetachedFromWindow(View view) {
+                    synchronized (blockerGeneration) {
+                        if (blockerView != view) return;
+                        blockerAttached = false;
+                        blockerView = null;
+                        blockerEmergencyAction = null;
+                    }
+                }
+            });
+            root.rest.setOnClickListener(v -> {
+                root.cancelHold();
+                if (isCurrentBlocker(root, generation)) callbacks.onStartRest();
+            });
+            root.onEmergencyHold(() -> submitEmergency(root, generation));
 
             int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -146,7 +157,7 @@ public final class FlowOverlayController {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     type,
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    0, // Cover the app, leaving the system status and navigation bars legible.
                     PixelFormat.OPAQUE
             );
             // dismissBlocker() may have run while the view was being built. Do not
@@ -156,10 +167,13 @@ public final class FlowOverlayController {
                 if (!blockerGeneration.isCurrent(generation)
                         || blockerView != null) return;
                 blockerView = root;
+                blockerEmergencyAction = root.emergency;
                 try {
                     windowManager.addView(root, params);
                 } catch (Exception ignored) {
+                    blockerAttached = false;
                     blockerView = null;
+                    blockerEmergencyAction = null;
                     fallbackToBlockActivity = true;
                 }
             }
@@ -169,105 +183,147 @@ public final class FlowOverlayController {
         });
     }
 
-    /** 紧急长按触摸处理，保持原有 10 秒 Runnable 顺序。 */
-    private boolean handleEmergencyTouch(MotionEvent event) {
-        if (event.getAction() == MotionEvent.ACTION_DOWN) {
-            emergencyRunnable = () -> {
-                if (callbacks.onEmergencyLongPress()) {
-                    dismissBlocker();
-                } else {
-                    callbacks.onEmergencyExhausted();
-                }
-            };
-            handler.postDelayed(emergencyRunnable, 10_000L);
-        } else if (event.getAction() == MotionEvent.ACTION_UP
-                || event.getAction() == MotionEvent.ACTION_CANCEL) {
-            if (emergencyRunnable != null) handler.removeCallbacks(emergencyRunnable);
+    private void submitEmergency(BlockPromptView view, long generation) {
+        if (!isCurrentBlocker(view, generation) || pendingEmergencyUnlockId != 0L) return;
+        long requestId = ++nextEmergencyUnlockId;
+        if (requestId == 0L) requestId = ++nextEmergencyUnlockId;
+        pendingEmergencyUnlockId = requestId;
+        final long submittedId = requestId;
+        callbacks.onEmergencyLongPress(unlocked -> handler.post(() ->
+                completeEmergencyUnlock(view, generation, submittedId, unlocked)));
+    }
+
+    private void completeEmergencyUnlock(
+            BlockPromptView expectedBlocker,
+            long expectedBlockerGeneration,
+            long requestId,
+            boolean unlocked
+    ) {
+        if (pendingEmergencyUnlockId != requestId
+                || !isCurrentBlocker(expectedBlocker, expectedBlockerGeneration)) {
+            return;
         }
-        return true;
+        pendingEmergencyUnlockId = 0L;
+        if (unlocked) dismissBlocker();
+        else {
+            expectedBlocker.unlockFailed();
+            callbacks.onEmergencyExhausted();
+        }
+    }
+
+    private boolean isCurrentBlocker(View expectedBlocker, long expectedGeneration) {
+        return blockerView == expectedBlocker && blockerGeneration.isCurrent(expectedGeneration);
     }
 
     public void dismissBlocker() {
         blockerGeneration.invalidate();
-        if (emergencyRunnable != null) handler.removeCallbacks(emergencyRunnable);
+        pendingEmergencyUnlockId = 0L;
         final View view;
         synchronized (blockerGeneration) {
             if (blockerView == null) return;
             view = blockerView;
+            blockerAttached = false;
             blockerView = null;
+            blockerEmergencyAction = null;
         }
         handler.post(() -> {
+            ((BlockPromptView) view).cancelHold();
             try { windowManager.removeView(view); } catch (Exception ignored) { }
         });
     }
 
-    /**
-     * 渐进式提醒浮条。
-     * level 1 (PERCEPTION 80%): 橙色
-     * level 2 (COGNITION 100%): 红色
-     */
     public void showWarningBar(int level, long sessionMs, int limitMinutes) {
-        if (warningBar != null && warningBarLevel == level) return;
+        showWarningBar(level, sessionMs, limitMinutes, "", 180);
+    }
+
+    boolean promptAlreadyHandled(int level, String key) {
+        // A fast tap can dismiss the card before the delayed feedback runs.
+        return warningBar == null && !key.isEmpty() && key.equals(lastPrompt) && lastLevel == level;
+    }
+
+    void useNotificationFallback(int level, String key) {
+        if (!callbacks.canOffer(level, key)) return;
+        // Invalidate a queued attachment and let the usual de-duplication rule
+        // suppress only this stage. A failed notification never gets here.
         dismissWarningBar();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                && !Settings.canDrawOverlays(context)) {
+        lastPrompt = key;
+        lastLevel = level;
+    }
+
+    void showWarningBar(int level, long sessionMs, int minutes, String key, int seconds) {
+        if (level < 1 || level > 2 || !callbacks.canOffer(level, key)) return;
+        if (warningBarLevel == level && (key.isEmpty() || key.equals(lastPrompt))) {
+            if (warningBar instanceof ChoicePromptView) ((ChoicePromptView) warningBar).update(sessionMs, minutes);
             return;
         }
+        dismissWarningBar();
+        if (!key.isEmpty() && key.equals(lastPrompt) && lastLevel >= level) return;
+        if (!Settings.canDrawOverlays(context)) return;
         warningBarLevel = level;
         final long generation = warningBarGeneration.issue();
         handler.post(() -> {
-            LinearLayout root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(20), dp(12), dp(20), dp(12));
-
-            GradientDrawable bg = new GradientDrawable();
-            int color = level == 1 ? Color.rgb(255, 152, 0) : Color.rgb(244, 67, 54);
-            bg.setColor(color);
-            bg.setCornerRadius(dp(12));
-            root.setBackground(bg);
-
-            TextView msg = new TextView(context);
-            msg.setTextColor(Color.WHITE);
-            msg.setTextSize(14);
-            int usedMin = (int) (sessionMs / 60_000L);
-            int limitMin = limitMinutes;
-            int pct = limitMin > 0 ? (int) (usedMin * 100 / limitMin) : 0;
+            if (!warningBarGeneration.isCurrent(generation) || !callbacks.canOffer(level, key)) return;
+            WindowManager.LayoutParams params = pillLayout();
+            View root;
             if (level == 1) {
-                msg.setText("已用 " + pct + "% · 准备休息了");
+                root = new TimeHintView(context, BreakPlan.first(sessionMs, minutes), barWidth());
+                params.width = params.height = WindowManager.LayoutParams.MATCH_PARENT;
+                params.y = 0;
             } else {
-                msg.setText("已用满 " + limitMin + " 分钟 · 即将暂停，请尽快完成一次休息");
+                ChoicePromptView card = new ChoicePromptView(context, sessionMs, minutes, seconds);
+                root = card;
+                params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                params.y = dp(18);
+                params.width = barWidth();
+                params.alpha = 1f;
+                params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                card.rest.setOnClickListener(v -> choose(card, generation, key, true));
+                card.finish.setOnClickListener(v -> choose(card, generation, key, false));
             }
-            msg.setShadowLayer(2, 1, 1, Color.argb(80, 0, 0, 0));
-            root.addView(msg, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            ));
-
-            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-            );
-            params.gravity = Gravity.TOP;
-            params.y = dp(40);
             synchronized (warningBarGeneration) {
-                if (!warningBarGeneration.isCurrent(generation)
-                        || warningBar != null) return;
+                if (!warningBarGeneration.isCurrent(generation) || warningBar != null) return;
                 warningBar = root;
                 try {
                     windowManager.addView(root, params);
-                } catch (Exception ignored) {
+                } catch (RuntimeException unavailable) {
+                    Log.w(TAG, "Could not attach the time prompt", unavailable);
                     warningBar = null;
+                    warningBarLevel = 0;
+                    return;
                 }
+                lastPrompt = key;
+                lastLevel = level;
+                root.post(() -> {
+                    if (warningBar == root && root.isAttachedToWindow() && warningBarGeneration.isCurrent(generation)) {
+                        callbacks.onPromptVisible(level, key);
+                    }
+                });
+                long duration = level == 1 ? WARNING_DURATION_MS : CHOICE_DURATION_MS;
+                if (level == 2 && Build.VERSION.SDK_INT >= 29) {
+                    android.view.accessibility.AccessibilityManager accessibility =
+                            context.getSystemService(android.view.accessibility.AccessibilityManager.class);
+                    if (accessibility != null) duration = accessibility.getRecommendedTimeoutMillis(
+                            (int) duration, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS
+                                    | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT);
+                }
+                handler.postDelayed(() -> hideWarning(root, generation), duration);
             }
         });
+    }
+
+    private void choose(View root, long generation, String key, boolean start) {
+        if (!root.isAttachedToWindow() || !hideWarning(root, generation)) return;
+        if (start && callbacks.canOffer(2, key)) callbacks.onEarlyRest(key);
+    }
+
+    private boolean hideWarning(View root, long generation) {
+        synchronized (warningBarGeneration) {
+            if (!warningBarGeneration.isCurrent(generation) || warningBar != root) return false;
+            // Retain the level: a tap, timeout or another monitor tick never adds minutes.
+            warningBar = null;
+        }
+        try { windowManager.removeView(root); } catch (RuntimeException ignored) { }
+        return true;
     }
 
     public void dismissWarningBar() {
@@ -287,85 +343,118 @@ public final class FlowOverlayController {
         });
     }
 
-    /** GRACE 窗口最后 2 分钟倒计时浮条。 */
+    /** Show the remaining access window only while the user is in a target app. */
     public void showGraceCountdown(long graceUntil, long now) {
-        String countdown = formatGraceCountdown(graceUntil, now);
-        if (countdown == null) {
+        if (graceUntil <= now || graceUntil - now > GRACE_COUNTDOWN_MS
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    && !Settings.canDrawOverlays(context))) {
             dismissGraceCountdown();
             return;
         }
-        if (graceCountdownBar != null) {
-            if (graceCountdownText != null) graceCountdownText.setText(countdown);
-            return;
+        final long generation;
+        synchronized (graceCountdownGeneration) {
+            if (graceCountdownBar != null && graceCountdownUntil == graceUntil) return;
+            dismissGraceCountdown();
+            generation = graceCountdownGeneration.issue();
         }
-        // Invalidate a pending show before checking permission. If permission was
-        // revoked while the task was queued, the old task must not resurrect it.
-        final long generation = graceCountdownGeneration.issue();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                && !Settings.canDrawOverlays(context)) {
-            return;
+        // Anchor the remaining interval once. UI callbacks can run late, and
+        // changing the wall clock must not drift the in-flight display.
+        long expiresAt = SystemClock.elapsedRealtime() + (graceUntil - now);
+        handler.post(() -> showGracePill(generation, graceUntil, expiresAt));
+    }
+
+    private TextView createPill(String text, int color) {
+        TextView pill = new TextView(context);
+        pill.setTextColor(Color.WHITE);
+        pill.setTextSize(14);
+        pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        pill.setGravity(Gravity.CENTER);
+        pill.setMaxWidth(barWidth());
+        pill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(20));
+        pill.setBackground(bg);
+        pill.setText(text);
+        return pill;
+    }
+
+    private WindowManager.LayoutParams pillLayout() {
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT
+        );
+        // Keep both the app toolbar and bottom navigation usable.
+        // Non-touchable windows need a low obscuring opacity for Android 12+ pass-through.
+        params.alpha = .76f;
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.hardware.input.InputManager input = context.getSystemService(android.hardware.input.InputManager.class);
+            if (input != null) params.alpha = Math.min(params.alpha, input.getMaximumObscuringOpacityForTouch());
         }
-        handler.post(() -> {
-            LinearLayout root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(20), dp(10), dp(20), dp(10));
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.y = dp(64);
+        return params;
+    }
 
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.argb(220, 244, 67, 54));
-            bg.setCornerRadius(dp(10));
-            root.setBackground(bg);
+    private void showGracePill(long generation, long graceUntil, long expiresAt) {
+        long displayTime = SystemClock.elapsedRealtime();
+        String countdown = formatGraceCountdown(expiresAt, displayTime);
+        if (countdown == null) return;
 
-            TextView msg = new TextView(context);
-            msg.setTextColor(Color.WHITE);
-            msg.setTextSize(13);
-            msg.setText(countdown);
-            root.addView(msg, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-
-            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-            );
-            params.gravity = Gravity.BOTTOM;
-            params.y = dp(40);
-            synchronized (graceCountdownGeneration) {
-                if (!graceCountdownGeneration.isCurrent(generation)
-                        || graceCountdownBar != null) return;
-                graceCountdownBar = root;
-                graceCountdownText = msg;
-                try {
-                    windowManager.addView(root, params);
-                } catch (Exception ignored) {
-                    graceCountdownBar = null;
-                    graceCountdownText = null;
-                }
+        TextView pill = createPill(countdown, Color.rgb(14, 56, 45));
+        WindowManager.LayoutParams params = pillLayout();
+        synchronized (graceCountdownGeneration) {
+            if (!graceCountdownGeneration.isCurrent(generation)) return;
+            try {
+                windowManager.addView(pill, params);
+            } catch (Exception ignored) {
+                return;
             }
-        });
+            graceCountdownBar = pill;
+            graceCountdownUntil = graceUntil;
+            scheduleGraceSecond(generation, expiresAt, displayTime);
+        }
+    }
+
+    // Refresh at the next displayed second, independently of monitor sampling.
+    private void scheduleGraceSecond(long generation, long until, long now) {
+        long delay = (until - now - 1L) % 1_000L + 1L;
+        handler.postDelayed(() -> {
+            synchronized (graceCountdownGeneration) {
+                if (!graceCountdownGeneration.isCurrent(generation) || graceCountdownBar == null) return;
+                long next = SystemClock.elapsedRealtime();
+                String countdown = formatGraceCountdown(until, next);
+                if (countdown == null) {
+                    dismissGraceCountdown();
+                    return;
+                }
+                graceCountdownBar.setText(countdown);
+                scheduleGraceSecond(generation, until, next);
+            }
+        }, delay);
     }
 
     public void dismissGraceCountdown() {
-        graceCountdownGeneration.invalidate();
         final View view;
         synchronized (graceCountdownGeneration) {
-            if (graceCountdownBar == null) return;
+            graceCountdownGeneration.invalidate();
             view = graceCountdownBar;
             graceCountdownBar = null;
-            graceCountdownText = null;
+            graceCountdownUntil = 0L;
         }
-        handler.post(() -> {
-            try { windowManager.removeView(view); } catch (Exception ignored) { }
-        });
+        if (view != null) {
+            handler.post(() -> {
+                try { windowManager.removeView(view); } catch (Exception ignored) { }
+            });
+        }
     }
 
     /**
@@ -375,13 +464,11 @@ public final class FlowOverlayController {
      */
     public static String formatGraceCountdown(long graceUntil, long now) {
         long remaining = graceUntil - now;
-        if (remaining <= 0 || remaining > 2 * 60_000L) return null;
+        if (remaining <= 0 || remaining > GRACE_COUNTDOWN_MS) return null;
         int secs = (int) Math.ceil(remaining / 1000d);
         int mins = secs / 60;
         int remSecs = secs % 60;
-        return "访问窗口还剩 " + mins + ":"
-                + String.format(Locale.ROOT, "%02d", remSecs)
-                + " · 准备保存进度";
+        return mins + ":" + String.format(Locale.ROOT, "%02d", remSecs) + " 后恢复限额";
     }
 
     public void dismissAll() {
@@ -392,7 +479,7 @@ public final class FlowOverlayController {
 
     /** 移除所有 Handler 回调（onDestroy 时调用）。 */
     public void clearCallbacks() {
-        if (emergencyRunnable != null) handler.removeCallbacks(emergencyRunnable);
+        pendingEmergencyUnlockId = 0L;
         blockerGeneration.invalidate();
         warningBarGeneration.invalidate();
         graceCountdownGeneration.invalidate();
@@ -431,25 +518,12 @@ public final class FlowOverlayController {
         }
     }
 
-    private TextView text(String value, int sp, int color) {
-        TextView view = new TextView(context);
-        view.setText(value);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        return view;
+    private int barWidth() {
+        int available = context.getResources().getDisplayMetrics().widthPixels - dp(32);
+        return Math.max(1, Math.min(available, dp(400)));
     }
 
     private int dp(int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
-    }
-
-    private String appLabel(String packageName) {
-        try {
-            return context.getPackageManager().getApplicationLabel(
-                    context.getPackageManager().getApplicationInfo(packageName, 0)
-            ).toString();
-        } catch (Exception ignored) {
-            return packageName == null ? "目标应用" : packageName;
-        }
     }
 }

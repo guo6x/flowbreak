@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import BlockingSettings from "../BlockingSettings";
 import { useStore } from "../../hooks/useStore";
@@ -8,6 +8,8 @@ import { NativeFlow } from "../../backend/nativeFlow";
 const mockNavigate = vi.fn();
 let isNative = false;
 let permissionOverrides: Record<string, boolean> = {};
+let permissionReadError = "";
+const refreshPermissions = vi.fn();
 
 vi.mock("react-router", async () => {
   const actual = await vi.importActual("react-router");
@@ -24,7 +26,7 @@ vi.mock("../../hooks/useNativePermissions", () => ({
       unsupportedDevice: false, protectionRuntimeAvailable: true,
       ...permissionOverrides,
     },
-    checking: false, error: "", refresh: vi.fn(),
+    checking: false, error: permissionReadError, refresh: refreshPermissions,
   }),
 }));
 
@@ -42,7 +44,7 @@ function mockPermissions(native: boolean, domestic: boolean, unsupportedDevice =
 }
 function renderBlockingSettings() {
   useStore.setState({
-    profile: { ...useStore.getState().profile, sessionLimit: 15, restDuration: 120, allowEmergencyUnlock: false, strongBlockingEnabled: false, onboardingDone: true },
+    profile: { ...useStore.getState().profile, allowNaturalRest: true, restFinishCue: false, sessionLimit: 15, restDuration: 120, allowEmergencyUnlock: false, strongBlockingEnabled: false, onboardingDone: true },
   });
   return render(<BrowserRouter><BlockingSettings /></BrowserRouter>);
 }
@@ -52,16 +54,44 @@ describe("BlockingSettings", () => {
     mockNavigate.mockClear();
     isNative = false;
     permissionOverrides = {};
+    permissionReadError = "";
+    refreshPermissions.mockClear();
     vi.mocked(NativeFlow.saveSettings).mockClear().mockResolvedValue(undefined);
     vi.mocked(NativeFlow.loadSettings).mockClear().mockResolvedValue({ limitMinutes: 15, restDuration: 120, allowEmergencyUnlock: false, strongBlockingEnabled: false, targetApps: [], monitoringEnabled: true, channel: "base" });
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockReset().mockResolvedValue(undefined);
   });
 
+  it("更改限额后系统返回需要确认，可直接保存", () => {
+    renderBlockingSettings();
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "35" } });
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "保存并返回" }));
+    expect(useStore.getState().profile.sessionLimit).toBe(35);
+    expect(mockNavigate).toHaveBeenCalledWith("/profile");
+  });
+
   it("15分钟=12/15/18换算", () => {
     renderBlockingSettings();
     expect(screen.getByRole("group", { name: "轻提醒时间" })).toHaveTextContent("12分钟轻提醒");
-    expect(screen.getByRole("group", { name: "强提醒时间" })).toHaveTextContent("15分钟强提醒");
-    expect(screen.getByRole("group", { name: "休息引导时间" })).toHaveTextContent("18分钟休息引导");
+    expect(screen.getByRole("group", { name: "主动选择时间" })).toHaveTextContent("15分钟主动选择");
+    expect(screen.getByRole("group", { name: "暂停访问时间" })).toHaveTextContent("18分钟暂停访问");
+  });
+
+  it("旧设置保留严格模式，标准模式和结束轻振在原生保存时一并落盘", async () => {
+    mockPermissions(true, false);
+    renderBlockingSettings();
+    const standard = await screen.findByRole("button", { name: "标准" });
+    await waitFor(() => expect(standard).toBeEnabled());
+    expect(standard).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(standard);
+    fireEvent.click(screen.getByRole("switch", { name: "结束时轻振一下" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存并返回" }));
+    await waitFor(() => expect(NativeFlow.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      allowNaturalRest: true, restFinishCue: true,
+    })));
+    expect(useStore.getState().profile).toMatchObject({ allowNaturalRest: true, restFinishCue: true });
   });
 
   it("紧急解锁Toggle元素为BUTTON且role=switch", () => {
@@ -140,6 +170,26 @@ describe("BlockingSettings", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("离开设置页后不再定时读取无障碍权限", async () => {
+    mockPermissions(true, true);
+    const { unmount } = renderBlockingSettings();
+    await waitFor(() => expect(screen.getByRole("slider")).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "前往授权无障碍服务" }));
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "我理解，前往系统设置" }));
+      });
+      expect(NativeFlow.requestAccessibilityPermission).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      unmount();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(refreshPermissions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("权限请求失败时保留说明并可重试，确认中的重复点击不会重复请求", async () => {
     mockPermissions(true, true);
     renderBlockingSettings();
@@ -174,7 +224,7 @@ describe("BlockingSettings", () => {
     mockPermissions(true, true, true);
     renderBlockingSettings();
     expect(screen.queryByRole("switch", { name: "无障碍强阻断" })).toBeNull();
-    expect(screen.getByText("当前版本暂不支持在此设备上开启保护")).toBeInTheDocument();
+    expect(screen.getByText("这台设备暂不支持自动拦截")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "前往授权无障碍服务" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(NativeFlow.requestAccessibilityPermission).not.toHaveBeenCalled();
@@ -190,7 +240,7 @@ describe("BlockingSettings", () => {
     } as Awaited<ReturnType<typeof NativeFlow.loadSettings>>);
     renderBlockingSettings();
 
-    await waitFor(() => expect(screen.getByText("当前版本暂不支持在此设备上开启保护")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("这台设备暂不支持自动拦截")).toBeInTheDocument());
     expect(screen.queryByRole("switch", { name: "无障碍强阻断" })).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "允许每日一次紧急使用" }));
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
@@ -215,8 +265,8 @@ describe("BlockingSettings", () => {
     expect(slider).toHaveAttribute("aria-valuetext", "15 分钟");
     fireEvent.change(slider, { target: { value: "30" } });
     expect(slider).toHaveAttribute("aria-valuetext", "30 分钟");
-    expect(screen.getByRole("group", { name: "休息引导时间" })).toHaveTextContent("36分钟休息引导");
-    expect(screen.getByRole("combobox", { name: "解锁所需休息" })).toHaveValue("120");
+    expect(screen.getByRole("group", { name: "暂停访问时间" })).toHaveTextContent("36分钟暂停访问");
+    expect(screen.getByRole("combobox", { name: "引导休息时长" })).toHaveValue("120");
   });
 
   it("原生保存后服务重载失败会回读真实设置，不承诺原设置未更改", async () => {
@@ -237,6 +287,21 @@ describe("BlockingSettings", () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
+  it("无障碍权限读取失败时保留普通设置，先重新检测再启用强阻断", async () => {
+    mockPermissions(true, true);
+    permissionReadError = "无法读取系统权限状态，请重试。";
+    renderBlockingSettings();
+    await waitFor(() => expect(screen.getByRole("slider")).toBeEnabled());
+    expect(screen.queryByText("前往授权无障碍服务")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新检测权限" }));
+    expect(refreshPermissions).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("switch", { name: "无障碍强阻断" }));
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("switch", { name: "无障碍强阻断" }));
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
+    expect(NativeFlow.requestAccessibilityPermission).not.toHaveBeenCalled();
+  });
+
   it("国内版强阻断仍必须先取得无障碍授权", async () => {
     isNative = true;
     permissionOverrides = { isDomestic: true };
@@ -253,7 +318,7 @@ describe("BlockingSettings", () => {
     permissionOverrides = { isDomestic: true, unsupportedDevice: true, protectionRuntimeAvailable: false };
     renderBlockingSettings();
     await waitFor(() => expect(screen.getByRole("slider")).not.toBeDisabled());
-    expect(screen.getByText("当前版本暂不支持在此设备上开启保护")).toBeInTheDocument();
+    expect(screen.getByText("这台设备暂不支持自动拦截")).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "无障碍强阻断" })).toBeNull();
     expect(screen.queryByRole("button", { name: "前往授权无障碍服务" })).toBeNull();
     expect(NativeFlow.requestAccessibilityPermission).not.toHaveBeenCalled();

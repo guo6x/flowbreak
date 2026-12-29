@@ -408,9 +408,9 @@ public class FlowAccessibilityServiceTest {
         assertTrue(RestCancellationGate.shouldAcceptBegin(token,
                 prefs.getString(FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, "")));
 
-        // Exercise the real service's rest-entry/persistence implementation without
-        // starting its worker or monitor loop. Runtime health has a separate gate suite.
-        FlowForegroundService engine = new FlowForegroundService();
+        // Attach Android's package and settings context without starting the
+        // worker. A bare new Service() has no base context or boot clock.
+        FlowForegroundService engine = Robolectric.buildService(FlowForegroundService.class).get();
         BlockStateMachine machine = new BlockStateMachine(
                 BlockStateMachine.State.BLOCKED, 1_800_000L, 0L, 0L, "com.example.video");
         ReflectionHelpers.setField(engine, "stateStore", new FlowServiceStateStore(
@@ -421,12 +421,15 @@ public class FlowAccessibilityServiceTest {
         ReflectionHelpers.setField(engine, "targetApps", new HashSet<>(Arrays.asList("com.example.video")));
         ReflectionHelpers.setField(engine, "limitMinutes", 25);
         ReflectionHelpers.callInstanceMethod(engine, "beginRestSession",
-                ReflectionHelpers.ClassParameter.from(String.class, token));
+                ReflectionHelpers.ClassParameter.from(String.class, token),
+                ReflectionHelpers.ClassParameter.from(String.class, engine.getPackageName()));
 
         long startedAt = prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L);
         long sessionId = prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L);
         assertEquals(BlockStateMachine.State.RESTING, machine.getState());
         assertEquals(BlockStateMachine.State.RESTING.name(), prefs.getString("blockState", ""));
+        assertEquals(engine.getPackageName(),
+                prefs.getString(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE, ""));
         assertTrue(startedAt > 0L);
         assertTrue(sessionId > 0L);
         assertEquals(120_000L, prefs.getLong(FlowForegroundService.PREF_REST_REQUIRED_MS, 0L));
@@ -439,7 +442,8 @@ public class FlowAccessibilityServiceTest {
 
         ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
         ReflectionHelpers.callInstanceMethod(engine, "beginRestSession",
-                ReflectionHelpers.ClassParameter.from(String.class, token));
+                ReflectionHelpers.ClassParameter.from(String.class, token),
+                ReflectionHelpers.ClassParameter.from(String.class, engine.getPackageName()));
         assertEquals(startedAt, prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L));
         assertEquals(sessionId, prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
         assertEquals(120_000L, prefs.getLong(FlowForegroundService.PREF_REST_REQUIRED_MS, 0L));

@@ -1,30 +1,58 @@
 import { motion, useReducedMotion } from 'framer-motion';
 import { useNavigate } from 'react-router';
 import type { InterventionLevel } from '../backend/fatigueEngine';
-import { ArrowRight, Brain, Eye, Leaf, StretchHorizontal, Wind, X } from 'lucide-react';
+import { ArrowRight, Eye, StretchHorizontal, Wind } from 'lucide-react';
+import { BrandMark } from './Brand';
+import { activities, guideChoices } from '../pages/rest-mode/activities';
+import Landscape from "./Landscape";
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
 interface Props {
   level: InterventionLevel;
   elapsed: number;
+  limit?: number;
+  rest?: number;
   onDismiss: () => void;
-  onSnooze?: () => void;
 }
 
-const suggestedActivities = [
-  { icon: Eye, label: '眼部放松', detail: '把视线，从屏幕移向远处', color: 'text-primary', background: 'bg-primary/8' },
-  { icon: StretchHorizontal, label: '身体拉伸', detail: '轻轻舒展一下颈肩', color: 'text-secondary', background: 'bg-secondary/8' },
-  { icon: Wind, label: '深呼吸', detail: '让呼吸回到舒服的节奏', color: 'text-primary', background: 'bg-primary/8' },
-];
+const suggestedActivities = guideChoices.map(({ id, index }) => {
+  const activity = activities[index];
+  const stretch = id === 'stretch';
+  return {
+    index,
+    label: activity.title,
+    icon: { eye: Eye, stretch: StretchHorizontal, breathe: Wind }[id],
+    detail: activity.desc,
+    color: stretch ? 'text-secondary' : 'text-primary',
+    background: stretch ? 'bg-secondary/8' : 'bg-primary/8',
+  };
+});
 
-export default function InterventionOverlay({ level, elapsed, onDismiss, onSnooze }: Props) {
+function duration(seconds: number) {
+  const left = Math.max(0, Math.ceil(seconds));
+  const minutes = Math.floor(left / 60);
+  return (minutes ? `${minutes} 分钟` : '') + (left % 60 || !minutes ? `${minutes ? ' ' : ''}${left % 60} 秒` : '');
+}
+
+export default function InterventionOverlay({ level, elapsed, limit = 25, rest = 180, onDismiss }: Props) {
   const navigate = useNavigate();
   const reduceMotion = useReducedMotion();
   const [dismissed, setDismissed] = useState(false);
   const actionRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { setDismissed(false); }, [level]);
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    setDismissed(false);
+    setFocused(false);
+  }, [level]);
+
+  useEffect(() => {
+    if (dismissed || focused || level === 'NONE' || level === 'ACTION') return;
+    const timer = window.setTimeout(() => setDismissed(true), level === 'PERCEPTION' ? 6_000 : 20_000);
+    return () => window.clearTimeout(timer);
+  }, [dismissed, focused, level]);
+
   useEffect(() => {
     if (level !== 'ACTION' || dismissed) return;
     const previousFocus = document.activeElement;
@@ -45,26 +73,48 @@ export default function InterventionOverlay({ level, elapsed, onDismiss, onSnooz
   if (level === 'NONE' || dismissed) return null;
   const elapsedMin = Math.floor(elapsed / 60);
 
-  if (level === 'PERCEPTION') return <motion.button initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} onClick={() => { onSnooze?.(); setDismissed(true); }} className="fixed bottom-28 right-4 left-4 sm:left-auto z-[61] flex items-center justify-center gap-2.5 bg-primary-dark text-white px-5 py-3.5 rounded-2xl shadow-lg border border-white/10 text-left" aria-label={`已用 ${elapsedMin} 分钟，注意休息。关闭这次轻提醒`}><Eye size={19} className="shrink-0" /><span className="text-[13px] leading-relaxed">已用 {elapsedMin} 分钟，给眼睛一点留白</span></motion.button>;
-
-  if (level === 'COGNITION') return (
-    <motion.section initial={reduceMotion ? false : { y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="fixed bottom-28 left-4 right-4 z-[62] bg-white rounded-[24px] p-5 border border-gray-200/80 shadow-xl max-w-[420px] mx-auto" aria-labelledby="cognition-title">
-      <button onClick={() => setDismissed(true)} aria-label="关闭提示" className="absolute top-2 right-2 w-11 h-11 rounded-full text-gray-600 flex items-center justify-center"><X size={18} /></button>
-      <div className="flex items-start gap-3 pr-6"><span className="w-11 h-11 rounded-2xl bg-accent/10 flex items-center justify-center shrink-0"><Brain size={22} className="text-accent" aria-hidden="true" /></span><div><h2 id="cognition-title" className="text-[17px] font-semibold text-gray-900 leading-snug">已经连续用了 {elapsedMin} 分钟</h2><p className="text-[13px] text-gray-600 leading-relaxed mt-2">不妨停一下，看看远处，让注意力回到自己身上。</p></div></div>
-      <div className="flex gap-3 mt-5"><button onClick={() => { onDismiss(); setDismissed(true); }} className="flex-1 min-h-12 rounded-xl bg-gray-100 text-[14px] text-gray-700 font-semibold">稍后提醒</button><button onClick={() => { setDismissed(true); navigate('/rest'); }} className="flex-1 min-h-12 rounded-xl bg-primary text-[14px] text-white font-semibold">去休息</button></div>
-    </motion.section>
+  if (level === 'PERCEPTION') return (
+    <div className="pointer-events-none fixed inset-0 z-[61]">
+      <div aria-hidden="true" className="time-hint-edge" />
+      <div role="status" className="mx-auto mt-[max(3.5rem,env(safe-area-inset-top))] w-fit max-w-[92%] rounded-full border border-white/40 bg-[#114536] px-5 py-3 text-center text-[15px] font-semibold leading-snug text-white shadow-md">
+        已用 {elapsedMin} 分钟 · 还有 {duration(limit * 60 - elapsed)}
+      </div>
+    </div>
   );
+
+  if (level === 'COGNITION') {
+    const left = duration(limit * 72 - elapsed);
+    return (
+      <motion.section aria-labelledby="choice-title"
+        initial={reduceMotion ? false : { y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
+        onFocus={() => setFocused(true)} onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+        }}
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 z-[62] mx-auto max-h-[85dvh] max-w-[420px] overflow-y-auto rounded-[26px] border border-white bg-[#f5f8f4] p-5 shadow-xl">
+        <div className="flex items-center gap-2 text-sm font-semibold text-primary-dark">
+          <BrandMark className="!w-7 !h-7" />FlowBreak
+        </div>
+        <h2 id="choice-title" className="mt-3 text-[21px] font-bold leading-snug text-gray-900">{limit} 分钟到了，歇一下吗？</h2>
+        <p className="mb-4 mt-1.5 text-[15px] text-gray-600">再用 {left}，将暂停访问。</p>
+        <button className="btn-primary w-full" onClick={() => { setDismissed(true); navigate('/rest'); }}>
+          现在休息 {duration(rest)}
+        </button>
+        <button className="mt-2 min-h-12 w-full rounded-2xl bg-[#dfefe6] px-3 py-3 text-[16px] font-semibold text-primary-dark"
+          onClick={() => { setDismissed(true); onDismiss(); }}>
+          用最后 {left}收尾
+        </button>
+      </motion.section>
+    );
+  }
 
   return (
     <motion.div ref={actionRef} initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} className="fixed inset-0 z-[70] bg-[#F4F7F3] overflow-y-auto overscroll-contain" role="dialog" aria-modal="true" aria-labelledby="action-title" aria-describedby="action-description" onKeyDown={keepActionFocus}>
-      <div className="min-h-dvh flex flex-col justify-center px-5 py-10 w-full max-w-[440px] mx-auto">
-        <div className="w-17 h-17 rounded-[24px] bg-primary/10 flex items-center justify-center mx-auto mb-6"><Leaf size={34} className="text-primary" strokeWidth={1.5} aria-hidden="true" /></div>
-        <p className="text-center text-[11px] tracking-[0.2em] text-primary font-semibold mb-3">LET THE MOMENT BREATHE</p>
-        <h2 id="action-title" className="text-[27px] font-bold text-gray-900 text-center tracking-tight">是时候休息一下了</h2>
-        <p id="action-description" className="text-[14px] text-gray-600 leading-relaxed text-center mt-3 mb-7">已经连续使用 {elapsedMin} 分钟。<br />给自己一点时间，选一种舒服的方式。</p>
-        <div className="flex flex-col gap-3 mb-6">{suggestedActivities.map(({ icon: Icon, label, detail, color, background }, index) => <button key={label} onClick={() => { onDismiss(); navigate('/rest', { state: { activityIdx: index } }); }} className="card flex items-center gap-3.5 p-4 text-left"><span className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${background}`}><Icon size={21} className={color} aria-hidden="true" /></span><span className="flex-1"><span className="block text-[15px] font-semibold text-gray-900">{label}</span><span className="block text-[12px] text-gray-600 mt-1">{detail}</span></span><ArrowRight size={17} className="text-gray-500" aria-hidden="true" /></button>)}</div>
-        <button onClick={() => { onDismiss(); navigate('/rest'); }} className="btn-primary w-full">开始休息</button>
-        <p className="text-[12px] text-gray-600 text-center mt-4 leading-relaxed">完成设置的休息时长后，可获得 10 分钟访问窗口。</p>
+      <div className="min-h-dvh flex flex-col justify-center px-4 py-6 w-full max-w-[440px] mx-auto">
+        <div className="w-full h-[clamp(72px,17dvh,152px)] rounded-3xl mb-5 overflow-hidden"><Landscape theme={0} preview /></div>
+        <h2 id="action-title" className="text-[26px] font-bold text-gray-900 tracking-tight">先在这里停一下</h2>
+        <p id="action-description" className="text-[15px] text-gray-600 leading-relaxed mt-2 mb-4">这轮用了 {elapsedMin} 分钟。选一种舒服的方式歇一歇，完成后下一轮从零计时。</p>
+        <div className="flex flex-col gap-2 mb-4">{suggestedActivities.map(({ icon: Icon, label, detail, color, background, index }) => <button key={label} onClick={() => { onDismiss(); navigate('/rest', { state: { activityIdx: index } }); }} className="card flex items-center gap-3 p-3 text-left"><span className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${background}`}><Icon size={21} className={color} aria-hidden="true" /></span><span className="flex-1"><span className="block text-[16px] font-semibold text-gray-900">{label}</span><span className="block text-[13px] text-gray-600 mt-1">{detail}</span></span><ArrowRight size={17} className="text-gray-500" aria-hidden="true" /></button>)}</div>
+        <button onClick={() => { onDismiss(); navigate('/rest'); }} className="btn-primary w-full">开始休息 {duration(rest)}</button>
       </div>
     </motion.div>
   );

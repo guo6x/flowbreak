@@ -24,12 +24,4 @@ export const themeGlows: Record<number, ThemeGlow> = {
   },
 };
 
-export const themedParticles: Record<number, string[]> = {
-  0: ['🍃', '🌿', '🪴', '🍂', '🌱', '🪵', '🌳'],
-  1: ['🫧', '🐚', '🪸', '💧', '🫧', '🌊', '🐠'],
-  2: ['❄️', '🏔️', '⛰️', '❄️', '🌨️', '❄️', '🗻'],
-  3: ['🌸', '🌺', '🪷', '🌷', '💮', '🌼', '🏵️'],
-  4: ['✨', '🔥', '💫', '🌟', '🕯️', '✨', '🌅'],
-};
-
 export const calmColor = '#B9D8C3';

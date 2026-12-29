@@ -23,12 +23,12 @@
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-is": "19.2.5",
-    "react-router": "8.3.0",
+    "react-router": "8.5.5",
     "recharts": "^3.8.1",
     "zustand": "^5.0.13"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.4.3",
+    "@capacitor/cli": "8.7.2",
     "@tailwindcss/vite": "^4.2.2",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "^6.4.2",
@@ -36,12 +36,14 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
-    "jsdom": "^24.0.0",
+    "jsdom": "27.4.0",
+    "lightningcss": "1.32.0",
     "playwright": "1.62.1",
+    "postcss": "8.5.25",
     "sharp": "0.35.5",
     "tailwindcss": "^4.2.2",
     "typescript": "~5.8.3",
-    "vite": "^7.0.4",
+    "vite": "^7.3.7",
     "vitest": "4.1.12"
   },
   "engines": {

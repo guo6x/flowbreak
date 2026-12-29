@@ -76,6 +76,9 @@ jobs:
       - name: Audit first-party network surface (static only)
         if: ${{ !cancelled() }}
         run: npm run test:privacy-static
+      - name: Check emulator evidence parsers and device safeguards (no device)
+        working-directory: .
+        run: python3 -B -m unittest discover -s tools/tests -p 'test_*.py'
       - name: Targeted portable signing security regression
         shell: pwsh
         run: |
@@ -111,7 +114,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./gradlew testPlayDebugUnitTest testDomesticDebugUnitTest lintPlayDebug lintDomesticDebug assemblePlayDebug assembleDomesticDebug assemblePlayDebugAndroidTest --stacktrace 2>&1 | tee gradle.log
+          ./gradlew testPlayDebugUnitTest testDomesticDebugUnitTest lintPlayDebug lintDomesticDebug assemblePlayDebug assembleDomesticDebug assemblePlayDebugAndroidTest assembleDomesticDebugAndroidTest --stacktrace 2>&1 | tee gradle.log
           code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
             echo "::error::Gradle build/test failed (exit $code)"
@@ -204,6 +207,15 @@ jobs:
           aapt2_bin=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
           test -n "$aapt2_bin"
           badging=$("$aapt2_bin" dump badging "$domestic_apk")
+          apk_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$domestic_apk")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$apk_tree"; then
+            echo 'Unexpected downloadable emoji startup in Domestic APK'
+            exit 1
+          fi
+          if grep -Fq 'android.permission.INTERNET' <<< "$badging"; then
+            echo 'Unexpected INTERNET permission in Domestic APK'
+            exit 1
+          fi
           pkg_line=$(printf '%s\n' "$badging" | grep '^package:')
           apk_vc_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
           apk_vn_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
@@ -224,6 +236,14 @@ jobs:
               z.write(sys.argv[1], 'AndroidManifest.xml')
           PYEOF
           aab_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/aab-version/aab-manifest.zip")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$aab_tree"; then
+            echo 'Unexpected downloadable emoji startup in Play bundle'
+            exit 1
+          fi
+          if grep -Fq 'android.permission.INTERNET' <<< "$aab_tree"; then
+            echo 'Unexpected INTERNET permission in Play bundle'
+            exit 1
+          fi
           aab_vc_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionCode(0x0101021b)=\([0-9][0-9]*\).*/\1/p' | head -1)
           aab_vn_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionName(0x0101021c)="\([^"]*\)".*/\1/p' | head -1)
           echo "AAB manifest: versionCode=$aab_vc_bin versionName=$aab_vn_bin"
@@ -267,6 +287,7 @@ jobs:
           test -f "$schema_dir/com.flowbreak.app.FlowDatabase/1.json"
           test -f "$schema_dir/com.flowbreak.app.FlowDatabase/2.json"
           test -f "$schema_dir/com.flowbreak.app.FlowDatabase/3.json"
+          test -f "$schema_dir/com.flowbreak.app.FlowDatabase/4.json"
       - name: Verify channel manifests
         working-directory: app/android
         shell: bash
@@ -283,11 +304,32 @@ jobs:
 
           for manifest in "$play_manifest" "$domestic_manifest"; do
             echo "Checking $manifest"
-            grep -q 'com.flowbreak.app.FlowForegroundService' "$manifest"
-            grep -q 'android:foregroundServiceType="specialUse"' "$manifest"
-            grep -q 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE' "$manifest"
+            python3 - "$manifest" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          android = "{http://schemas.android.com/apk/res/android}"
+          services = ET.parse(sys.argv[1]).findall("application/service")
+          for name in ("com.flowbreak.app.FlowForegroundService", "com.flowbreak.app.ReminderService"):
+              matched = [node for node in services if node.get(android + "name") == name]
+              if len(matched) != 1:
+                  sys.exit(f"Missing or duplicated service {name}")
+              node = matched[0]
+              if node.get(android + "exported") != "false" or node.get(android + "foregroundServiceType") != "specialUse":
+                  sys.exit(f"Incorrect export or service type for {name}")
+              if not any(prop.get(android + "name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                         and prop.get(android + "value", "").strip() for prop in node.findall("property")):
+                  sys.exit(f"Missing specialUse explanation for {name}")
+          PY
             grep -q 'android.permission.FOREGROUND_SERVICE"' "$manifest"
             grep -q 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE' "$manifest"
+            if grep -Fq 'android.permission.INTERNET' "$manifest"; then
+              echo "Unexpected INTERNET permission in $manifest"
+              exit 1
+            fi
+            if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' "$manifest"; then
+              echo "Unexpected downloadable emoji startup in $manifest"
+              exit 1
+            fi
           done
 
           ! grep -q 'FlowAccessibilityService' "$play_manifest"
@@ -527,6 +569,15 @@ jobs:
           aapt2_bin=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
           test -n "$aapt2_bin"
           badging=$("$aapt2_bin" dump badging "$domestic_apk")
+          apk_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$domestic_apk")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$apk_tree"; then
+            echo 'Unexpected downloadable emoji startup in Domestic APK'
+            exit 1
+          fi
+          if grep -Fq 'android.permission.INTERNET' <<< "$badging"; then
+            echo 'Unexpected INTERNET permission in Domestic APK'
+            exit 1
+          fi
           pkg_line=$(printf '%s\n' "$badging" | grep '^package:')
           apk_vc_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p")
           apk_vn_bin=$(printf '%s' "$pkg_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
@@ -546,6 +597,14 @@ jobs:
               z.write(sys.argv[1], 'AndroidManifest.xml')
           PYEOF
           aab_tree=$("$aapt2_bin" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP/aab-version/aab-manifest.zip")
+          if grep -Fq 'androidx.emoji2.text.EmojiCompatInitializer' <<< "$aab_tree"; then
+            echo 'Unexpected downloadable emoji startup in Play bundle'
+            exit 1
+          fi
+          if grep -Fq 'android.permission.INTERNET' <<< "$aab_tree"; then
+            echo 'Unexpected INTERNET permission in Play bundle'
+            exit 1
+          fi
           aab_vc_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionCode(0x0101021b)=\([0-9][0-9]*\).*/\1/p' | head -1)
           aab_vn_bin=$(printf '%s\n' "$aab_tree" | sed -n 's/.*versionName(0x0101021c)="\([^"]*\)".*/\1/p' | head -1)
           echo "AAB manifest: versionCode=$aab_vc_bin versionName=$aab_vn_bin"

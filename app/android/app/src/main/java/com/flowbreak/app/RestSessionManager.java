@@ -99,35 +99,15 @@ public final class RestSessionManager {
     /** 恢复决策的结果。 */
     public static final class RestoreDecision {
         public final BlockStateMachine.State restoredState;
-        public final boolean autoCompletedRest;
-        public final long generatedGraceUntil;
-        public final long completedRestSessionId;
+        public final boolean restCompletionPending;
 
-        private RestoreDecision(
-                BlockStateMachine.State restoredState,
-                boolean autoCompletedRest,
-                long generatedGraceUntil,
-                long completedRestSessionId
-        ) {
-            this.restoredState = restoredState;
-            this.autoCompletedRest = autoCompletedRest;
-            this.generatedGraceUntil = generatedGraceUntil;
-            this.completedRestSessionId = completedRestSessionId;
+        private RestoreDecision(BlockStateMachine.State state, boolean pending) {
+            restoredState = state;
+            restCompletionPending = pending;
         }
 
-        /** 非自动完成分支。 */
         static RestoreDecision keep(BlockStateMachine.State state) {
-            return new RestoreDecision(state, false, 0L, 0L);
-        }
-
-        /** 自动完成 RESTING -> GRACE 分支。 */
-        static RestoreDecision autoComplete(long now, long restSessionId) {
-            return new RestoreDecision(
-                    BlockStateMachine.State.GRACE,
-                    true,
-                    now + FlowServiceStateStore.GRACE_MS,
-                    restSessionId
-            );
+            return new RestoreDecision(state, false);
         }
     }
 
@@ -138,7 +118,7 @@ public final class RestSessionManager {
      * 1) 非 RESTING: 保持原状态
      * 2) RESTING 且 startedAt<=0: 回退 stateFor(sessionMs, limitMs*60_000)
      * 3) RESTING 且未达 requiredMs: 保持 RESTING
-     * 4) RESTING 且已达到: 自动完成进入 GRACE，graceUntil = now + 10min
+     * 4) RESTING 已到时：原会话等待主动确认，不凭时间授予访问或奖励。
      */
     public static RestoreDecision decideRestore(RestoreInput input) {
         if (input.persistedState != BlockStateMachine.State.RESTING) {
@@ -160,14 +140,9 @@ public final class RestSessionManager {
             // pre-rest enforcement state.
             return RestoreDecision.keep(BlockStateMachine.State.RESTING);
         }
-        if (RestSessionValidator.isComplete(
-                input.restStartedElapsedAt, input.restRequiredMs, input.nowElapsed
-        )) {
-            // 服务被杀后实际已超过所需休息时长：自动完成休息进入 GRACE
-            return RestoreDecision.autoComplete(input.now, input.restSessionId);
-        }
-        // 其余情况（startedAt > 0 但尚未到 requiredMs）：保持 RESTING
-        return RestoreDecision.keep(BlockStateMachine.State.RESTING);
+        boolean pending = input.restSessionId > 0L && RestSessionValidator.isComplete(
+                input.restStartedElapsedAt, input.restRequiredMs, input.nowElapsed);
+        return new RestoreDecision(BlockStateMachine.State.RESTING, pending);
     }
 
     /**

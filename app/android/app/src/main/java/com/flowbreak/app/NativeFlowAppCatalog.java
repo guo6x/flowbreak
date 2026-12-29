@@ -2,6 +2,7 @@ package com.flowbreak.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -35,11 +36,34 @@ public final class NativeFlowAppCatalog {
         this.permissions = permissions;
     }
 
+    // Read a single known package. An uninstalled or hidden app must not hide its usage history.
+    static String displayLabel(PackageManager pm, String packageName) {
+        if (packageName == null || packageName.isEmpty()) return "";
+        try {
+            return displayLabel(pm, pm.getApplicationInfo(packageName, 0));
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static String displayLabel(PackageManager pm, ApplicationInfo info) {
+        if (info == null) return "";
+        try {
+            CharSequence value = pm.getApplicationLabel(info);
+            String label = value == null ? "" : value.toString().trim();
+            return label.equals(info.packageName) ? "" : label;
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
     /**
      * 获取桌面可启动应用列表，过滤受保护包和不支持的目标包。
      * 返回包含 apps JSArray 的 JSObject。
      */
-    public JSObject launchableApps() {
+    public JSObject launchableApps() { return launchableApps(true); }
+
+    public JSObject launchableApps(boolean includeIcons) {
         PackageManager pm = context.getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN);
         launcher.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -47,12 +71,15 @@ public final class NativeFlowAppCatalog {
         Set<String> protectedPackages = permissions.protectedPackages(pm);
         Map<String, JSObject> unique = new HashMap<>();
         for (ResolveInfo info : infos) {
+            if (info.activityInfo == null) continue;
             String packageName = info.activityInfo.packageName;
-            if (protectedPackages.contains(packageName) || !isSupportedTargetPackage(packageName)) continue;
+            if (unique.containsKey(packageName) || protectedPackages.contains(packageName)
+                    || !isSupportedTargetPackage(packageName)) continue;
             JSObject app = new JSObject();
             app.put("packageName", packageName);
-            app.put("label", info.loadLabel(pm).toString());
-            app.put("iconDataUri", drawableDataUri(info.loadIcon(pm)));
+            String label = displayLabel(pm, info.activityInfo.applicationInfo);
+            app.put("label", label.isEmpty() ? packageName : label);
+            app.put("iconDataUri", includeIcons ? icon(pm, packageName) : "");
             unique.put(packageName, app);
         }
         List<JSObject> sorted = new ArrayList<>(unique.values());
@@ -66,10 +93,35 @@ public final class NativeFlowAppCatalog {
         return response;
     }
 
-    /**
-     * 过滤目标应用：剔除受保护包和不支持的目标包，去重空字符串。
-     * 不改变原有 Play 渠道排除 com.tencent.mm 的规则。
-     */
+    // Only visible rows need bitmaps. One missing application must not break the selector.
+    JSObject icons(Set<String> names) {
+        if (names.size() > 12) throw new IllegalArgumentException("Too many icons");
+        PackageManager pm = context.getPackageManager();
+        JSObject result = new JSObject();
+        for (String name : installedTargets(names)) result.put(name, icon(pm, name));
+        return result;
+    }
+
+    private String icon(PackageManager pm, String name) {
+        try {
+            return drawableDataUri(pm.getApplicationIcon(name));
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return "";
+        }
+    }
+
+    Set<String> installedTargets(Set<String> requested) {
+        Set<String> allowed = filterTargetApps(requested);
+        Set<String> present = new HashSet<>();
+        Intent launch = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (ResolveInfo info : context.getPackageManager().queryIntentActivities(launch, 0)) {
+            if (info.activityInfo != null && allowed.contains(info.activityInfo.packageName)) {
+                present.add(info.activityInfo.packageName);
+            }
+        }
+        return present;
+    }
+
     public Set<String> filterTargetApps(Set<String> values) {
         Set<String> protectedValues = permissions.protectedPackages(context.getPackageManager());
         boolean isPlay = "play".equals(BuildConfig.CHANNEL);
@@ -117,15 +169,16 @@ public final class NativeFlowAppCatalog {
         int width = Math.max(1, Math.min(96, drawable.getIntrinsicWidth()));
         int height = Math.max(1, Math.min(96, drawable.getIntrinsicHeight()));
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        drawable.setBounds(0, 0, width, height);
-        drawable.draw(canvas);
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        bitmap.compress(Bitmap.CompressFormat.PNG, 90, output);
-        bitmap.recycle();
-        return "data:image/png;base64," + Base64.encodeToString(
-                output.toByteArray(), Base64.NO_WRAP
-        );
+        try {
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, width, height);
+            drawable.draw(canvas);
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 90, output)) return "";
+            return "data:image/png;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP);
+        } finally {
+            bitmap.recycle();
+        }
     }
 
     /**

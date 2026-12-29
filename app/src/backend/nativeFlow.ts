@@ -17,6 +17,8 @@ export interface PermissionState {
   isDomestic: boolean;
   channel: 'play' | 'domestic' | 'base';
   manufacturer?: string;
+  /** Standard Android background restriction only; not OEM autostart or runtime health. */
+  backgroundRestriction?: 'restricted' | 'not_restricted' | 'unknown';
   unsupportedDevice: boolean;
   protectionRuntimeAvailable: boolean;
 }
@@ -31,6 +33,8 @@ export type NativeProtectionStatusName =
 
 export interface NativeProtectionStatus {
   status: NativeProtectionStatusName;
+  reminderEnabled?: boolean;
+  reminderChosen?: boolean;
   reason: string;
   coreProtectionOperational: boolean;
   strongBlockingRequested: boolean;
@@ -49,9 +53,42 @@ export interface NativeProtectionStatus {
   permissions: PermissionState;
 }
 
-export interface NativeSettings {
+export interface RestoreResult {
+  id: string;
+  profile: import('./storage').UserProfile;
+  points?: number;
+  streak?: number;
+}
+
+export interface BackupPreview {
+  token: string;
+  channel: 'play' | 'domestic';
+  checked: boolean;
+  apps: number;
+  skipped: number;
+  usage: number;
+  days: number;
+  events: number;
   limitMinutes: number;
   restDuration: number;
+}
+
+export interface PauseCounts {
+  earlyStopCount?: number;
+  naturalRestCount?: number;
+  reminderStopCount?: number;
+  localBreakCount?: number;
+}
+
+export interface NativeSettings {
+  migrated?: boolean;
+  nativeSetup?: boolean;
+  reminderEnabled?: boolean;
+  restored?: RestoreResult;
+  limitMinutes: number;
+  restDuration: number;
+  allowNaturalRest?: boolean;
+  restFinishCue?: boolean;
   allowEmergencyUnlock: boolean;
   strongBlockingEnabled: boolean;
   monitoringEnabled: boolean;
@@ -77,6 +114,8 @@ export interface RecentRuntimeTick {
 }
 
 export interface RuntimeTrackingDiagnostics {
+  recentDelayMs?: number;
+  recentDelayReplayed?: boolean;
   tickCount: number;
   detectorNonEmptyTickCount: number;
   targetTrueTickCount: number;
@@ -145,46 +184,56 @@ export interface NativeFlowPlugin {
   stopService(): Promise<void>;
   beginRest(): Promise<{ beginRequestToken: string }>;
   cancelRest(options: { beginRequestToken: string }): Promise<void>;
-  getCurrentApp(): Promise<{ packageName: string }>;
+  getCurrentApp(): Promise<{ packageName: string; label?: string }>;
   getCurrentFatigueLevel(): Promise<{ level: number; minutes: number }>;
   getProtectionStatus(): Promise<NativeProtectionStatus>;
   getBlockState(): Promise<{
     state: BlockState;
     sessionSeconds: number;
     graceUntil: number;
+    graceRestSessionId?: number;
     blockedPackage: string;
     restStartedAt: number;
     restRequiredSeconds: number;
     restSessionId?: number;
+    restCancellationPending?: boolean;
+    completedRestSessionId?: number;
+    interruptedRestSessionId?: number;
+    interruptedRestAt?: number;
+    interruptionNoticeSeen?: boolean;
     restClockValid?: boolean;
     restRemainingMs?: number;
     restRemainingSeconds?: number;
+    restBeginRequestToken?: string;
+    restBeginRequestStatusToken?: string;
+    restBeginRequestStatus?: 'PENDING' | 'ACCEPTED' | 'REJECTED' | '';
+    restBeginRequestErrorCode?: string;
   }>;
+  acknowledgeRestInterruption(options: { sessionId: number }): Promise<void>;
   completeRestAndUnlock(options: {
     activity: 'eye' | 'stretch' | 'breathe';
     duration: number;
     restSessionId: number;
+    returnToDesktop?: boolean;
   }): Promise<{ graceUntil: number; points: number; streak: number; achievement: string }>;
-  requestEmergencyUnlock(): Promise<{
-    allowed: boolean;
-    graceUntil: number;
-    remainingToday: number;
-  }>;
-  getLaunchableApps(): Promise<{ apps: LaunchableApp[] }>;
+  getLaunchableApps(options?: { includeIcons: boolean }): Promise<{ apps: LaunchableApp[] }>;
+  getAppIcons(options: { packageNames: string[] }): Promise<Record<string, string>>;
   saveTargetApps(options: { packageNames: string[] }): Promise<void>;
   saveSettings(options: Partial<{
     limitMinutes: number;
     restDuration: number;
     targetApps: string[];
+    allowNaturalRest: boolean;
+    restFinishCue: boolean;
     allowEmergencyUnlock: boolean;
     strongBlockingEnabled: boolean;
     monitoringEnabled: boolean;
   }>): Promise<void>;
   loadSettings(): Promise<NativeSettings>;
   getAppUsageList(): Promise<{
-    apps: Array<{ packageName: string; totalTimeSeconds: number }>;
+    apps: Array<{ packageName: string; label?: string; totalTimeSeconds: number }>;
   }>;
-  getDashboardSummary(): Promise<{
+  getDashboardSummary(): Promise<PauseCounts & {
     blockCount: number;
     restCount: number;
     rescuedSeconds: number;
@@ -198,7 +247,7 @@ export interface NativeFlowPlugin {
     reflectionValue: number;
   }>;
   getStatisticsHistory(options: { days: number }): Promise<{
-    days: Array<{
+    days: Array<PauseCounts & {
       date: string;
       screenTimeSeconds: number;
       restCount: number;
@@ -230,11 +279,19 @@ export interface NativeFlowPlugin {
     channel: string;
     packageName: string;
     databaseVersion: number;
+    databaseSchemaCurrent: boolean;
     serviceAlive: boolean;
+    heartbeatFresh?: boolean;
     serviceHeartbeatAt: number;
     persistedServiceHeartbeatAt?: number;
     lastUsageEventAt: number;
     state: BlockState;
+    persistedBlockState?: BlockState;
+    persistedRestSessionPresent?: boolean;
+    timingObservation?: 'NO_RECENT_SAMPLE' | 'TIMER_STALLED' | 'TIMER_MOVED' | 'REST_DELAYED' | 'REST_IDLE' | 'REST_PENDING' | 'REST_VERIFIED';
+    restCancellationPending?: boolean;
+    recentRestInterrupted?: boolean;
+    coreRuntimeHealthReason?: string;
     sessionSeconds: number;
     graceUntil: number;
     monitoringConfigured: boolean;
@@ -258,6 +315,14 @@ export interface NativeFlowPlugin {
   }): Promise<{ migrated: boolean; version: number }>;
   exportLocalData(options?: { uiData?: Record<string, unknown> }): Promise<{ json: string }>;
   shareLocalData(options?: { uiData?: Record<string, unknown> }): Promise<void>;
+  createBackup(options: { profile: Pick<import('./storage').UserProfile, 'name' | 'type' | 'dailyGoal' | 'selectedBackground'> }): Promise<{ cancelled?: boolean; bytes?: number }>;
+  chooseBackup(): Promise<{ cancelled: true } | BackupPreview>;
+  discardBackup(options: { token: string }): Promise<void>;
+  restoreBackup(options: { token: string }): Promise<RestoreResult>;
+  acknowledgeBackup(options: { id: string }): Promise<void>;
+  reportReady(): Promise<void>;
+  openLocalBreak(): Promise<void>;
+  openNativeHome(): Promise<void>;
   clearLocalData(): Promise<void>;
   getBuildInfo(): Promise<{
     versionName: string;
@@ -265,7 +330,7 @@ export interface NativeFlowPlugin {
     channel: string;
     packageName: string;
   }>;
-  consumePendingNavigation(): Promise<{ path: string }>;
+  consumePendingNavigation(): Promise<{ path: string; interruptedSession?: number }>;
   getCrashLogs(): Promise<{ logs: Array<{ filename: string; timestamp: number; content: string }> }>;
   clearCrashLogs(): Promise<void>;
   addListener(

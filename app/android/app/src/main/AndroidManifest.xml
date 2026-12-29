@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Only check whether an explicit WebView request may use metered data. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -27,26 +28,60 @@
     <application
         android:name=".FlowBreakApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/flowbreak_data_extraction"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
-        <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
-            android:name=".MainActivity"
-            android:label="@string/title_activity_main"
-            android:theme="@style/AppTheme.NoActionBarLaunch"
-            android:launchMode="singleTask"
-            android:exported="true">
+        <!-- Opt out of WebView usage metrics. Keep Safe Browsing enabled. -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
 
+        <!-- Only the native launcher is public. Never forward extras to the WebView. -->
+        <activity
+            android:name=".MainActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:launchMode="singleTop"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
         </activity>
+        <activity
+            android:name=".LocalBreakActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+
+        <activity
+            android:name=".SetupActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+        <activity
+            android:name=".AppPickerActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+        <activity
+            android:name=".HistoryActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+        <activity
+            android:name=".RestEntryActivity"
+            android:theme="@style/LocalBreakTheme"
+            android:exported="false" />
+
+        <!-- API 36 can update resource overlays during boot. Keep the bundled
+             WebView alive and pass configuration changes through BridgeActivity. -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|assetsPaths"
+            android:name=".FlowActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:exported="false" />
 
         <activity
             android:name=".BlockActivity"
@@ -63,6 +98,14 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="健康提醒：监控连续使用时长" />
         </service>
 
+        <service
+            android:name="com.flowbreak.app.ReminderService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="用户主动开启的本机使用时长提醒，仅在所选应用达到时长时发通知" />
+        </service>
+
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -75,6 +118,18 @@
                 <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
+
+        <!-- Native controls use the system font. Do not ask a downloadable font
+             provider to fetch emoji on startup. Keep the other startup entries. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:exported="false"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
 
         <provider
             android:name="androidx.core.content.FileProvider"

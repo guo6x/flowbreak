@@ -15,20 +15,3 @@ export interface ThemeGlow {
   baseBg: string;
   colors: string[];
 }
-
-export interface AmbientParticle {
-  emoji: string;
-  x: number;
-  rotate: number;
-  duration: number;
-  delay: number;
-  left: number;
-}
-
-export interface ConfettiPiece {
-  rotate: number;
-  duration: number;
-  delay: number;
-  left: number;
-  color: string;
-}

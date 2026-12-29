@@ -68,29 +68,33 @@ public final class PullbackOutcomeTracker {
             return Update.unchanged(this);
         }
 
+        // Only the overlap with [startedAt, graceUntil) belongs to this
+        // observation. The next session owns the part after the deadline.
+        long end = Math.min(now, graceUntil);
+        if (end < startedAt) return Update.unchanged(this);
+        long start = Math.max(startedAt, now - Math.max(0L, targetDeltaMs));
+        boolean returned = targetInForeground && start < graceUntil;
+        boolean wasAway = sawTarget && leftTargetsAt > 0L
+                && (returned ? start : end) - leftTargetsAt >= AWAY_SUCCESS_MS;
         boolean returnObservedNow = false;
-        if (targetInForeground) {
+        if (returned && !wasAway) {
             sawTarget = true;
-            targetMs += Math.max(0L, targetDeltaMs);
+            targetMs += Math.max(0L, end - start);
             leftTargetsAt = 0L;
             if (!returnReported) {
                 returnReported = true;
                 returnObservedNow = true;
             }
-        } else if (sawTarget && leftTargetsAt == 0L) {
-            leftTargetsAt = now;
+        } else if (!returned && sawTarget && leftTargetsAt == 0L) {
+            leftTargetsAt = end;
         }
 
-        boolean stayedAway = sawTarget
-                && leftTargetsAt > 0L
-                && now - leftTargetsAt >= AWAY_SUCCESS_MS;
-        boolean expired = now >= graceUntil;
-        if (!stayedAway && !expired) {
+        if (!wasAway && now < graceUntil) {
             return new Update(returnObservedNow, false, false, targetMs / 1000L);
         }
 
         resolved = true;
-        success = stayedAway || !sawTarget;
+        success = wasAway || !sawTarget;
         return new Update(returnObservedNow, true, success, targetMs / 1000L);
     }
 

@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router";
 import Permissions from "../Permissions";
 import { NativeFlow } from "../../backend/nativeFlow";
 import { useNativePermissions } from "../../hooks/useNativePermissions";
+import { useStore } from "../../hooks/useStore";
 
 const mockNavigate = vi.fn();
 const mockRefresh = vi.fn();
@@ -25,6 +26,7 @@ vi.mock("../../backend/nativeFlow", () => ({
     requestIgnoreBatteryOptimizations: vi.fn(),
     requestAccessibilityPermission: vi.fn(),
     openAutoStartSettings: vi.fn(),
+    openLocalBreak: vi.fn().mockResolvedValue(undefined),
   },
   PermissionState: {},
 }));
@@ -46,8 +48,8 @@ function renderPermissions(overrides: Record<string, any> = {}) {
   (useNativePermissions as any).mockReturnValue({
     isNative: overrides.isNative ?? false,
     permissions: { ...basePermissions, ...overrides },
-    checking: false,
-    error: "",
+    checking: overrides.checking ?? false,
+    error: overrides.error ?? "",
     refresh: mockRefresh,
   });
   return render(
@@ -59,10 +61,36 @@ function renderPermissions(overrides: Record<string, any> = {}) {
 
 describe("Permissions", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
+    useStore.setState({ profile: { ...useStore.getState().profile, onboardingDone: false } });
     mockNavigate.mockClear();
     mockRefresh.mockClear();
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockReset();
     vi.mocked(NativeFlow.requestAccessibilityPermission).mockResolvedValue();
+    vi.mocked(NativeFlow.openAutoStartSettings).mockReset();
+    vi.mocked(NativeFlow.openAutoStartSettings).mockResolvedValue();
+  });
+
+  it.each([
+    { checking: true, error: "" },
+    { checking: false, error: "检测失败，请重试" },
+  ])("未获得本次读数时不把默认或缓存权限展示为可操作的结论 ($checking)", ({ checking, error }) => {
+    renderPermissions({ isNative: true, checking, error, hasOverlay: true });
+    expect(screen.queryByText("去开启")).toBeNull();
+    expect(screen.queryByText("查看设置")).toBeNull();
+    expect(screen.getByRole("button", { name: "检测使用情况访问" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "检测悬浮窗权限" })).toBeDisabled();
+    const retry = screen.getByRole("button", { name: "重新检测权限" });
+    if (checking) expect(retry).toBeDisabled();
+    else {
+      fireEvent.click(retry);
+      expect(mockRefresh).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("初次进入时所需权限可直接阅读", () => {
+    renderPermissions({ isNative: true });
+    expect(screen.getByText("使用情况访问")).toBeVisible();
   });
 
   it("两个必需权限都开启时可继续", () => {
@@ -70,6 +98,13 @@ describe("Permissions", () => {
     const btn = screen.getByText("继续设置保护");
     expect(btn).toBeInTheDocument();
     expect((btn as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('复查权限后直接返回首页，不要求重新设置时长和应用', () => {
+    useStore.setState({ profile: { ...useStore.getState().profile, onboardingDone: true } });
+    renderPermissions({ isNative: true, hasUsageStats: true, hasOverlay: true });
+    fireEvent.click(screen.getByRole('button', { name: '返回首页' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
 
   it("缺usage时按钮提示usage", () => {
@@ -118,10 +153,28 @@ describe("Permissions", () => {
       unsupportedDevice: true,
       protectionRuntimeAvailable: false,
     });
-    expect(screen.getAllByText("当前版本暂不支持在此设备上开启保护").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("这台设备暂不支持自动拦截").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("提升后台稳定性（可稍后设置）")).toBeNull();
-    const btn = screen.getByRole("button", { name: "当前版本暂不支持在此设备上开启保护" });
+    const btn = screen.getByRole("button", { name: "这台设备暂不支持自动拦截" });
     expect(btn).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '查看使用指南和支持范围' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/help', { state: { fromPermissions: true } });
+    expect(NativeFlow.requestUsageStatsPermission).not.toHaveBeenCalled();
+  });
+
+  it("在 iQOO 上能打开自由休息，自检入口失败后可重试，不触发授权", async () => {
+    renderPermissions({ isNative: true, manufacturer: "iqoo", unsupportedDevice: true });
+    vi.mocked(NativeFlow.openLocalBreak).mockRejectedValueOnce(new Error("busy"));
+    const local = screen.getByRole("button", { name: /自由休息与后台检查/ });
+    fireEvent.click(local);
+    expect(await screen.findByText("暂时无法打开自由休息，请稍后重试。")).toBeInTheDocument();
+    fireEvent.click(local);
+    await waitFor(() => expect(local).toBeEnabled());
+    expect(NativeFlow.openLocalBreak).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("暂时无法打开自由休息，请稍后重试。")).toBeNull();
+    expect(NativeFlow.requestUsageStatsPermission).not.toHaveBeenCalled();
+    expect(NativeFlow.requestNotificationPermission).not.toHaveBeenCalled();
+    expect(screen.queryByText("重新检测权限")).toBeNull();
   });
 
   it("可选区域默认收起", () => {
@@ -246,5 +299,66 @@ describe("Permissions", () => {
     fireEvent.click(screen.getByRole("button", { name: "开启悬浮窗权限" }));
     expect(NativeFlow.requestOverlayPermission).toHaveBeenCalledOnce();
     expect(NativeFlow.requestUsageStatsPermission).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('两渠道均提供小米后台手动路径，且不伪造授权状态 domestic=%s', async isDomestic => {
+    renderPermissions({ isNative: true, isDomestic, manufacturer: 'Xiaomi' });
+    fireEvent.click(screen.getByText('提升后台稳定性（可稍后设置）'));
+    expect(screen.getByText('小米 / 红米 / 黑鲨 后台设置')).toBeInTheDocument();
+    expect(screen.getByText(/设置中搜索.*后台自启动/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '设置小米 / 红米 / 黑鲨 后台设置' }));
+    await waitFor(() => expect(NativeFlow.openAutoStartSettings).toHaveBeenCalledOnce());
+    expect(await screen.findByText('请在系统中确认')).toBeInTheDocument();
+    expect(screen.getByText(/打开设置不代表已授权/)).toBeInTheDocument();
+  });
+
+  it('三星给出睡眠名单指引，未知厂商仍可打开通用应用详情', () => {
+    renderPermissions({ isNative: true, manufacturer: 'Samsung' });
+    fireEvent.click(screen.getByText('提升后台稳定性（可稍后设置）'));
+    expect(screen.getByText(/从不休眠/)).toBeInTheDocument();
+    expect(screen.queryByText(/三星 自启动/)).toBeNull();
+  });
+
+  it('未知厂商也提供通用后台设置而不是隐藏入口', async () => {
+    renderPermissions({ isNative: true, manufacturer: 'Google' });
+    fireEvent.click(screen.getByText('提升后台稳定性（可稍后设置）'));
+    fireEvent.click(screen.getByRole('button', { name: '设置系统 后台设置' }));
+    await waitFor(() => expect(NativeFlow.openAutoStartSettings).toHaveBeenCalledOnce());
+  });
+
+  it('后台受限警告独立于电池豁免且不成为新增硬权限', () => {
+    renderPermissions({ isNative: true, manufacturer: 'Samsung', hasUsageStats: true,
+      hasOverlay: true, isIgnoringBattery: true, backgroundRestriction: 'restricted' });
+    expect(screen.getByRole('alert')).toHaveTextContent('系统当前限制后台运行');
+    expect(screen.getByRole('button', { name: '继续设置保护' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '查看后台设置建议' }));
+    expect(screen.getByText(/从不休眠/)).toBeInTheDocument();
+  });
+
+  it.each(['unknown', 'not_restricted', undefined])('不把未知或未受限状态当故障 %s', backgroundRestriction => {
+    renderPermissions({ isNative: true, backgroundRestriction });
+    expect(screen.queryByText(/系统当前限制后台运行/)).toBeNull();
+  });
+
+  it('后台设置全部不可达时如实报错，不标记已打开', async () => {
+    vi.mocked(NativeFlow.openAutoStartSettings).mockRejectedValueOnce(new Error('请在系统设置中手动查找 FlowBreak'));
+    renderPermissions({ isNative: true, manufacturer: 'OPPO' });
+    fireEvent.click(screen.getByText('提升后台稳定性（可稍后设置）'));
+    fireEvent.click(screen.getByRole('button', { name: '设置OPPO / 一加 / realme 后台设置' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('请在系统设置中手动查找 FlowBreak');
+    expect(screen.queryByText('请在系统中确认')).toBeNull();
+  });
+
+  it('先打开成功后重试失败时清除旧成功描述', async () => {
+    renderPermissions({ isNative: true, manufacturer: 'OPPO' });
+    fireEvent.click(screen.getByText('提升后台稳定性（可稍后设置）'));
+    const open = screen.getByRole('button', { name: '设置OPPO / 一加 / realme 后台设置' });
+    fireEvent.click(open);
+    expect(await screen.findByText('请在系统中确认')).toBeInTheDocument();
+    vi.mocked(NativeFlow.openAutoStartSettings).mockRejectedValueOnce(new Error('本次无法打开系统设置'));
+    fireEvent.click(open);
+    expect(await screen.findByRole('alert')).toHaveTextContent('本次无法打开系统设置');
+    expect(screen.queryByText('请在系统中确认')).toBeNull();
+    expect(screen.queryByText(/已打开系统设置/)).toBeNull();
   });
 });

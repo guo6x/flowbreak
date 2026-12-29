@@ -1,12 +1,10 @@
 package com.flowbreak.app;
 
-import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.KeyguardManager;
 import android.app.Service;
 import android.app.usage.UsageStatsManager;
-import android.content.pm.ServiceInfo;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -25,11 +23,12 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.Log;
 import androidx.annotation.Nullable;
-import androidx.core.app.ServiceCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -42,7 +41,6 @@ public class FlowForegroundService extends Service {
     public static final String ACTION_BEGIN_REST = "com.flowbreak.app.BEGIN_REST";
     public static final String ACTION_COMPLETE_REST = "com.flowbreak.app.COMPLETE_REST";
     public static final String ACTION_CANCEL_REST = "com.flowbreak.app.CANCEL_REST";
-    public static final String ACTION_EMERGENCY = "com.flowbreak.app.EMERGENCY";
 
     public static final String PREF_REST_STARTED_AT = "restStartedAt";
     public static final String PREF_REST_STARTED_ELAPSED_AT = "restStartedElapsedAt";
@@ -64,10 +62,21 @@ public class FlowForegroundService extends Service {
     /** Token that originally created the currently persisted REST session. */
     public static final String PREF_REST_SESSION_BEGIN_REQUEST_TOKEN =
             "restSessionBeginRequestToken";
+    /** Durable marker for a cheat cancellation whose state commit is pending. */
+    public static final String PREF_REST_CHEAT_CANCELLATION_PENDING =
+            "restCheatCancellationPending";
+    /** REST session bound to the pending cheat-cancellation marker. */
+    public static final String PREF_REST_CHEAT_CANCELLATION_SESSION_ID =
+            "restCheatCancellationSessionId";
+    public static final String PREF_INTERRUPTED_REST_SESSION_ID = "interruptedRestSessionId";
+    public static final String PREF_INTERRUPTED_REST_AT = "interruptedRestAt";
     public static final String PREF_COMPLETED_REST_SESSION_ID = "completedRestSessionId";
     public static final String PREF_COMPLETED_REST_GRACE_UNTIL = "completedRestGraceUntil";
     public static final String PREF_PULLBACK_SESSION_ID = "pullbackSessionId";
     public static final String PREF_PULLBACK_STARTED_AT = "pullbackStartedAt";
+    static final String PREF_PULLBACK_STARTED_ELAPSED = "pullbackStartedElapsed";
+    static final String PREF_PULLBACK_BOOT = "pullbackBoot";
+    private static final long OBSERVATION_MS = 10 * 60_000L;
     public static final String PREF_PULLBACK_TARGET_MS = "pullbackTargetMs";
     public static final String PREF_PULLBACK_LEFT_AT = "pullbackLeftAt";
     public static final String PREF_PULLBACK_SAW_TARGET = "pullbackSawTarget";
@@ -78,9 +87,10 @@ public class FlowForegroundService extends Service {
     private static final long EMERGENCY_GRACE_MS = FlowServiceStateStore.EMERGENCY_GRACE_MS;
     private static final long GAP_RECONCILIATION_THRESHOLD_MS =
             GapReconciliationWindow.RECONCILIATION_THRESHOLD_MS;
-    private static final long MAX_CLOCK_SKEW_MS = 60_000L;
     public static final long SERVICE_HEARTBEAT_STALE_MS =
             ProtectionRuntimeHealthEvaluator.SERVICE_HEARTBEAT_STALE_MS;
+    private static final String REST_CHEAT_CANCELLATION_PERSISTENCE_FAILURE =
+            "REST_CHEAT_CANCELLATION_PERSIST_FAILED";
 
     private static volatile BlockStateMachine.State staticState = BlockStateMachine.State.IDLE;
     private static volatile long staticSessionMs;
@@ -92,13 +102,14 @@ public class FlowForegroundService extends Service {
     private static volatile int staticRuntimeTargetCount;
     private static volatile int staticPersistedTargetCount;
     private static volatile boolean staticRuntimeTargetsMatchPersisted;
+    private static volatile RuntimeProtectionConfigSnapshot staticRuntimeProtectionConfig =
+            new RuntimeProtectionConfigSnapshot(Collections.emptySet(), false, 25);
     private static volatile int staticLimitMinutes;
     private static volatile boolean staticTargetAppsEmpty = true;
     private static volatile boolean staticAllowEmergencyUnlock = true;
     private static volatile boolean staticMonitorLooperIsMain;
     private static volatile HandlerThread staticMonitorThreadRef;
-    private static volatile Context staticServiceContext;
-    private static volatile Set<String> staticRuntimeTargetSnapshot = Collections.emptySet();
+    private static volatile android.app.Application staticApplication;
     private static volatile boolean staticServiceRuntimeActive;
     private static volatile FlowForegroundService activeService;
     private static volatile MonitorHeartbeat staticMonitorHeartbeat = MonitorHeartbeat.EMPTY;
@@ -116,6 +127,8 @@ public class FlowForegroundService extends Service {
     private static volatile long staticHistoricalTargetMsRecovered;
     private static final RuntimeTrackingCounters runtimeTracking = new RuntimeTrackingCounters();
     private static final RestCheatEvidence restCheatEvidence = new RestCheatEvidence();
+    private final TimingCheck timingCheck = new TimingCheck();
+    private boolean replayedThisTick;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private HandlerThread monitorThread;
@@ -129,8 +142,14 @@ public class FlowForegroundService extends Service {
     private BlockStateMachine machine;
     private Set<String> targetApps;
     private int limitMinutes;
+    private final PauseEvidence pauseEvidence = new PauseEvidence();
+    private volatile String promptKey = "";
+    private boolean standardMode;
+    private int restSeconds = 180;
     private boolean monitoringEnabled;
-    private boolean screenOn;
+    private volatile int latestStartId;
+    private int appliedStartId;
+    private volatile boolean screenOn;
     private boolean interactionAvailable;
     private KeyguardManager keyguardManager;
     private BlockStateMachine.State lastAnnouncedState = BlockStateMachine.State.IDLE;
@@ -145,6 +164,8 @@ public class FlowForegroundService extends Service {
     // 第二阶段协作类
     private FlowServiceStateStore stateStore;
     private PullbackSessionCoordinator pullbackCoordinator;
+    private long observationStartElapsed;
+    private long observationWallOffset;
     private RestCheatTracker restCheatTracker;
     private NativeFlowPermissionManager permissionManager;
 
@@ -158,10 +179,9 @@ public class FlowForegroundService extends Service {
     private boolean checkpointInitialized;
     private boolean historicalGapIntegrityFailure;
     private long lastCheckpointPersistElapsedMs;
-    private long pausedRestObservationAt;
-    private boolean pausedRestObservationTargetActive;
+    private boolean pullbackCheckpointDue;
+    private boolean usageRestoreDue = true;
     private boolean initialRestRecoveryCaptured;
-    private boolean restHistoryReplayPending;
     private boolean restCompletionPending;
     private long activeRestStartedAt;
     private long activeRestStartedElapsedAt;
@@ -172,7 +192,6 @@ public class FlowForegroundService extends Service {
     private boolean activeRestStartInteractionAvailable;
     private String activeRestStartForegroundPackage = "";
     private Set<String> activeRestTargetApps;
-    private boolean restCheatTimelineAppliedThisTick;
     private boolean monitoringLifecycleClean;
     private boolean monitoringLifecycleInitialized;
     private final Object restCompletionCallbacksLock = new Object();
@@ -180,7 +199,9 @@ public class FlowForegroundService extends Service {
     private final Object restCancellationCallbacksLock = new Object();
     private final Set<TrackedRestCancellationCallback> pendingRestCancellationCallbacks =
             new HashSet<>();
+    private final List<PendingStateTransition> pendingStateTransitions = new ArrayList<>();
     private volatile String pendingRestBeginRequestToken = "";
+    private boolean pendingBeginRequestRecoveryScheduled;
 
     public interface RestCompletionCallback {
         void onSuccess(NativeFlowRestCoordinator.Result result);
@@ -203,7 +224,13 @@ public class FlowForegroundService extends Service {
             if (!runtimeTracking.recordMonitorStart(serviceGeneration, startElapsed, startWall)) {
                 return;
             }
+            boolean wasInteractive = interactionAvailable && screenOn;
+            replayedThisTick = false;
             boolean tickVerified = tick(startWall, startElapsed);
+            if (tickVerified) cueIfDue(startElapsed, serviceGeneration);
+            runtimeTracking.liveness.finishObservation(serviceGeneration,
+                    wasInteractive && interactionAvailable && screenOn, tickVerified, replayedThisTick);
+            if (!tickVerified) timingCheck.breakContinuity();
             long endElapsed = SystemClock.elapsedRealtime();
             long endWall = System.currentTimeMillis();
             runtimeTracking.recordMonitorEnd(serviceGeneration, endElapsed, endWall);
@@ -221,6 +248,15 @@ public class FlowForegroundService extends Service {
                             endElapsed,
                             endWall
                     );
+                }
+                if (tickVerified && !monitoringEnabled && appliedStartId > 0
+                        && appliedStartId == latestStartId && machine != null
+                        && (machine.getState() == BlockStateMachine.State.IDLE
+                            || machine.getState() == BlockStateMachine.State.GRACE)
+                        && runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) {
+                    // A manual rest can own a foreground service while monitoring is
+                    // off. Once settled, there is no reason to keep waking the phone.
+                    finishPausedService(appliedStartId);
                 }
             }
             if (!monitorShutdownRequested && monitorLoop != null) monitorLoop.scheduleNext();
@@ -258,8 +294,7 @@ public class FlowForegroundService extends Service {
                     System.currentTimeMillis()
             );
         }
-        Context applicationContext = getApplicationContext();
-        staticServiceContext = applicationContext == null ? this : applicationContext;
+        staticApplication = getApplication();
         synchronized (runtimeTracking) {
             livenessServiceGeneration = runtimeTracking.recordServiceCreate(
                     System.currentTimeMillis(),
@@ -297,15 +332,36 @@ public class FlowForegroundService extends Service {
                 mainHandler,
                 new FlowOverlayController.Callbacks() {
                     @Override public void onStartRest() { openRest(); }
+                    @Override public boolean canOffer(int level, String key) {
+                        return isCurrentPrompt(key) && isInteractionAvailable()
+                                && isRuntimeTarget(staticForegroundPackage)
+                                && (level == 1 ? staticState == BlockStateMachine.State.PERCEPTION
+                                        : staticState == BlockStateMachine.State.COGNITION);
+                    }
 
-                    @Override public boolean onEmergencyLongPress() {
-                        return runEmergencyUnlockOnMonitorAndWait();
+                    @Override public void onPromptVisible(int level, String key) {
+                        prompted(level == 1 ? BlockStateMachine.State.PERCEPTION : BlockStateMachine.State.COGNITION, key);
+                    }
+
+                    @Override public void onEarlyRest(String key) {
+                        if (!canOffer(2, key)) return;
+                        try {
+                            startActivity(RestEntryActivity.fromPrompt(FlowForegroundService.this, key));
+                        } catch (RuntimeException unavailable) {
+                            alert("该休息了", "可以从首页开始休息。");
+                        }
+                    }
+
+                    @Override public void onEmergencyLongPress(
+                            FlowOverlayController.EmergencyUnlockCompletion completion
+                    ) {
+                        requestEmergencyUnlock(completion);
                     }
 
                     @Override public void onEmergencyExhausted() {
                         postMonitorCommand(() -> alert(
-                                "今日紧急使用已用完",
-                                "完成休息后仍可正常获得访问窗口。"
+                                "紧急解锁暂不可用",
+                                "额度可能已用完，或保护状态暂不可确认；请重试或完成休息。"
                         ));
                     }
 
@@ -336,7 +392,14 @@ public class FlowForegroundService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
         String action = intent == null ? ACTION_START : intent.getAction();
+        long expectedRestSessionId = intent == null
+                ? 0L
+                : intent.getLongExtra(EXTRA_EXPECTED_REST_SESSION_ID, 0L);
+        String beginRequestToken = intent == null
+                ? ""
+                : intent.getStringExtra(EXTRA_REST_BEGIN_REQUEST_TOKEN);
         runtimeTracking.recordServiceStartCommand(
                 livenessServiceGeneration,
                 toSafeStartAction(action),
@@ -344,35 +407,102 @@ public class FlowForegroundService extends Service {
                 SystemClock.elapsedRealtime()
         );
         if (ACTION_STOP.equals(action)) {
+            boolean keepRest = BlockStateMachine.State.RESTING.name().equals(
+                    stateStore.preferences().getString("blockState", ""))
+                    && !NativeFlowPermissionManager.isUnsupportedDevice();
+            if (keepRest) {
+                try {
+                    promoteToForeground();
+                } catch (RuntimeException error) {
+                    Log.e("FlowForegroundService", "Cannot continue manual rest in foreground", error);
+                    stopSelfResult(startId);
+                    return START_NOT_STICKY;
+                }
+            }
             postMonitorCommand(() -> stopMonitoring(startId));
-            return START_NOT_STICKY;
+            return keepRest ? START_STICKY : START_NOT_STICKY;
         }
 
-        if (NativeFlowPermissionManager.requiresUnsupportedOemFailClosed(Build.MANUFACTURER)) {
+        if (NativeFlowPermissionManager.isUnsupportedDevice()
+                || ReminderService.enabled(stateStore.preferences()) || ReminderService.running()) {
             Log.w("FlowForegroundService",
                     NativeFlowPermissionManager.UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING);
+            if (ACTION_BEGIN_REST.equals(action)) {
+                synchronized (runtimeTracking) {
+                    if (runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) {
+                        RestBeginRequestTokenStore.recordRejectedIfCurrent(
+                                getSharedPreferences(FlowServiceStateStore.PREFS, MODE_PRIVATE),
+                                beginRequestToken,
+                                "UNSUPPORTED_DEVICE"
+                        );
+                    }
+                }
+            }
             rejectUnsupportedRuntime(startId);
             return START_NOT_STICKY;
         }
 
         // Foreground promotion stays on the Service/main entry path. The
         // engine command and the monitor loop are serialized on the worker.
-        promoteToForeground();
-        long expectedRestSessionId = intent == null
-                ? 0L
-                : intent.getLongExtra(EXTRA_EXPECTED_REST_SESSION_ID, 0L);
-        String beginRequestToken = intent == null
-                ? ""
-                : intent.getStringExtra(EXTRA_REST_BEGIN_REQUEST_TOKEN);
-        if (ACTION_BEGIN_REST.equals(action) && beginRequestToken != null) {
+        try {
+            promoteToForeground();
+        } catch (RuntimeException error) {
+            Log.e("FlowForegroundService", "Unable to promote service before engine command", error);
+            if (ACTION_BEGIN_REST.equals(action)) {
+                recordBeginRequestFailure(beginRequestToken, "SERVICE_START_FAILED");
+                clearPendingBeginRequestTokenIfMatches(beginRequestToken);
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelfResult(startId);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_BEGIN_REST.equals(action)
+                && beginRequestToken != null
+                && !beginRequestToken.isEmpty()) {
             pendingRestBeginRequestToken = beginRequestToken;
         }
-        postMonitorCommand(() -> handleEngineCommand(
-                action,
-                expectedRestSessionId,
-                beginRequestToken
-        ));
+        boolean commandQueued = postEngineCommand(action, beginRequestToken, foreground -> {
+            appliedStartId = startId;
+            try {
+                handleEngineCommand(action, expectedRestSessionId, beginRequestToken, foreground);
+            } catch (RuntimeException error) {
+                if (!ACTION_BEGIN_REST.equals(action)) throw error;
+                Log.e("FlowForegroundService", "BEGIN_REST engine command failed", error);
+                recordBeginRequestFailure(beginRequestToken, "SERVICE_COMMAND_FAILED");
+                clearPendingBeginRequestTokenIfMatches(beginRequestToken);
+                if (notificationController != null) {
+                    notificationController.updateServiceNotification(snapshot());
+                }
+                startMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
+            }
+        });
+        if (ACTION_BEGIN_REST.equals(action) && !commandQueued) {
+            recordBeginRequestFailure(beginRequestToken, "SERVICE_COMMAND_NOT_QUEUED");
+            clearPendingBeginRequestTokenIfMatches(beginRequestToken);
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelfResult(startId);
+            return START_NOT_STICKY;
+        }
         return START_STICKY;
+    }
+
+    private void recordBeginRequestFailure(String beginRequestToken, String errorCode) {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return;
+            SharedPreferences preferences = stateStore == null
+                    ? getSharedPreferences(FlowServiceStateStore.PREFS, MODE_PRIVATE)
+                    : stateStore.preferences();
+            boolean validActiveRest = stateStore != null && isPersistedRestSessionValid(
+                    preferences, System.currentTimeMillis(), SystemClock.elapsedRealtime()
+            );
+            if (validActiveRest) {
+                RestBeginRequestTokenStore.recordAcceptedIfCurrent(preferences, beginRequestToken);
+            } else {
+                RestBeginRequestTokenStore.recordRejectedIfCurrent(
+                        preferences, beginRequestToken, errorCode
+                );
+            }
+        }
     }
 
     /** Stop a runtime start attempt without deleting the user's configuration. */
@@ -388,10 +518,25 @@ public class FlowForegroundService extends Service {
     private void handleEngineCommand(
             String action,
             long expectedRestSessionId,
-            String beginRequestToken
+            String beginRequestToken,
+            String restForeground
     ) {
         if (ACTION_BEGIN_REST.equals(action)) {
-            if (stateStore == null || !RestBeginRequestTokenStore.isCurrentRequest(
+            if (stateStore == null) {
+                recordBeginRequestFailure(beginRequestToken, "SERVICE_STATE_UNAVAILABLE");
+                clearPendingBeginRequestTokenIfMatches(beginRequestToken);
+                return;
+            }
+            if (!RestBeginRequestTokenStore.isPendingCurrentRequest(
+                    stateStore.preferences(), beginRequestToken
+            )) {
+                Log.i("FlowForegroundService", "Ignoring resolved BEGIN_REST command");
+                clearPendingBeginRequestTokenIfMatches(beginRequestToken);
+                notificationController.updateServiceNotification(snapshot());
+                startMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
+                return;
+            }
+            if (!RestBeginRequestTokenStore.isCurrentRequest(
                     stateStore.preferences(), beginRequestToken
             )) {
                 Log.i("FlowForegroundService", "Ignoring stale BEGIN_REST command");
@@ -410,6 +555,11 @@ public class FlowForegroundService extends Service {
                 if (!cancelInvalidRestOnMonitor(staleSessionId)) {
                     Log.w("FlowForegroundService",
                             "Unable to reset invalid REST clock before new begin");
+                    RestBeginRequestTokenStore.recordRejectedIfCurrent(
+                            stateStore.preferences(),
+                            beginRequestToken,
+                            "REST_CLOCK_RECOVERY_FAILED"
+                    );
                     clearPendingBeginRequestTokenIfMatches(beginRequestToken);
                     return;
                 }
@@ -422,10 +572,26 @@ public class FlowForegroundService extends Service {
                 Log.w("FlowForegroundService",
                         "BEGIN_REST rejected: current protection runtime is unhealthy");
                 postOverlayAction(() -> overlayController.dismissAll());
+                RestBeginRequestTokenStore.recordRejectedIfCurrent(
+                        stateStore.preferences(),
+                        beginRequestToken,
+                        "PROTECTION_RUNTIME_UNHEALTHY"
+                );
                 clearPendingBeginRequestTokenIfMatches(beginRequestToken);
             } else {
-                beginRestSession(beginRequestToken);
-                postOverlayAction(() -> overlayController.dismissBlocker());
+                boolean started = beginRestSession(beginRequestToken, restForeground);
+                if (started) {
+                    RestBeginRequestTokenStore.recordAcceptedIfCurrent(
+                            stateStore.preferences(), beginRequestToken
+                    );
+                    postOverlayAction(() -> overlayController.dismissAll());
+                } else {
+                    RestBeginRequestTokenStore.recordRejectedIfCurrent(
+                            stateStore.preferences(),
+                            beginRequestToken,
+                            "REST_SESSION_PERSISTENCE_FAILED"
+                    );
+                }
                 clearPendingBeginRequestTokenIfMatches(beginRequestToken);
             }
         } else if (ACTION_COMPLETE_REST.equals(action)) {
@@ -433,20 +599,31 @@ public class FlowForegroundService extends Service {
             // monitor-owned request after a final history verification.
             load();
             persistState(true);
-            postOverlayAction(() -> overlayController.dismissBlocker());
+            postOverlayAction(() -> overlayController.dismissAll());
         } else if (ACTION_CANCEL_REST.equals(action)) {
             if (!cancelRestOnMonitor(expectedRestSessionId, beginRequestToken)) {
                 Log.i("FlowForegroundService", "Ignoring stale CANCEL_REST command");
             }
-        } else if (ACTION_EMERGENCY.equals(action)) {
-            machine.emergencyUnlock(System.currentTimeMillis(), EMERGENCY_GRACE_MS);
-            stateStore.clearActiveRestSession();
-            clearActiveRestWindow();
-            clearPullbackTracker();
-            anchorCheckpointToNow(false, false, "");
-            persistState(true);
-            postOverlayAction(() -> overlayController.dismissBlocker());
         } else {
+            // START and RELOAD must not rewind a live interval to the last periodic
+            // checkpoint. REST transitions have their own durable, session-bound receipts.
+            synchronized (runtimeTracking) {
+                if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                        || stateStore.isDataErasing()) return;
+                if (machine != null && checkpointInitialized && monitoringEnabled
+                        && (machine.getState() != BlockStateMachine.State.RESTING
+                            || (activeRestSessionId > 0L && !isCurrentRestCancellationPending()
+                                && activeRestSessionId == stateStore.preferences()
+                                        .getLong(PREF_REST_SESSION_ID, 0L)))
+                        && machine.getState().name().equals(stateStore.preferences()
+                                .getString("blockState", BlockStateMachine.State.IDLE.name()))) {
+                    if (!persistStateLocked(true)) {
+                        Log.w("FlowForegroundService", "Could not checkpoint the active session before reload");
+                        startMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
+                        return;
+                    }
+                }
+            }
             load();
         }
 
@@ -455,6 +632,16 @@ public class FlowForegroundService extends Service {
     }
 
     private boolean cancelRestOnMonitor(long expectedRestSessionId, String beginRequestToken) {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return false;
+            return cancelRestOnMonitorCurrentGeneration(expectedRestSessionId, beginRequestToken);
+        }
+    }
+
+    private boolean cancelRestOnMonitorCurrentGeneration(
+            long expectedRestSessionId,
+            String beginRequestToken
+    ) {
         long currentRestSessionId = stateStore == null
                 ? 0L
                 : stateStore.preferences().getLong(PREF_REST_SESSION_ID, 0L);
@@ -472,10 +659,9 @@ public class FlowForegroundService extends Service {
         }
         long nowWallMs = System.currentTimeMillis();
         long nowElapsedMs = SystemClock.elapsedRealtime();
-        BlockStateMachine.State resultingState = BlockStateMachine.stateFor(
-                machine.getSessionMs(),
-                limitMinutes * 60_000L
-        );
+        machine.refreshAccessClock(nowWallMs, nowElapsedMs);
+        BlockStateMachine.State resultingState =
+                machine.stateAfterCancellation(limitMinutes * 60_000L, nowWallMs);
         FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
                 nowWallMs,
                 nowElapsedMs,
@@ -488,7 +674,7 @@ public class FlowForegroundService extends Service {
                 beginRequestToken,
                 resultingState,
                 machine.getSessionMs(),
-                machine.getGraceUntil(),
+                resultingState == BlockStateMachine.State.GRACE ? machine.getGraceUntil() : 0L,
                 machine.getLeftTargetsAt(),
                 machine.getBlockedPackage(),
                 pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
@@ -500,10 +686,10 @@ public class FlowForegroundService extends Service {
 
         // Publish the in-memory transition only after the matching durable state
         // and session cleanup have committed together.
-        machine.cancelRest(limitMinutes * 60_000L);
+        machine.cancelRest(limitMinutes * 60_000L, nowWallMs);
+        // Resuming an existing threshold is not a new intervention or block.
+        lastAnnouncedState = machine.getState();
         clearActiveRestWindow();
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
         machine.seedCheckpoint(nowWallMs, checkpointTargetActive);
         if (usageAccumulator != null) {
             usageAccumulator.restoreObservationAnchor(
@@ -522,6 +708,7 @@ public class FlowForegroundService extends Service {
         lastCheckpointPersistElapsedMs = nowElapsedMs;
         monitoringLifecycleClean = !monitoringEnabled
                 && machine.getState() == BlockStateMachine.State.IDLE;
+        clearIntegrityFailureIfCurrent();
         publishState();
         return true;
     }
@@ -533,50 +720,57 @@ public class FlowForegroundService extends Service {
      * a trusted wall-clock interval.
      */
     private boolean cancelInvalidRestOnMonitor(long expectedRestSessionId) {
-        if (machine == null || stateStore == null) return false;
-        SharedPreferences preferences = stateStore.preferences();
-        String activeBeginToken = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
-        String nextBeginToken = nextBeginRequestTokenForCleanup(preferences, activeBeginToken);
-        long nowWallMs = System.currentTimeMillis();
-        long nowElapsedMs = SystemClock.elapsedRealtime();
-        BlockStateMachine.State resultingState = BlockStateMachine.stateFor(
-                machine.getSessionMs(), limitMinutes * 60_000L
-        );
-        FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
-                nowWallMs, nowElapsedMs, false, false, ""
-        );
-        if (!stateStore.commitInvalidRestCancellation(
-                expectedRestSessionId,
-                activeBeginToken,
-                nextBeginToken,
-                resultingState,
-                machine.getSessionMs(),
-                machine.getGraceUntil(),
-                machine.getLeftTargetsAt(),
-                machine.getBlockedPackage(),
-                pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
-                checkpoint,
-                nowWallMs,
-                nowElapsedMs,
-                RestSessionClock.currentBootCount(this)
-        )) {
-            return false;
+        synchronized (runtimeTracking) {
+            // The session reset is a durable enforcement transition, not just
+            // a local recovery. Serialize it with service replacement so an
+            // obsolete monitor can never cancel the replacement's REST state.
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || machine == null
+                    || stateStore == null) {
+                return false;
+            }
+            SharedPreferences preferences = stateStore.preferences();
+            String activeBeginToken = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
+            String nextBeginToken = nextBeginRequestTokenForCleanup(preferences, activeBeginToken);
+            long nowWallMs = System.currentTimeMillis();
+            long nowElapsedMs = SystemClock.elapsedRealtime();
+            machine.refreshAccessClock(nowWallMs, nowElapsedMs);
+            BlockStateMachine.State resultingState =
+                    machine.stateAfterCancellation(limitMinutes * 60_000L, nowWallMs);
+            FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
+                    nowWallMs, nowElapsedMs, false, false, ""
+            );
+            if (!stateStore.commitInvalidRestCancellation(
+                    expectedRestSessionId,
+                    activeBeginToken,
+                    nextBeginToken,
+                    resultingState,
+                    machine.getSessionMs(),
+                    resultingState == BlockStateMachine.State.GRACE ? machine.getGraceUntil() : 0L,
+                    machine.getLeftTargetsAt(),
+                    machine.getBlockedPackage(),
+                    pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
+                    checkpoint,
+                    nowWallMs,
+                    nowElapsedMs,
+                    RestSessionClock.currentBootCount(this)
+            )) {
+                return false;
+            }
+            machine.cancelRest(limitMinutes * 60_000L, nowWallMs);
+            clearActiveRestWindow();
+            machine.seedCheckpoint(nowWallMs, false);
+            if (usageAccumulator != null) {
+                usageAccumulator.restoreObservationAnchor(nowWallMs, "", false);
+            }
+            recordCheckpoint(nowWallMs, nowElapsedMs, false, false, "");
+            lastCheckpointPersistElapsedMs = nowElapsedMs;
+            monitoringLifecycleClean = !monitoringEnabled
+                    && machine.getState() == BlockStateMachine.State.IDLE;
+            lastAnnouncedState = machine.getState();
+            publishStateLocked();
+            return true;
         }
-        machine.cancelRest(limitMinutes * 60_000L);
-        clearActiveRestWindow();
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
-        machine.seedCheckpoint(nowWallMs, false);
-        if (usageAccumulator != null) {
-            usageAccumulator.restoreObservationAnchor(nowWallMs, "", false);
-        }
-        recordCheckpoint(nowWallMs, nowElapsedMs, false, false, "");
-        lastCheckpointPersistElapsedMs = nowElapsedMs;
-        monitoringLifecycleClean = !monitoringEnabled
-                && machine.getState() == BlockStateMachine.State.IDLE;
-        lastAnnouncedState = machine.getState();
-        publishState();
-        return true;
     }
 
     private void clearPendingBeginRequestTokenIfMatches(String beginRequestToken) {
@@ -609,18 +803,45 @@ public class FlowForegroundService extends Service {
     }
 
     private void stopMonitoring(int startId) {
-        stopMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_USER_STOP);
-        monitoringEnabled = false;
-        if (!monitoringLifecycleClean
-                || machine == null
-                || machine.getState() != BlockStateMachine.State.IDLE) {
-            resetMonitoringLifecycle(System.currentTimeMillis(), SystemClock.elapsedRealtime());
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing()) return;
+            // Both bridge entry points persist intent before dispatch. A later START
+            // may have already won, even before its service command arrives.
+            if (stateStore.preferences().getBoolean("monitoringEnabled", true)) return;
+            appliedStartId = startId;
+            monitoringEnabled = false;
+            publishRuntimeConfigurationSnapshotLocked(targetApps, false, limitMinutes,
+                    staticAllowEmergencyUnlock);
+            postOverlayAction(() -> overlayController.dismissAll());
+            long now = System.currentTimeMillis();
+            if (machine != null) machine.refreshAccessClock(now, SystemClock.elapsedRealtime());
+            boolean resting = machine != null && machine.getState() == BlockStateMachine.State.RESTING;
+            if (resting || (machine != null && machine.getState() == BlockStateMachine.State.GRACE
+                    && machine.getGraceUntil() > now)) {
+                // Clear only normal usage observation. The manual rest is still
+                // checked from its frozen start and grace keeps its original deadline.
+                anchorCheckpointToNow(false, false, "");
+                persistStateLocked(true);
+                if (resting && !NativeFlowPermissionManager.isUnsupportedDevice()) {
+                    notificationController.updateServiceNotification(snapshot());
+                    startMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
+                    return;
+                }
+            } else if (!monitoringLifecycleClean || machine == null
+                    || machine.getState() != BlockStateMachine.State.IDLE) {
+                resetMonitoringLifecycle(now, SystemClock.elapsedRealtime());
+            }
+            finishPausedService(startId);
         }
-        stateStore.setMonitoringEnabled(false);
-        postOverlayAction(() -> overlayController.dismissBlocker());
+    }
+
+    private void finishPausedService(int startId) {
+        stopMonitorLoop(MonitorLivenessDiagnostics.LOOP_REASON_USER_STOP);
         mainHandler.post(() -> {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelfResult(startId);
+            if (activeService != this || latestStartId != startId || monitorShutdownRequested
+                    || stateStore.preferences().getBoolean("monitoringEnabled", true)) return;
+            if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE);
         });
     }
 
@@ -629,19 +850,19 @@ public class FlowForegroundService extends Service {
      * intact, while a later start must begin from a fresh non-target anchor.
      */
     private void resetMonitoringLifecycle(long nowWallMs, long nowElapsedMs) {
-        if (usageAccumulator != null && stateStore != null && repository != null) {
-            flushPendingUsage(true);
-        }
+        if (!promptKey.isEmpty()) clearPromptNotification();
+        forgetPause();
+        timingCheck.reset();
         if (foregroundDetector != null) foregroundDetector.reset();
         if (usageAccumulator != null) usageAccumulator.resetObservation(nowWallMs);
         if (restCheatTracker != null) restCheatTracker.reset();
-        staticForegroundPackage = "";
+        if (!updateStaticForegroundPackageIfCurrent("")) return;
         if (machine != null) {
             machine.stopMonitoring(nowWallMs);
             machine.seedCheckpoint(nowWallMs, false);
         }
         if (stateStore != null) {
-            stateStore.clearActiveRestSession();
+            if (!clearActiveRestSessionIfCurrent()) return;
         }
         clearActiveRestWindow();
         if (pullbackCoordinator != null && stateStore != null) {
@@ -651,8 +872,6 @@ public class FlowForegroundService extends Service {
             usageAccumulator.restoreObservationAnchor(nowWallMs, "", false);
         }
         clearIntegrityFailureIfCurrent();
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
         monitoringLifecycleClean = true;
         if (machine != null) {
             recordCheckpoint(nowWallMs, nowElapsedMs, false, false, "");
@@ -667,6 +886,9 @@ public class FlowForegroundService extends Service {
      * the next healthy cycle start at the current instant.
      */
     private void failClosedForIntegrity(String reason, long nowWallMs, long nowElapsedMs) {
+        if (!promptKey.isEmpty()) clearPromptNotification();
+        forgetPause();
+        if (observationStartElapsed > 0L) clearPullbackTracker();
         String normalizedReason = reason == null || reason.isEmpty()
                 ? "PROTECTION_INTEGRITY_FAILURE"
                 : reason;
@@ -678,9 +900,6 @@ public class FlowForegroundService extends Service {
             );
             staticProtectionIntegrityFailureReason = normalizedReason;
         }
-        if (usageAccumulator != null && stateStore != null && repository != null) {
-            flushPendingUsage(forcePersistence);
-        }
         String foregroundBeforeIntegrityFailure = staticForegroundPackage == null
                 ? ""
                 : staticForegroundPackage;
@@ -691,16 +910,15 @@ public class FlowForegroundService extends Service {
         if (foregroundDetector != null) foregroundDetector.resetForIntegrityFailure();
         if (usageAccumulator != null) usageAccumulator.resetObservation(nowWallMs);
         if (restCheatTracker != null) restCheatTracker.reset();
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
-        staticForegroundPackage = "";
+        if (!updateStaticForegroundPackageIfCurrent("")) return;
         if (machine != null) {
             if (shouldCancelRestForIntegrityFailure(machine.getState())) {
                 // A failed live query creates a blind interval. An active rest
                 // cannot be completed after that interval because the service
                 // could not verify that the user stayed away from targets.
-                machine.cancelRest(limitMinutes * 60_000L);
-                if (stateStore != null) stateStore.clearActiveRestSession();
+                machine.refreshAccessClock(nowWallMs, nowElapsedMs);
+                machine.cancelRest(limitMinutes * 60_000L, nowWallMs);
+                if (stateStore != null && !clearActiveRestSessionIfCurrent()) return;
                 clearActiveRestWindow();
                 lastAnnouncedState = machine.getState();
             }
@@ -722,6 +940,9 @@ public class FlowForegroundService extends Service {
             monitoringLifecycleClean = !monitoringEnabled
                     && machine.getState() == BlockStateMachine.State.IDLE;
             persistState(forcePersistence);
+        }
+        if (notificationController != null && forcePersistence) {
+            notificationController.updateServiceNotification(snapshot());
         }
         final boolean showBlocker = showBlockerAfterFailure;
         final String blockerPackage = blockerPackageAfterFailure;
@@ -752,38 +973,61 @@ public class FlowForegroundService extends Service {
     private void clearIntegrityFailureIfCurrent() {
         synchronized (runtimeTracking) {
             if (runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) {
+                if (shouldRetainRestCheatCancellationFailure(
+                        staticProtectionIntegrityFailureReason,
+                        machine == null ? null : machine.getState()
+                )) {
+                    return;
+                }
                 staticProtectionIntegrityFailureReason = "";
             }
         }
     }
 
     /**
-     * Promote this service to foreground with the explicit special-use type.
-     *
-     * Android 14 (API 34) requires the foreground service type to be passed
-     * at runtime; older versions keep the original two-argument behaviour.
-     * The merged manifests for both Play and Domestic channels declare
-     * foregroundServiceType="specialUse" and the matching
-     * FOREGROUND_SERVICE_TYPE_SPECIAL_USE permission, which CI verifies
-     * after every build.
+     * A failed automatic REST-cheat commit leaves the durable session RESTING.
+     * Keep completion blocked until that session is explicitly resolved or a
+     * later retry commits the cancellation; a healthy UsageEvents read alone
+     * must not erase this persistence-integrity failure.
      */
-    // Android Lint may associate this call with the wrong service declaration
-    // when services are split across source-set manifests. The merged manifests
-    // are verified in CI to contain foregroundServiceType="specialUse".
-    @SuppressLint("ForegroundServiceType")
-    private void promoteToForeground() {
-        Notification notification = notificationController.buildServiceNotification(snapshot());
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                    this,
-                    FlowNotificationController.SERVICE_NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            );
-        } else {
-            startForeground(FlowNotificationController.SERVICE_NOTIFICATION_ID, notification);
+    private void markRestCheatCancellationPersistenceFailure() {
+        synchronized (runtimeTracking) {
+            if (runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) {
+                staticProtectionIntegrityFailureReason =
+                        REST_CHEAT_CANCELLATION_PERSISTENCE_FAILURE;
+            }
         }
+        postOverlayAction(() -> {
+            overlayController.dismissBlocker();
+            overlayController.dismissWarningBar();
+            overlayController.dismissGraceCountdown();
+        });
+    }
+
+    private void recoverAfterRestCheatPersistenceFailure(long expectedRestSessionId) {
+        load();
+        if (machine != null
+                && machine.getState() == BlockStateMachine.State.RESTING
+                && stateStore.preferences().getLong(PREF_REST_SESSION_ID, 0L)
+                        == expectedRestSessionId) {
+            markRestCheatCancellationPersistenceFailure();
+        }
+    }
+
+    static boolean shouldRetainRestCheatCancellationFailure(
+            String integrityFailureReason,
+            BlockStateMachine.State currentState
+    ) {
+        return REST_CHEAT_CANCELLATION_PERSISTENCE_FAILURE.equals(integrityFailureReason)
+                && currentState == BlockStateMachine.State.RESTING;
+    }
+
+    private void promoteToForeground() {
+        notificationController.invalidateNotification();
+        Notification notification = notificationController.buildServiceNotification(
+                new FlowNotificationController.State(null, 0L, 0L, 0, true, false, false));
+
+        FlowNotificationController.promote(this, FlowNotificationController.SERVICE_NOTIFICATION_ID, notification);
     }
 
     private FlowNotificationController.State snapshot() {
@@ -792,11 +1036,26 @@ public class FlowForegroundService extends Service {
                 staticSessionMs,
                 staticGraceUntil,
                 staticLimitMinutes,
-                staticTargetAppsEmpty
+                staticTargetAppsEmpty,
+                staticRuntimeProtectionConfig.monitoringEnabled,
+                !staticProtectionIntegrityFailureReason.isEmpty()
+                        || !timingCheck.failure(SystemClock.elapsedRealtime(),
+                                staticRuntimeProtectionConfig.monitoringEnabled, staticState).isEmpty()
         );
     }
 
     private void load() {
+        // A fresh heartbeat from the prior runtime configuration must not make
+        // the newly loaded configuration appear operational before its first
+        // successful monitor tick. Loads are serialized on the monitor owner;
+        // the generation check also prevents an obsolete service from clearing
+        // a replacement service's heartbeat.
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return;
+            staticMonitorHeartbeat = MonitorHeartbeat.EMPTY;
+            timingCheck.reset();
+            restoreUsageIfNeeded();
+        }
         long nowWall = System.currentTimeMillis();
         long nowElapsed = SystemClock.elapsedRealtime();
         FlowServiceRecoveryCoordinator.Result result =
@@ -804,8 +1063,7 @@ public class FlowForegroundService extends Service {
                         stateStore,
                         nowWall,
                         nowElapsed,
-                        RestSessionClock.currentBootCount(this),
-                        true
+                        RestSessionClock.currentBootCount(this)
                 );
         boolean previousMonitoringEnabled = monitoringEnabled;
         boolean lifecycleWasInitialized = monitoringLifecycleInitialized;
@@ -813,16 +1071,39 @@ public class FlowForegroundService extends Service {
         Set<String> runtimeTargets = loadedTargets == null
                 ? Collections.emptySet()
                 : new HashSet<>(loadedTargets);
-        targetApps = Collections.unmodifiableSet(runtimeTargets);
-        staticRuntimeTargetSnapshot = Collections.unmodifiableSet(runtimeTargets);
-        staticRuntimeTargetCount = runtimeTargets.size();
-        limitMinutes = result.config.limitMinutes;
-        monitoringEnabled = result.config.monitoringEnabled;
-        staticLimitMinutes = limitMinutes;
-        staticTargetAppsEmpty = runtimeTargets.isEmpty();
-        staticAllowEmergencyUnlock = result.config.allowEmergencyUnlock;
+        Set<String> immutableRuntimeTargets = Collections.unmodifiableSet(runtimeTargets);
+        int loadedLimitMinutes = result.config.limitMinutes;
+        boolean loadedMonitoringEnabled = result.config.monitoringEnabled;
+        if (!publishRuntimeProtectionConfigSnapshotIfCurrent(
+                livenessServiceGeneration,
+                immutableRuntimeTargets,
+                loadedMonitoringEnabled,
+                loadedLimitMinutes,
+                result.config.allowEmergencyUnlock
+        )) {
+            return;
+        }
+        boolean sameRound = machine != null && monitoringEnabled && loadedMonitoringEnabled
+                && machine.getState() == result.machine.getState()
+                && machine.getSessionMs() == result.machine.getSessionMs()
+                && limitMinutes == loadedLimitMinutes && restSeconds == result.config.restDurationSeconds
+                && immutableRuntimeTargets.equals(targetApps) && standardMode == BreakPlan.standard(stateStore.preferences());
+        if (!sameRound) {
+            if (!promptKey.isEmpty()) clearPromptNotification();
+            forgetPause();
+        }
+        standardMode = BreakPlan.standard(stateStore.preferences());
+        restSeconds = result.config.restDurationSeconds;
+        targetApps = immutableRuntimeTargets;
+        limitMinutes = loadedLimitMinutes;
+        monitoringEnabled = loadedMonitoringEnabled;
         machine = result.machine;
         FlowServiceStateStore.MachineSnapshot machineSnapshot = result.machineSnapshot;
+        if (machine.getState() == BlockStateMachine.State.RESTING
+                && FlowServiceStateStore.isAutomaticRestCancellationPending(
+                        stateStore.preferences(), machineSnapshot.restSessionId)) {
+            markRestCheatCancellationPersistenceFailure();
+        }
         if (machineSnapshot.persistedState == BlockStateMachine.State.RESTING
                 && !result.restClockValid) {
             if (cancelInvalidRestOnMonitor(machineSnapshot.restSessionId)) {
@@ -832,12 +1113,15 @@ public class FlowForegroundService extends Service {
                 load();
                 return;
             }
-            clearActiveRestWindow();
-            failClosedForIntegrity(
-                    "REST_CLOCK_INVALIDATION_CANCEL_FAILED",
-                    nowWall,
-                    nowElapsed
-            );
+            synchronized (runtimeTracking) {
+                if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return;
+                clearActiveRestWindow();
+                failClosedForIntegrity(
+                        "REST_CLOCK_INVALIDATION_CANCEL_FAILED",
+                        nowWall,
+                        nowElapsed
+                );
+            }
             return;
         }
         if (machine.getState() == BlockStateMachine.State.RESTING
@@ -849,12 +1133,7 @@ public class FlowForegroundService extends Service {
         }
         if (!initialRestRecoveryCaptured) {
             initialRestRecoveryCaptured = true;
-            restHistoryReplayPending = machine.getState() == BlockStateMachine.State.RESTING
-                    && machineSnapshot.restStartedAt > 0L
-                    && result.restClockValid;
             restCompletionPending = result.restCompletionPending;
-        } else if (result.restCompletionPending) {
-            restCompletionPending = true;
         }
         checkpointWallMs = machineSnapshot.checkpointWallMs;
         checkpointElapsedMs = machineSnapshot.checkpointElapsedMs;
@@ -868,11 +1147,13 @@ public class FlowForegroundService extends Service {
         // checkpoint (or by the machine itself as a conservative fallback).
         // This lets the first failed live query fail closed without silently
         // dropping an already-visible blocker for the cold-start window.
-        if (staticForegroundPackage == null || staticForegroundPackage.isEmpty()) {
-            staticForegroundPackage = restoreBlockedForegroundPackage(
-                    machineSnapshot,
-                    targetApps
-            );
+        String loadedForegroundPackage;
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return;
+            loadedForegroundPackage = staticForegroundPackage;
+        }
+        if (loadedForegroundPackage == null || loadedForegroundPackage.isEmpty()) {
+            loadedForegroundPackage = restoreBlockedForegroundPackage(machineSnapshot, targetApps);
         }
         if (checkpointInitialized) {
             machine.seedCheckpoint(checkpointWallMs, checkpointTargetActive);
@@ -885,6 +1166,20 @@ public class FlowForegroundService extends Service {
             usageAccumulator.resetObservation(System.currentTimeMillis());
         }
         restorePullbackTrackerFromSnapshot(result.pullbackSnapshot);
+        observationStartElapsed = stateStore.preferences().getLong(PREF_PULLBACK_STARTED_ELAPSED, 0L);
+        if (observationStartElapsed > 0L && (!result.pullbackSnapshot.present
+                || !checkpointInitialized || !monitoringEnabled || targetApps.isEmpty()
+                || (!lifecycleWasInitialized && nowElapsed - checkpointElapsedMs > GAP_RECONCILIATION_THRESHOLD_MS)
+                || machine.getState() == BlockStateMachine.State.GRACE
+                || machine.getState() == BlockStateMachine.State.RESTING
+                || stateStore.preferences().getInt(PREF_PULLBACK_BOOT, -1) != RestSessionClock.currentBootCount(this)
+                || result.pullbackSnapshot.sessionId != stateStore.preferences().getLong(
+                        PREF_COMPLETED_REST_SESSION_ID, 0L))) {
+            clearPullbackTracker();
+        }
+        if (lifecycleWasInitialized && !previousMonitoringEnabled && monitoringEnabled) {
+            anchorCheckpointToNow(false, false, "");
+        }
         if (!lifecycleWasInitialized) {
             monitoringLifecycleClean = !monitoringEnabled
                     && machine.getState() == BlockStateMachine.State.IDLE;
@@ -899,10 +1194,70 @@ public class FlowForegroundService extends Service {
             monitoringLifecycleClean = false;
         }
         monitoringLifecycleInitialized = true;
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
         lastAnnouncedState = machine.getState();
-        publishState();
+        publishLoadedStateIfCurrent(loadedForegroundPackage);
+        schedulePendingBeginRequestRecovery();
+    }
+
+    private void schedulePendingBeginRequestRecovery() {
+        Handler worker = monitorHandler;
+        if (worker == null || monitorShutdownRequested || pendingBeginRequestRecoveryScheduled) {
+            return;
+        }
+        pendingBeginRequestRecoveryScheduled = true;
+        if (!worker.postDelayed(this::recoverOrphanedPendingBeginRequest, 5_000L)) {
+            pendingBeginRequestRecoveryScheduled = false;
+        }
+    }
+
+    private void recoverOrphanedPendingBeginRequest() {
+        pendingBeginRequestRecoveryScheduled = false;
+        synchronized (runtimeTracking) {
+            if (monitorShutdownRequested
+                    || !runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore == null) {
+                return;
+            }
+            SharedPreferences preferences = stateStore.preferences();
+            String token = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
+            long nowWallMs = System.currentTimeMillis();
+            long nowElapsedMs = SystemClock.elapsedRealtime();
+            boolean validPersistedRestSession = isPersistedRestSessionValid(
+                    preferences, nowWallMs, nowElapsedMs
+            );
+            RestBeginRequestTokenStore.PendingRecoveryResult result =
+                    RestBeginRequestTokenStore.reconcilePendingRequest(
+                            preferences,
+                            token,
+                            pendingRestBeginRequestToken,
+                            nowElapsedMs,
+                            validPersistedRestSession,
+                            "SERVICE_RESTARTED_BEFORE_REST_START"
+                    );
+            if (result == RestBeginRequestTokenStore.PendingRecoveryResult.ACCEPTED
+                    || result == RestBeginRequestTokenStore.PendingRecoveryResult.REJECTED) {
+                clearPendingBeginRequestTokenIfMatches(token);
+            } else if (result == RestBeginRequestTokenStore.PendingRecoveryResult.DEFERRED
+                    || result == RestBeginRequestTokenStore.PendingRecoveryResult.WRITE_FAILED) {
+                schedulePendingBeginRequestRecovery();
+            }
+        }
+    }
+
+    private boolean isPersistedRestSessionValid(
+            SharedPreferences preferences,
+            long nowWallMs,
+            long nowElapsedMs
+    ) {
+        return preferences != null
+                && BlockStateMachine.State.RESTING.name().equals(
+                        preferences.getString("blockState", BlockStateMachine.State.IDLE.name())
+                )
+                && preferences.getLong(PREF_REST_STARTED_AT, 0L) > 0L
+                && preferences.getLong(PREF_REST_REQUIRED_MS, 0L) > 0L
+                && !FlowServiceStateStore.isAutomaticRestCancellationPending(
+                        preferences, preferences.getLong(PREF_REST_SESSION_ID, 0L))
+                && isPersistedRestClockValid(nowWallMs, nowElapsedMs);
     }
 
     private boolean isPersistedRestClockValid(long nowWallMs, long nowElapsedMs) {
@@ -970,7 +1325,24 @@ public class FlowForegroundService extends Service {
         return targets.contains(blockedPackage) ? blockedPackage : "";
     }
 
-    private void beginRestSession(String beginRequestToken) {
+    /** Monitor owner only. A slow OEM UsageStats query must not hold the lock
+     * needed by the bridge, lifecycle callbacks and the teardown path. */
+    private String observeRestForeground() {
+        boolean interactive = isInteractionAvailable();
+        String observed = getPackageName();
+        if (machine != null && machine.getState() != BlockStateMachine.State.RESTING
+                && interactive && foregroundDetector != null && targetApps != null && !targetApps.isEmpty()) {
+            String foreground = foregroundDetector.detect(System.currentTimeMillis());
+            if (foregroundDetector.wasLastLiveUsageQuerySuccessful()
+                    && foreground != null && !foreground.isEmpty()) observed = foreground;
+        }
+        return observed;
+    }
+
+    private boolean beginRestSession(
+            String beginRequestToken, String startForegroundPackage) {
+        if (stateStore == null || machine == null) return false;
+        if (isCurrentRestCancellationPending()) return false;
         long existingStartedAt = stateStore.preferences().getLong(PREF_REST_STARTED_AT, 0L);
         boolean alreadyResting = machine.getState() == BlockStateMachine.State.RESTING;
         long nowElapsed = SystemClock.elapsedRealtime();
@@ -979,7 +1351,7 @@ public class FlowForegroundService extends Service {
         long nextSessionId = nextRestSessionId(now);
         if (nextSessionId <= 0L) {
             Log.w("FlowForegroundService", "Unable to allocate a unique REST session id");
-            return;
+            return false;
         }
         RestSessionManager.BeginRestDecision decision = RestSessionManager.prepareBeginRest(
                 alreadyResting,
@@ -994,14 +1366,11 @@ public class FlowForegroundService extends Service {
             // granting a fresh timer, so its page can cancel the real session.
             if (!stateStore.bindActiveRestBeginRequestToken(beginRequestToken)) {
                 Log.i("FlowForegroundService", "Ignoring stale duplicate BEGIN_REST request");
-                return;
+                return false;
             }
             persistState(true);
-            return;
+            return true;
         }
-        String startForegroundPackage = staticForegroundPackage == null
-                ? ""
-                : staticForegroundPackage;
         Set<String> configuredTargets = stateStore.loadConfig().targetApps;
         Set<String> sessionTargetApps = configuredTargets == null
                 ? Collections.emptySet()
@@ -1025,12 +1394,16 @@ public class FlowForegroundService extends Service {
                 beginRequestToken,
                 sessionTargetApps,
                 nowElapsed,
-                bootCount
+                bootCount,
+                monitoringEnabled && isEarlyStage(machine.getState()) ? pauseEvidence.key() : ""
         );
         if (!persisted) {
             Log.i("FlowForegroundService", "Ignoring stale BEGIN_REST session commit");
-            return;
+            return false;
         }
+        forgetPause();
+        clearPromptNotification();
+        if (observationStartElapsed > 0L) clearPullbackTracker();
         if (restCheatTracker != null) restCheatTracker.reset();
         machine.beginRest();
         setActiveRestWindow(
@@ -1044,12 +1417,8 @@ public class FlowForegroundService extends Service {
                 nowElapsed,
                 bootCount
         );
-        restHistoryReplayPending = false;
         restCompletionPending = false;
-        restCheatTimelineAppliedThisTick = false;
         restCheatEvidence.onRestStarted();
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
         monitoringLifecycleClean = false;
         anchorCheckpointToNow(
                 startTargetActive,
@@ -1057,6 +1426,7 @@ public class FlowForegroundService extends Service {
                 startForegroundPackage
         );
         persistState(true);
+        return true;
     }
 
     /**
@@ -1065,33 +1435,146 @@ public class FlowForegroundService extends Service {
      * page's completion request from matching a later session by accident.
      */
     private long nextRestSessionId(long nowWallMs) {
-        if (stateStore == null) return 0L;
-        synchronized (RestSessionClock.LOCK) {
-            SharedPreferences preferences = stateStore.preferences();
-            long previous = preferences.getLong(PREF_REST_SESSION_SEQUENCE, 0L);
-            long candidate = Math.max(1L, nowWallMs);
-            if (candidate <= previous) {
-                if (previous == Long.MAX_VALUE) return 0L;
-                candidate = previous + 1L;
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore == null) {
+                return 0L;
             }
-            return preferences.edit()
-                    .putLong(PREF_REST_SESSION_SEQUENCE, candidate)
-                    .commit()
-                    ? candidate
-                    : 0L;
+            synchronized (RestSessionClock.LOCK) {
+                SharedPreferences preferences = stateStore.preferences();
+                long previous = preferences.getLong(PREF_REST_SESSION_SEQUENCE, 0L);
+                long candidate = Math.max(1L, nowWallMs);
+                if (candidate <= previous) {
+                    if (previous == Long.MAX_VALUE) return 0L;
+                    candidate = previous + 1L;
+                }
+                return preferences.edit()
+                        .putLong(PREF_REST_SESSION_SEQUENCE, candidate)
+                        .commit()
+                        ? candidate
+                        : 0L;
+            }
+        }
+    }
+
+    private boolean isCurrentRestCancellationPending() {
+        return machine != null && machine.getState() == BlockStateMachine.State.RESTING
+                && (FlowServiceStateStore.isAutomaticRestCancellationPending(
+                        stateStore.preferences(), activeRestSessionId)
+                    || shouldRetainRestCheatCancellationFailure(
+                        staticProtectionIntegrityFailureReason, machine.getState()));
+    }
+
+    private static boolean isEarlyStage(BlockStateMachine.State state) {
+        return state == BlockStateMachine.State.PERCEPTION || state == BlockStateMachine.State.COGNITION;
+    }
+
+    // Called only after an overlay attached or the notification was accepted.
+    private void prompted(BlockStateMachine.State stage, String key) {
+        if (!isEarlyStage(stage) || key.isEmpty()) return;
+        postMonitorCommand(() -> {
+            if (monitoringEnabled && machine != null && machine.getState() == stage
+                    && key.equals(promptKey) && pauseEvidence.key().isEmpty()
+                    && staticProtectionIntegrityFailureReason.isEmpty()) {
+                pauseEvidence.arm(key, BlockStateMachine.LEAVE_RESET_MS);
+            }
+        });
+    }
+
+    private void clearPromptNotification() {
+        if (notificationController != null) notificationController.clearPrompt();
+    }
+
+    private void forgetPause() {
+        pauseEvidence.clear();
+        promptKey = "";
+    }
+
+    /** Observations are worker-owned. Only the verified BLOCKED branch can reset enforcement. */
+    private boolean observePause(long now, long elapsed, boolean locked, String foreground) {
+        if (machine == null || !monitoringEnabled || targetApps == null || targetApps.isEmpty()) return false;
+        boolean blocked = machine.getState() == BlockStateMachine.State.BLOCKED;
+        boolean natural = blocked && standardMode && (restSeconds == 120 || restSeconds == 180 || restSeconds == 300);
+        if (!natural && !isEarlyStage(machine.getState())) {
+            pauseEvidence.clear();
+            return false;
+        }
+        if (natural && pauseEvidence.key().isEmpty()) {
+            if (!locked && targetApps.contains(foreground)) return false;
+            pauseEvidence.arm("natural:" + now + ":" + elapsed, restSeconds * 1000L);
+        }
+        String key = pauseEvidence.key();
+        if (key.isEmpty()) return false;
+        SharedPreferences prefs = stateStore.preferences();
+        if (permissionManager == null || !staticProtectionIntegrityFailureReason.isEmpty()
+                || !MainActivity.wantsProtection(prefs) || MainActivity.pendingRestore(prefs)
+                || stateStore.limitMinutes() != limitMinutes || stateStore.restDurationSeconds() != restSeconds
+                || standardMode != BreakPlan.standard(prefs)
+                || !targetApps.equals(PreferenceUtils.getMigratedTargetApps(prefs))
+                || (locked && !permissionManager.evaluateCorePrerequisites(true, targetApps.size()).isAllowed())) {
+            pauseEvidence.clear();
+            return false;
+        }
+        if (!pauseEvidence.observe(now, elapsed, locked, foreground, targetApps,
+                foregroundDetector::queryEventsForReconciliation)) return false;
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || monitorShutdownRequested || !MainActivity.wantsProtection(prefs)
+                    || MainActivity.pendingRestore(prefs) || ReminderService.enabled(prefs)
+                    || !permissionManager.evaluateCorePrerequisites(true, targetApps.size()).isAllowed()
+                    || !targetApps.equals(PreferenceUtils.getMigratedTargetApps(prefs))
+                    || RestBeginRequestTokenStore.STATUS_PENDING.equals(
+                            prefs.getString(RestBeginRequestTokenStore.PREF_STATUS, ""))) return false;
+            if (natural) {
+                if (machine.getState() != BlockStateMachine.State.BLOCKED
+                        || !persistStateLocked(true)
+                        || !stateStore.endNaturalRest(now, elapsed, targetApps, limitMinutes, restSeconds)) return false;
+                machine.stopMonitoring(now);
+                usageAccumulator.restoreObservationAnchor(now, "", false);
+                recordCheckpoint(now, elapsed, false, false, "");
+                lastAnnouncedState = BlockStateMachine.State.IDLE;
+                forgetPause();
+                publishStateLocked();
+                postOverlayAction(() -> {
+                    overlayController.dismissAll();
+                    clearPromptNotification();
+                });
+                notificationController.updateServiceNotification(snapshot());
+            } else if (!key.equals(promptKey)) {
+                return false;
+            }
+            try {
+                repository.dao().recordPause(natural ? "natural_rest" : "early_stop",
+                        now, locked ? "locked" : "away", natural ? restSeconds : 30, key);
+            } catch (RuntimeException unavailable) {
+                // Losing an optional statistic cannot undo an already durable reset.
+                Log.w("FlowForegroundService", "Pause statistic unavailable", unavailable);
+            }
+            return natural;
         }
     }
 
     private boolean tick(long now, long nowElapsed) {
-        restCheatTimelineAppliedThisTick = false;
+        if (observationStartElapsed > 0L) {
+            observationWallOffset = now - nowElapsed;
+            if (nowElapsed < observationStartElapsed || !monitoringEnabled || targetApps == null || targetApps.isEmpty()
+                    || (checkpointInitialized && !checkpointInteractionAvailable
+                    && nowElapsed - checkpointElapsedMs > GAP_RECONCILIATION_THRESHOLD_MS)) {
+                clearPullbackTracker();
+            }
+        }
+        if (machine != null) {
+            machine.refreshAccessClock(now, nowElapsed);
+            machine.reconcileLeaveClock(checkpointWallMs, checkpointElapsedMs, now, nowElapsed);
+        }
         boolean targetSetEmpty = targetApps == null || targetApps.isEmpty();
         boolean pausedResting = shouldRunPausedRestIntegrityTick(
-                monitoringEnabled,
+                monitoringEnabled && !targetSetEmpty,
                 machine == null ? null : machine.getState()
         );
-        boolean interactionAvailableNow = !targetSetEmpty
-                && (monitoringEnabled || pausedResting)
-                && isInteractionAvailable();
+        boolean interactionAvailableNow = (pausedResting
+                ? hasActiveRestTargetSnapshot() && !activeRestTargetApps.isEmpty()
+                : monitoringEnabled && !targetSetEmpty) && isInteractionAvailable();
         runtimeTracking.recordTick(
                 now,
                 monitoringEnabled,
@@ -1099,7 +1582,13 @@ public class FlowForegroundService extends Service {
                 interactionAvailableNow
         );
         staticLastTickAt = now;
-        stateStore.writeHeartbeatIfDue(now);
+        if (!interactionAvailableNow || pausedResting || isCurrentRestCancellationPending()) {
+            timingCheck.breakContinuity();
+        }
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return false;
+            stateStore.writeHeartbeatIfDue(now);
+        }
         if (machine != null
                 && machine.getState() == BlockStateMachine.State.RESTING
                 && !isPersistedRestClockValid(now, nowElapsed)) {
@@ -1131,6 +1620,29 @@ public class FlowForegroundService extends Service {
             failClosedForIntegrity("REST_CLOCK_INVALIDATION_CANCEL_FAILED", now, nowElapsed);
             return false;
         }
+        // A failed commit is a decision already made for this session. Resolve it
+        // before the paused / empty-target shortcuts, even after a process restart.
+        if (isCurrentRestCancellationPending()) {
+            return handleRestCheatCancellation(null, 0L);
+        }
+        if (machine != null && machine.getState() == BlockStateMachine.State.RESTING
+                && !hasActiveRestTargetSnapshot()) {
+            failClosedForIntegrity("REST_TARGET_SNAPSHOT_MISSING", now, nowElapsed);
+            return false;
+        }
+        if (pausedResting) {
+            return tickPausedRestIntegrity(
+                    now, nowElapsed, activeRestTargetApps.isEmpty(), interactionAvailableNow);
+        }
+        if ((!monitoringEnabled || targetSetEmpty) && machine != null
+                && machine.getState() == BlockStateMachine.State.GRACE
+                && machine.getGraceUntil() > now) {
+            // Pausing must not erase a just-committed manual rest between the
+            // completion callback and the next dashboard read.
+            notificationController.updateServiceNotification(snapshot());
+            postOverlayAction(() -> overlayController.dismissAll());
+            return true;
+        }
         if (!checkpointInitialized) {
             machine.seedCheckpoint(now, false);
             usageAccumulator.restoreObservationAnchor(now, "", false);
@@ -1138,14 +1650,6 @@ public class FlowForegroundService extends Service {
         }
         if (!monitoringEnabled) {
             runtimeTracking.recordMonitoringDisabledReturn();
-            if (pausedResting) {
-                return tickPausedRestIntegrity(
-                        now,
-                        nowElapsed,
-                        targetSetEmpty,
-                        interactionAvailableNow
-                );
-            }
             if (shouldResetMonitoringLifecycle(
                     monitoringLifecycleClean,
                     machine == null ? null : machine.getState())) {
@@ -1156,7 +1660,7 @@ public class FlowForegroundService extends Service {
                 // until the owner completes or cancels it.
                 notificationController.updateServiceNotification(snapshot());
             }
-            postOverlayAction(() -> overlayController.dismissBlocker());
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         if (targetSetEmpty) {
@@ -1171,10 +1675,7 @@ public class FlowForegroundService extends Service {
                 // cancels it, just as when monitoring is manually paused.
                 notificationController.updateServiceNotification(snapshot());
             }
-            postOverlayAction(() -> {
-                overlayController.dismissBlocker();
-                overlayController.dismissWarningBar();
-            });
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         // The canonical paused marker is only valid until a normal configured
@@ -1184,22 +1685,21 @@ public class FlowForegroundService extends Service {
         if (!interactionAvailableNow) {
             runtimeTracking.recordInteractionUnavailableReturn();
             trackPullbackOutcome(false, 0L, now);
+            boolean justLocked = interactionAvailable;
             if (interactionAvailable && machine != null) {
                 machine.onScreenOff(now);
             }
+            observePause(now, nowElapsed, true, "");
             interactionAvailable = false;
             foregroundDetector.reset();
             usageAccumulator.resetObservation(now);
             boolean hadForeground = staticForegroundPackage != null && !staticForegroundPackage.isEmpty();
-            staticForegroundPackage = "";
+            if (!updateStaticForegroundPackageIfCurrent("")) return false;
             runtimeTracking.recordForegroundCleared(hadForeground);
             machine.seedCheckpoint(now, false);
             recordCheckpoint(now, nowElapsed, false, false, "");
-            persistState();
-            postOverlayAction(() -> {
-                overlayController.dismissBlocker();
-                overlayController.dismissWarningBar();
-            });
+            persistState(justLocked);
+            postOverlayAction(() -> overlayController.dismissAll());
             return true;
         }
         if (!interactionAvailable && machine != null) {
@@ -1239,11 +1739,18 @@ public class FlowForegroundService extends Service {
         }
         RestHistoryReplayOutcome restHistoryOutcome = replayRestWindowHistory(now, nowElapsed);
         if (restHistoryOutcome == RestHistoryReplayOutcome.FAILED) return false;
-        long verifiedGapSafeEndWallMs = reconcileHistoricalGap(
-                now,
-                nowElapsed,
-                restHistoryOutcome != RestHistoryReplayOutcome.NOT_REQUIRED
-        );
+        if (restHistoryOutcome == RestHistoryReplayOutcome.CANCELLED) return true;
+        // UsageEvents still reports the covered app as resumed. A real attached
+        // blocker prevents interaction. Keep checking which app is underneath
+        // so leaving dismisses it, but never replay the covered interval.
+        boolean covered = machine.getState() == BlockStateMachine.State.BLOCKED
+                && overlayController.isBlockerAttached();
+        if (covered) {
+            machine.seedCheckpoint(now, false);
+            usageAccumulator.restoreObservationAnchor(now, "", false);
+            recordCheckpoint(now, nowElapsed, false, false, "");
+        }
+        long verifiedGapSafeEndWallMs = reconcileHistoricalGap(now, nowElapsed);
         if (historicalGapIntegrityFailure) {
             // An incomplete historical interval is an integrity failure, not
             // a successful no-op. Do not clear it with a later live query in
@@ -1280,8 +1787,9 @@ public class FlowForegroundService extends Service {
                 ? foreground != null
                 : !previousForeground.equals(foreground);
         runtimeTracking.recordDetector(foregroundPresent, foregroundChanged);
-        staticLastUsageEventAt = Math.max(staticLastUsageEventAt, foregroundDetector.getLastUsageEventAt());
-        staticForegroundPackage = foreground;
+        // The detector owns the high-water mark and rebases it on wall-clock rollback.
+        staticLastUsageEventAt = foregroundDetector.getLastUsageEventAt();
+        if (!updateStaticForegroundPackageIfCurrent(foreground)) return false;
         boolean isTarget = targetClassifier.isTarget(
                 foreground,
                 targetApps,
@@ -1289,7 +1797,6 @@ public class FlowForegroundService extends Service {
                 stateStore.wechatInVideoChannelAt(),
                 now
         );
-        boolean isRestTarget = isActiveRestTarget(foreground, now);
         runtimeTracking.recordClassifierSignals(
                 foregroundPresent,
                 foregroundInRuntimeTargets,
@@ -1298,141 +1805,143 @@ public class FlowForegroundService extends Service {
                 foregroundIsOtherNonTarget
         );
 
-        long prevObservedAt = usageAccumulator.getLastObservedAt();
-        long observedTargetMs = usageAccumulator.observe(isTarget, foreground, now);
-        runtimeTracking.recordAccumulator(
-                observedTargetMs,
-                !usageAccumulator.getLastObservedTargetPackage().isEmpty()
-        );
-        if (isTarget && observedTargetMs > 0L) usageAccumulator.queue(foreground, observedTargetMs);
-        trackPullbackOutcome(isTarget, observedTargetMs, now);
-
-        // 休息期间防作弊：累计在目标应用上的停留时长超过 5 秒即取消休息
-        // 用累计而非连续，避免用户每 4 秒切换一次绕过检测
-        // 注意：observedTargetMs 在首次切回目标应用时为 0（continuedTarget=false），
-        // 所以用 prevObservedAt 独立计算 delta，确保首次切回也能被计入
-        BlockStateMachine.State currentState = machine.getState();
-        restCheatTracker.observe(
-                currentState == BlockStateMachine.State.RESTING,
-                isRestTarget,
-                restCheatTimelineAppliedThisTick ? now : prevObservedAt,
-                now
-        );
-        restCheatTimelineAppliedThisTick = false;
-        if (currentState == BlockStateMachine.State.RESTING) {
-            restCheatEvidence.recordLive(
-                    false,
-                    foregroundPresent,
-                    foregroundInRuntimeTargets,
-                    isTarget,
-                    restCheatTracker.accumulatedMs(),
-                    now
-            );
-        }
-        if (restCheatTracker.triggered()) {
-            RestCheatReplay.Decision liveRestCheat = RestCheatReplay.cancelTriggered(
-                    machine,
-                    restCheatTracker,
-                    limitMinutes * 60_000L
-            );
-            if (liveRestCheat.cancelled) {
-                handleRestCheatCancellation(
-                        foreground,
-                        liveRestCheat.accumulatedMs,
-                        true,
-                        now,
-                        nowElapsed,
-                        isTarget,
-                        interactionAvailableNow,
-                        foreground
-                );
-                persistState(true);
-                flushPendingUsage(false);
-                return true;
+        // Use the state at the beginning of the live sample: a verified
+        // departure may be the very interval which resets an ordinary round.
+        if (observePause(now, nowElapsed, false, foreground)) covered = false;
+        if (covered) {
+            // A covered target is still in front. Do not count covered time
+            // as use, or mistake the overlay for a voluntary departure.
+            if (foregroundPresent) trackPullbackOutcome(isTarget, 0L, now);
+            else if (observationStartElapsed > 0L) clearPullbackTracker();
+            timingCheck.breakContinuity();
+            runtimeTracking.recordAccumulator(0L, false);
+            runtimeTracking.recordMachineSession(machine.getSessionMs(), machine.getSessionMs());
+            if (isTarget) {
+                long sessionMs = machine.getSessionMs();
+                boolean allowEmergency = stateStore.allowEmergencyUnlock();
+                postOverlayAction(() -> overlayController.showBlocker(foreground, sessionMs, allowEmergency));
+            } else {
+                machine.update(false, foreground, now, limitMinutes * 60_000L);
+                postOverlayAction(() -> overlayController.dismissBlocker());
             }
+            recordCheckpoint(now, nowElapsed, false, !isTarget, foreground);
+            persistState(!isTarget);
+            notificationController.updateServiceNotification(snapshot());
+            return true;
         }
 
         long machineSessionBeforeMs = machine.getSessionMs();
-        BlockStateMachine.State state = verifiedGapSafeEndWallMs > 0L
-                ? machine.updateAfterVerifiedGap(
-                        isTarget,
-                        foreground,
-                        now,
-                        verifiedGapSafeEndWallMs,
-                        limitMinutes * 60_000L
-                )
-                : machine.update(
-                        isTarget,
-                        foreground,
-                        now,
-                        limitMinutes * 60_000L
-                );
+        long observedTargetMs;
+        BlockStateMachine.State state;
+        // Never stretch usage by a clock change. Historical gaps already moved
+        // the anchors up to their verified endpoint; their tail stays clamped.
+        long elapsed = nowElapsed - checkpointElapsedMs;
+        long wall = now - checkpointWallMs;
+        boolean clockContinuous = elapsed >= 0L && wall >= 0L
+                && Math.abs(elapsed - wall) <= RestSessionClock.MAX_WALL_ELAPSED_SKEW_MS;
+        if (!clockContinuous) {
+            machine.seedCheckpoint(now, false);
+            usageAccumulator.restoreObservationAnchor(now, "", false);
+        }
+        // The closed gap ends exactly at the start of this tail. Both intervals
+        // are disjoint, and a live transition still has to agree with the detector.
+        // An uninterrupted visit can cross the exact access deadline without
+        // generating a new UsageEvent. Split that verified interval at expiry.
+        boolean crossesGrace = machine.getState() == BlockStateMachine.State.GRACE
+                && checkpointTargetActive && isTarget
+                && checkpointWallMs < machine.getGraceUntil() && machine.getGraceUntil() < now;
+        TargetSessionGapReconciler.Result live = clockContinuous && checkpointInteractionAvailable
+                && elapsed <= TargetSessionGapReconciler.LIVE_TAIL_MS
+                && wall <= TargetSessionGapReconciler.LIVE_TAIL_MS
+                ? foregroundDetector.liveInterval(checkpointWallMs, now, checkpointForegroundPackage,
+                        checkpointTargetActive, targetApps, foreground, isTarget, crossesGrace)
+                : null;
+        if (live != null) {
+            machine.seedCheckpoint(checkpointWallMs, checkpointTargetActive);
+            applyVerifiedGap(live);
+            usageAccumulator.queueHistory(live);
+            observedTargetMs = live.historicalTargetMsRecovered;
+            usageAccumulator.restoreObservationAnchor(now, foreground, isTarget);
+            state = machine.getState();
+        } else {
+            observedTargetMs = usageAccumulator.observe(isTarget, foreground, now);
+            if (isTarget && observedTargetMs > 0L) {
+                usageAccumulator.queueInterval(foreground, now - observedTargetMs, now);
+            }
+            trackPullbackOutcome(isTarget, observedTargetMs, now);
+            state = verifiedGapSafeEndWallMs > 0L
+                    ? machine.updateAfterVerifiedGap(isTarget, foreground, now,
+                            verifiedGapSafeEndWallMs, limitMinutes * 60_000L)
+                    : machine.update(isTarget, foreground, now, limitMinutes * 60_000L);
+        }
+        runtimeTracking.recordAccumulator(
+                observedTargetMs, !usageAccumulator.getLastObservedTargetPackage().isEmpty());
         long machineSessionAfterMs = machine.getSessionMs();
         runtimeTracking.recordMachineSession(machineSessionBeforeMs, machineSessionAfterMs);
-        flushPendingUsage(false);
+        timingCheck.sample(nowElapsed, isTarget && checkpointTargetActive && interactionAvailableNow
+                        && checkpointInteractionAvailable && clockContinuous && elapsed > 0 && wall > 0
+                        && elapsed <= TargetSessionGapReconciler.LIVE_TAIL_MS && verifiedGapSafeEndWallMs <= 0,
+                state, machineSessionBeforeMs, machineSessionAfterMs);
+        boolean exitedTarget = !isTarget && (checkpointTargetActive || observedTargetMs > 0L);
 
         boolean stateChanged = state != lastAnnouncedState;
         if (stateChanged) {
             onStateChanged(state, foreground);
             lastAnnouncedState = state;
         }
+        long sessionMs = machine.getSessionMs();
         if (state == BlockStateMachine.State.BLOCKED && isTarget) {
-            String blockedPackage = foreground;
-            long sessionMs = machine.getSessionMs();
             boolean allowEmergency = stateStore.allowEmergencyUnlock();
             postOverlayAction(() -> {
-                overlayController.showBlocker(blockedPackage, sessionMs, allowEmergency);
                 overlayController.dismissWarningBar();
+                overlayController.dismissGraceCountdown();
+                overlayController.showBlocker(foreground, sessionMs, allowEmergency);
+            });
+        } else if (isTarget && (state == BlockStateMachine.State.PERCEPTION
+                || state == BlockStateMachine.State.COGNITION)) {
+            int level = state == BlockStateMachine.State.PERCEPTION ? 1 : 2;
+            int currentLimitMinutes = limitMinutes;
+            // Replaying a foreground event may have updated lastAnnouncedState
+            // without publishing the stage that canOffer() reads on the UI thread.
+            if (staticState != state) publishState();
+            // After process recreation the saved state can already be an early stage.
+            // Restore its controls on a live target, never replay its usage or intervention count.
+            if (promptKey.isEmpty()) {
+                promptKey = java.util.UUID.randomUUID().toString();
+                postStateTransitionFeedback(new PendingStateTransition(state, foreground, sessionMs));
+            }
+            String key = promptKey;
+            int seconds = restSeconds;
+            postOverlayAction(() -> {
+                overlayController.dismissBlocker();
+                overlayController.dismissGraceCountdown();
+                overlayController.showWarningBar(level, sessionMs, currentLimitMinutes, key, seconds);
+            });
+        } else if (state == BlockStateMachine.State.GRACE && isTarget) {
+            long graceUntil = machine.getGraceUntil();
+            postOverlayAction(() -> {
+                overlayController.dismissBlocker();
+                overlayController.dismissWarningBar();
+                overlayController.showGraceCountdown(graceUntil, System.currentTimeMillis());
             });
         } else {
-            long sessionMs = machine.getSessionMs();
-            int currentLimitMinutes = limitMinutes;
-            // 渐进式提醒：PERCEPTION / COGNITION 显示顶部浮条
-            if (state == BlockStateMachine.State.PERCEPTION && isTarget) {
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.showWarningBar(1, sessionMs, currentLimitMinutes);
-                });
-            } else if (state == BlockStateMachine.State.COGNITION && isTarget) {
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.showWarningBar(2, sessionMs, currentLimitMinutes);
-                });
-            } else if (state == BlockStateMachine.State.GRACE) {
-                handleGraceCountdown();
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.dismissWarningBar();
-                });
-            } else {
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.dismissWarningBar();
-                    overlayController.dismissGraceCountdown();
-                });
-            }
+            postOverlayAction(() -> overlayController.dismissAll());
         }
-        // GRACE 状态即使不在目标应用也要检查倒计时
-        if (state == BlockStateMachine.State.GRACE) {
-            handleGraceCountdown();
-        }
-        notificationController.updateServiceNotification(snapshot());
         recordCheckpoint(
-                System.currentTimeMillis(),
-                SystemClock.elapsedRealtime(),
+                now,
+                nowElapsed,
                 isTarget,
                 interactionAvailableNow,
                 foreground
         );
-        persistState(stateChanged);
+        persistState(exitedTarget || stateChanged || !pendingStateTransitions.isEmpty());
+        notificationController.updateServiceNotification(snapshot());
         return true;
     }
 
     /**
-     * Verifies a manually started REST session while the normal monitor is
-     * paused. This deliberately does not run the normal state-machine or
-     * usage-accounting path: it only supplies a trustworthy foreground
-     * observation to the rest anti-cheat tracker.
+     * Manual REST uses its original target set, even if monitoring stops or
+     * settings change. It must never add to normal session or usage accounting.
      */
     private boolean tickPausedRestIntegrity(
             long now,
@@ -1484,146 +1993,15 @@ public class FlowForegroundService extends Service {
             return false;
         }
 
-        RestHistoryReplayOutcome restHistoryOutcome = replayRestWindowHistory(now, nowElapsed);
-        if (restHistoryOutcome == RestHistoryReplayOutcome.FAILED) return false;
-        if (restHistoryOutcome == RestHistoryReplayOutcome.CANCELLED
-                || restHistoryOutcome == RestHistoryReplayOutcome.COMPLETED) {
-            return true;
-        }
-
-        long previousPausedObservationAt = pausedRestObservationAt;
-        boolean previousPausedTargetActive = pausedRestObservationTargetActive;
-        String previousPausedForeground = staticForegroundPackage == null
-                ? ""
-                : staticForegroundPackage;
-        String foreground;
-        try {
-            foreground = foregroundDetector.detect(now);
-            syncLiveUsageDiagnostics();
-        } catch (Exception error) {
-            failClosedForIntegrity(
-                    "PAUSED_REST_DETECTOR_" + safeExceptionName(error),
-                    now,
-                    nowElapsed
-            );
-            return false;
-        }
-        if (!isPausedRestIntegrityObservationTrustworthy(
-                hasUsageStats,
-                !targetSetEmpty,
-                interactionAvailableNow,
-                foregroundDetector.wasLastLiveUsageQuerySuccessful()
-        )) {
-            String failureClass = foregroundDetector.getLastLiveUsageQueryFailureClass();
-            failClosedForIntegrity(
-                    "PAUSED_REST_LIVE_USAGE_QUERY_"
-                            + (failureClass == null || failureClass.isEmpty()
-                            ? "FAILED"
-                            : failureClass),
-                    now,
-                    nowElapsed
-            );
-            return false;
-        }
-
+        RestHistoryReplayOutcome outcome = replayRestWindowHistory(now, nowElapsed);
+        if (outcome == RestHistoryReplayOutcome.FAILED) return false;
+        if (outcome == RestHistoryReplayOutcome.CANCELLED) return true;
         clearIntegrityFailureIfCurrent();
-        foreground = foreground == null ? "" : foreground;
-        staticLastUsageEventAt = Math.max(staticLastUsageEventAt, foregroundDetector.getLastUsageEventAt());
-        staticForegroundPackage = foreground;
-        boolean isTarget = targetClassifier.isTarget(
-                foreground,
-                targetApps,
-                stateStore.isWechatInVideoChannel(),
-                stateStore.wechatInVideoChannelAt(),
-                now
-        );
-        boolean isRestTarget = isActiveRestTarget(foreground, now);
-        if (restHistoryOutcome == RestHistoryReplayOutcome.NOT_REQUIRED
-                && previousPausedObservationAt > 0L
-                && now - previousPausedObservationAt > GAP_RECONCILIATION_THRESHOLD_MS) {
-            if (!replayRestCheatGap(
-                    previousPausedObservationAt,
-                    now,
-                    previousPausedForeground,
-                    previousPausedTargetActive,
-                    true,
-                    nowElapsed
-            )) {
-                failClosedForIntegrity(
-                        "PAUSED_REST_GAP_RECONCILIATION_INCOMPLETE",
-                        now,
-                        nowElapsed
-                );
-                return false;
-            }
-            if (machine.getState() != BlockStateMachine.State.RESTING) {
-                persistState(true);
-                notificationController.updateServiceNotification(snapshot());
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.dismissWarningBar();
-                    overlayController.dismissGraceCountdown();
-                });
-                return true;
-            }
-        }
-        restCheatTracker.observe(
-                true,
-                isRestTarget,
-                restCheatTimelineAppliedThisTick ? now : previousPausedObservationAt,
-                now
-        );
-        restCheatTimelineAppliedThisTick = false;
-        restCheatEvidence.recordLive(
-                true,
-                !foreground.isEmpty(),
-                targetApps.contains(foreground),
-                isTarget,
-                restCheatTracker.accumulatedMs(),
-                now
-        );
-        pausedRestObservationAt = now;
-        pausedRestObservationTargetActive = isRestTarget;
-
-        if (restCheatTracker.triggered()) {
-            RestCheatReplay.Decision liveRestCheat = RestCheatReplay.cancelTriggered(
-                    machine,
-                    restCheatTracker,
-                    limitMinutes * 60_000L
-            );
-            if (liveRestCheat.cancelled) {
-                machine.seedCheckpoint(now, false);
-                usageAccumulator.restoreObservationAnchor(now, "", false);
-                recordCheckpoint(now, nowElapsed, false, false, "");
-                handleRestCheatCancellation(
-                        foreground,
-                        liveRestCheat.accumulatedMs,
-                        false,
-                        0L,
-                        0L,
-                        false,
-                        false,
-                        ""
-                );
-                pausedRestObservationAt = 0L;
-                pausedRestObservationTargetActive = false;
-                monitoringLifecycleClean = !monitoringEnabled
-                        && machine.getState() == BlockStateMachine.State.IDLE;
-                persistState(true);
-                notificationController.updateServiceNotification(snapshot());
-                postOverlayAction(() -> {
-                    overlayController.dismissBlocker();
-                    overlayController.dismissWarningBar();
-                    overlayController.dismissGraceCountdown();
-                });
-                return true;
-            }
-        }
 
         // A valid paused tick refreshes the process-local monitor heartbeat,
         // but never increments normal session or usage accounting.
         notificationController.updateServiceNotification(snapshot());
-        postOverlayAction(() -> overlayController.dismissBlocker());
+        postOverlayAction(() -> overlayController.dismissAll());
         return true;
     }
 
@@ -1637,9 +2015,7 @@ public class FlowForegroundService extends Service {
         if (usageAccumulator != null) {
             usageAccumulator.restoreObservationAnchor(now, "", false);
         }
-        staticForegroundPackage = "";
-        pausedRestObservationAt = now;
-        pausedRestObservationTargetActive = false;
+        if (!updateStaticForegroundPackageIfCurrent("")) return;
         notificationController.updateServiceNotification(snapshot());
         postOverlayAction(() -> {
             overlayController.dismissBlocker();
@@ -1654,16 +2030,18 @@ public class FlowForegroundService extends Service {
         return name == null || name.isEmpty() ? "FAILED" : name;
     }
 
-    private long reconcileHistoricalGap(
-            long nowWallMs,
-            long nowElapsedMs,
-            boolean restWindowHistoryReplayed
-    ) {
+    private long reconcileHistoricalGap(long nowWallMs, long nowElapsedMs) {
         historicalGapIntegrityFailure = false;
         if (!checkpointInitialized) return 0L;
 
         long gapMs = nowElapsedMs - checkpointElapsedMs;
         if (gapMs <= GAP_RECONCILIATION_THRESHOLD_MS) return 0L;
+        if (!checkpointInteractionAvailable) {
+            // A locked screen or a fresh GRACE checkpoint cannot supply a
+            // foreground anchor. Resume from now, preserving any sticky block.
+            discardUnreconciledGap(nowWallMs, nowElapsedMs);
+            return 0L;
+        }
         staticGapDetectedCount++;
         staticLastGapMs = gapMs;
 
@@ -1672,7 +2050,7 @@ public class FlowForegroundService extends Service {
                 || checkpointElapsedMs <= 0L
                 || gapMs < 0L
                 || wallGapMs <= 0L
-                || Math.abs(wallGapMs - gapMs) > MAX_CLOCK_SKEW_MS) {
+                || Math.abs(wallGapMs - gapMs) > RestSessionClock.MAX_WALL_ELAPSED_SKEW_MS) {
             markGapIncomplete(gapMs);
             discardUnreconciledGap(nowWallMs, nowElapsedMs);
             return 0L;
@@ -1685,20 +2063,6 @@ public class FlowForegroundService extends Service {
             // The gap is above the replay threshold but the historical window
             // is not closed yet. Keep every anchor at the checkpoint so the
             // ordinary live path can account for the full clamped delta.
-            if (!restWindowHistoryReplayed
-                    && machine.getState() == BlockStateMachine.State.RESTING) {
-                if (!replayRestCheatGap(
-                        checkpointWallMs,
-                        nowWallMs,
-                        checkpointForegroundPackage,
-                        checkpointTargetActive,
-                        checkpointInteractionAvailable,
-                        nowElapsedMs
-                )) {
-                    markGapIncomplete(gapMs);
-                    return 0L;
-                }
-            }
             markGapResult("SKIPPED_LIVE_WINDOW", 0L, 0L);
             return 0L;
         }
@@ -1745,68 +2109,7 @@ public class FlowForegroundService extends Service {
         // authority for the final ten-second tail.
         machine.seedCheckpoint(checkpointWallMs, checkpointTargetActive);
         applyVerifiedGap(result);
-        if (!restWindowHistoryReplayed && machine.getState() == BlockStateMachine.State.RESTING) {
-            if (!hasActiveRestTargetSnapshot()) {
-                markGapIncomplete(gapMs);
-                discardUnreconciledGap(nowWallMs, nowElapsedMs);
-                return 0L;
-            }
-            long restEndWallMs = activeRestWindowEnd();
-            boolean restCheckpointTargetActive = isActiveRestTarget(
-                    checkpointForegroundPackage,
-                    checkpointWallMs
-            );
-            TargetSessionGapReconciler.Result restResult =
-                    TargetSessionGapReconciler.reconcile(
-                            new TargetSessionGapReconciler.Input(
-                                    checkpointWallMs,
-                                    safeEndWallMs,
-                                    checkpointForegroundPackage,
-                                    restCheckpointTargetActive,
-                                    checkpointInteractionAvailable,
-                                    activeRestTargetApps,
-                                    query.events
-                            )
-                    );
-            long restTargetMs = RestCheatReplay.verifiedTargetMsDuring(
-                    restResult,
-                    activeRestStartedAt,
-                    restEndWallMs
-            );
-            if (restTargetMs < 0L) {
-                markGapIncomplete(gapMs);
-                discardUnreconciledGap(nowWallMs, nowElapsedMs);
-                return 0L;
-            }
-            RestCheatReplay.Decision historicalRestCheat = RestCheatReplay.applyVerifiedTargetMs(
-                    machine,
-                    restCheatTracker,
-                    restTargetMs,
-                    limitMinutes * 60_000L
-            );
-            if (RestCheatEvidence.shouldRecordHistoricalReplay(true, restTargetMs)) {
-                restCheatEvidence.recordHistoricalReplay(
-                        restTargetMs,
-                        historicalRestCheat.accumulatedMs,
-                        nowWallMs
-                );
-            }
-            if (historicalRestCheat.cancelled) {
-                handleRestCheatCancellation(
-                        historicalRestCheatPackage(restResult),
-                        historicalRestCheat.accumulatedMs,
-                        false,
-                        0L,
-                        0L,
-                        false,
-                        false,
-                        ""
-                );
-            }
-        }
-        for (java.util.Map.Entry<String, Long> entry : result.usageMsByTargetPackage.entrySet()) {
-            usageAccumulator.queue(entry.getKey(), entry.getValue());
-        }
+        usageAccumulator.queueHistory(result);
         usageAccumulator.restoreObservationAnchor(
                 safeEndWallMs,
                 result.finalForegroundPackage,
@@ -1831,94 +2134,21 @@ public class FlowForegroundService extends Service {
         // Commit the recovered usage and the new checkpoint before the live
         // tail is sampled. If the process dies after reconciliation, the next
         // instance must not replay the same closed interval again.
-        flushPendingUsage(true);
         persistState(true);
         return safeEndWallMs;
-    }
-
-    /**
-     * Reconstructs the REST-only slice of a gap that is still inside the
-     * protected live tail. This does not move monitor checkpoints or usage
-     * accounting anchors; it only feeds independently verified cheat time.
-     */
-    private boolean replayRestCheatGap(
-            long gapStartWallMs,
-            long gapEndWallMs,
-            String startingForegroundPackage,
-            boolean startingTargetActive,
-            boolean startingInteractionAvailable,
-            long nowElapsedMs
-    ) {
-        if (!hasActiveRestTargetSnapshot()) return false;
-        if (!isPersistedRestClockValid(System.currentTimeMillis(), nowElapsedMs)) {
-            cancelInvalidRestOnMonitor(activeRestSessionId);
-            return false;
-        }
-        long restWindowEndWallMs = activeRestWindowEnd();
-        if (activeRestStartedAt <= 0L
-                || restWindowEndWallMs <= activeRestStartedAt
-                || gapEndWallMs <= gapStartWallMs) {
-            return false;
-        }
-
-        ForegroundUsageDetector.GapQuery query = foregroundDetector.queryEventsForReconciliation(
-                Math.max(0L, gapStartWallMs - ForegroundUsageDetector.LATE_EVENT_OVERLAP_MS),
-                gapEndWallMs
-        );
-        if (!query.succeeded) {
-            staticLastGapQueryFailureClass = query.failureClass;
-            return false;
-        }
-        if (!isPersistedRestClockValid(
-                System.currentTimeMillis(), SystemClock.elapsedRealtime()
-        )) {
-            cancelInvalidRestOnMonitor(activeRestSessionId);
-            return false;
-        }
-        TargetSessionGapReconciler.Result result = TargetSessionGapReconciler.reconcile(
-                new TargetSessionGapReconciler.Input(
-                        gapStartWallMs,
-                        gapEndWallMs,
-                        startingForegroundPackage,
-                        isActiveRestTarget(startingForegroundPackage, gapStartWallMs),
-                        startingInteractionAvailable,
-                        activeRestTargetApps,
-                        query.events
-                )
-        );
-        long verifiedTargetMs = RestCheatReplay.verifiedTargetMsDuring(
-                result,
-                activeRestStartedAt,
-                restWindowEndWallMs
-        );
-        if (verifiedTargetMs < 0L) return false;
-
-        RestCheatReplay.Decision decision = RestCheatReplay.applyVerifiedTargetMs(
-                machine,
-                restCheatTracker,
-                verifiedTargetMs,
-                limitMinutes * 60_000L
-        );
-        restCheatTimelineAppliedThisTick = true;
-        if (decision.cancelled) {
-            handleRestCheatCancellation(
-                    historicalRestCheatPackage(result),
-                    decision.accumulatedMs,
-                    false,
-                    0L,
-                    0L,
-                    false,
-                    false,
-                    ""
-            );
-        }
-        return true;
     }
 
     private void applyVerifiedGap(TargetSessionGapReconciler.Result result) {
         long limitMs = limitMinutes * 60_000L;
         for (TargetSessionGapReconciler.TimelineSegment segment : result.segments) {
             boolean segmentTarget = segment.targetActive && segment.interactionAvailable;
+            // Settle the same verified interval before the machine consumes its
+            // deadline. Both live transitions and delayed replay take this path.
+            if (machine.getGraceUntil() > 0L || observationStartElapsed > 0L) {
+                if (!segmentTarget) trackPullbackOutcome(false, 0L, segment.startWallMs);
+                trackPullbackOutcome(segmentTarget, segmentTarget ? segment.durationMs() : 0L,
+                        segment.endWallMs);
+            }
             BlockStateMachine.State before = machine.getState();
             BlockStateMachine.State atStart = machine.updateVerifiedHistory(
                     segmentTarget,
@@ -1958,83 +2188,98 @@ public class FlowForegroundService extends Service {
                     return entry.getKey();
                 }
             }
-            if (result.finalForegroundPackage != null && !result.finalForegroundPackage.isEmpty()) {
-                return result.finalForegroundPackage;
-            }
         }
         return "";
     }
 
-    private void handleRestCheatCancellation(
-            String packageName,
-            long cheatAccumulated,
-            boolean anchorLiveCheckpoint,
-            long nowWallMs,
-            long nowElapsedMs,
-            boolean targetActive,
-            boolean interactionAvailableNow,
-            String foregroundPackage
-    ) {
-        // Historical replay has already advanced the checkpoint to its safe
-        // endpoint. The live path anchors it to the current observation before
-        // the forced persist. Both paths clear the active rest session and
-        // share the same user-visible/event semantics.
-        if (anchorLiveCheckpoint) {
-            machine.seedCheckpoint(nowWallMs, targetActive);
-            recordCheckpoint(
-                    nowWallMs,
-                    nowElapsedMs,
-                    targetActive,
-                    interactionAvailableNow,
-                    foregroundPackage
-            );
-        }
+    private boolean handleRestCheatCancellation(
+            TargetSessionGapReconciler.Result history, long cheatAccumulated) {
         SharedPreferences preferences = stateStore.preferences();
-        long restSessionId = preferences.getLong(PREF_REST_SESSION_ID, 0L);
-        String activeBeginToken = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
-        String nextBeginToken = nextBeginRequestTokenForCleanup(preferences, activeBeginToken);
-        FlowServiceStateStore.Checkpoint checkpoint = anchorLiveCheckpoint
-                ? new FlowServiceStateStore.Checkpoint(
-                        nowWallMs,
-                        nowElapsedMs,
-                        targetActive,
-                        interactionAvailableNow,
-                        foregroundPackage
-                )
-                : null;
-        if (!stateStore.commitAutomaticRestCancellation(
-                restSessionId,
-                activeBeginToken,
-                nextBeginToken,
-                machine.getState(),
-                machine.getSessionMs(),
-                machine.getGraceUntil(),
-                machine.getLeftTargetsAt(),
-                machine.getBlockedPackage(),
-                pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
-                checkpoint
-        )) {
+        long restSessionId = activeRestSessionId;
+        // A storage failure must not make a verified interruption eligible for
+        // completion. Record the decision before flushing any pending usage.
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing()) return false;
+            String token = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
+            if (!stateStore.markAutomaticRestCancellationPending(restSessionId, token)
+                    || !checkpointRestUsage(history)) {
+                markRestCheatCancellationPersistenceFailure();
+                return false;
+            }
+        }
+        long nowWall = System.currentTimeMillis();
+        machine.refreshAccessClock(nowWall, SystemClock.elapsedRealtime());
+        machine.cancelRest(limitMinutes * 60_000L, nowWall);
+        // When the last visit is still ongoing, the next tick starts exactly
+        // at the verified endpoint, not after the storage writes above.
+        if (history == null || !monitoringEnabled || !checkpointInitialized
+                || checkpointElapsedMs != activeRestStartedElapsedAt + history.coverageMs) {
+            String current = staticForegroundPackage == null ? "" : staticForegroundPackage;
+            boolean interactive = monitoringEnabled && isInteractionAvailable();
+            anchorCheckpointToNow(interactive && isRuntimeTargetPackage(current, nowWall),
+                    interactive, current);
+        }
+        String foreground = checkpointForegroundPackage;
+        boolean target = checkpointTargetActive;
+        FlowServiceStateStore.Checkpoint checkpoint = new FlowServiceStateStore.Checkpoint(
+                checkpointWallMs, checkpointElapsedMs, target, checkpointInteractionAvailable, foreground);
+        boolean committed;
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing()) return false;
+            // Serialize the whole decision with BEGIN. An older cancellation
+            // must never consume a queued request belonging to the next page.
+            synchronized (RestSessionClock.LOCK) {
+              synchronized (RestBeginRequestTokenStore.LOCK) {
+                String activeToken = preferences.getString(PREF_REST_BEGIN_REQUEST_TOKEN, "");
+                String nextToken = nextBeginRequestTokenForCleanup(preferences, activeToken);
+                committed = stateStore.commitAutomaticRestCancellation(
+                        restSessionId,
+                        activeToken,
+                        nextToken,
+                        machine.getState(),
+                        machine.getSessionMs(),
+                        machine.getGraceUntil(),
+                        machine.getLeftTargetsAt(),
+                        machine.getBlockedPackage(),
+                        pullbackCoordinator == null ? null : pullbackCoordinator.snapshot(),
+                        checkpoint
+                );
+              }
+            }
+            if (committed && repository != null && cheatAccumulated > 0L) {
+                repository.log(
+                        "rest_cheat",
+                        historicalRestCheatPackage(history),
+                        "",
+                        cheatAccumulated / 1000L,
+                        ""
+                );
+            }
+        }
+        if (!committed) {
             Log.w("FlowForegroundService", "REST cheat cancellation persistence was not committed");
-            load();
-            return;
+            recoverAfterRestCheatPersistenceFailure(restSessionId);
+            return false;
         }
         clearActiveRestWindow();
-        restCheatEvidence.recordCancellation(cheatAccumulated, System.currentTimeMillis());
-        repository.log(
-                "rest_cheat",
-                packageName == null ? "" : packageName,
-                "",
-                Math.max(0L, cheatAccumulated) / 1000L,
-                ""
-        );
-        alert("休息已取消", "检测到在休息期间使用目标应用，未完成本次休息。");
-        // The live branch returns before the normal state-change announcer;
-        // historical replay must preserve that behavior as well.
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
+        clearIntegrityFailureIfCurrent();
+        if (cheatAccumulated > 0L) {
+            restCheatEvidence.recordCancellation(cheatAccumulated, System.currentTimeMillis());
+        }
         monitoringLifecycleClean = !monitoringEnabled
                 && machine.getState() == BlockStateMachine.State.IDLE;
         lastAnnouncedState = machine.getState();
+        publishState();
+        notificationController.updateServiceNotification(snapshot());
+        if (target && machine.getState() == BlockStateMachine.State.BLOCKED) {
+            long sessionMs = machine.getSessionMs();
+            boolean allowEmergency = stateStore.allowEmergencyUnlock();
+            postOverlayAction(() -> overlayController.showBlocker(foreground, sessionMs, allowEmergency));
+        }
+        alert("休息已取消", "休息期间累计使用目标应用达到 5 秒，本次休息未完成。");
+        return true;
     }
 
     private void announceHistoricalStateChange(
@@ -2058,11 +2303,16 @@ public class FlowForegroundService extends Service {
         staticLastReconciledMs = reconciledMs;
         staticLastReconciliationCoverageMs = coverageMs;
         if ("SUCCESS".equals(result)) {
+            replayedThisTick = true;
             staticHistoricalTargetMsRecovered += reconciledMs;
         }
     }
 
     private void discardUnreconciledGap(long nowWallMs, long nowElapsedMs) {
+        if (observationStartElapsed > 0L) clearPullbackTracker();
+        // Historical state transitions observed while replaying this interval
+        // are not authoritative if later integrity checks discard the gap.
+        pendingStateTransitions.clear();
         machine.seedCheckpoint(nowWallMs, false);
         usageAccumulator.restoreObservationAnchor(nowWallMs, "", false);
         recordCheckpoint(nowWallMs, nowElapsedMs, false, false, "");
@@ -2095,7 +2345,6 @@ public class FlowForegroundService extends Service {
         NOT_REQUIRED,
         REPLAYED,
         CANCELLED,
-        COMPLETED,
         FAILED
     }
 
@@ -2144,19 +2393,6 @@ public class FlowForegroundService extends Service {
                 && activeRestTargetApps != null;
     }
 
-    private boolean isActiveRestTarget(String packageName, long nowWallMs) {
-        return hasActiveRestTargetSnapshot()
-                && targetClassifier != null
-                && stateStore != null
-                && targetClassifier.isTarget(
-                        packageName,
-                        activeRestTargetApps,
-                        stateStore.isWechatInVideoChannel(),
-                        stateStore.wechatInVideoChannelAt(),
-                        nowWallMs
-                );
-    }
-
     /**
      * Reconcile the blocker after a fail-closed reset using the last trusted
      * foreground package. A failed UsageEvents read must not hide an already
@@ -2193,9 +2429,7 @@ public class FlowForegroundService extends Service {
         activeRestStartInteractionAvailable = false;
         activeRestStartForegroundPackage = "";
         activeRestTargetApps = null;
-        restHistoryReplayPending = false;
         restCompletionPending = false;
-        restCheatTimelineAppliedThisTick = false;
         if (restCheatTracker != null) restCheatTracker.reset();
     }
 
@@ -2210,6 +2444,21 @@ public class FlowForegroundService extends Service {
         );
     }
 
+    // A cue is optional, once per session and never a completion receipt.
+    private void cueIfDue(long elapsed, long generation) {
+        if (machine == null || machine.getState() != BlockStateMachine.State.RESTING
+                || activeRestSessionId <= 0 || stateStore == null || monitorShutdownRequested
+                || !runtimeTracking.isCurrentServiceGeneration(generation)) return;
+        long end = safeRestElapsedEnd();
+        SharedPreferences prefs = stateStore.preferences();
+        if (end == 0 || elapsed < end || elapsed - end > 15_000L
+                || !prefs.getBoolean(BreakPlan.CUE, false)
+                || prefs.getLong("restCuedId", 0L) == activeRestSessionId
+                || prefs.getLong(PREF_REST_SESSION_ID, 0L) != activeRestSessionId
+                || isCurrentRestCancellationPending()) return;
+        if (prefs.edit().putLong("restCuedId", activeRestSessionId).commit()) RestGuide.vibrate(this);
+    }
+
     private long safeRestElapsedEnd() {
         if (activeRestStartedElapsedAt <= 0L || activeRestRequiredMs <= 0L) return 0L;
         return Long.MAX_VALUE - activeRestStartedElapsedAt < activeRestRequiredMs
@@ -2218,12 +2467,57 @@ public class FlowForegroundService extends Service {
     }
 
     /**
-     * Replays the persisted REST interval once after a service/process restart.
-     * An expired REST is not committed to GRACE until this history is verified.
+     * A terminal REST decision bypasses the normal live tick. Account only its
+     * verified, unconsumed tail while REST still owns the durable checkpoint.
+     * The full window is for interruption detection, never for adding usage twice.
+     */
+    private boolean checkpointRestUsage(TargetSessionGapReconciler.Result history) {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore.isDataErasing() || activeRestSessionId <= 0L
+                    || machine.getState() != BlockStateMachine.State.RESTING
+                    || !BlockStateMachine.State.RESTING.name().equals(
+                            stateStore.preferences().getString("blockState", ""))
+                    || activeRestSessionId != stateStore.preferences().getLong(PREF_REST_SESSION_ID, 0L)) {
+                return false;
+            }
+            if (history != null && monitoringEnabled && checkpointInitialized
+                    && targetApps != null && !targetApps.isEmpty()
+                    && stateStore.preferences().getBoolean("monitoringEnabled", true)) {
+                long end = activeRestStartedAt + history.coverageMs;
+                long elapsedEnd = activeRestStartedElapsedAt + history.coverageMs;
+                long from = Math.max(checkpointWallMs, activeRestStartedAt);
+                if (end > from && elapsedEnd > checkpointElapsedMs) {
+                    for (TargetSessionGapReconciler.TimelineSegment segment : history.segments) {
+                        if (segment.contributesUsage() && targetApps.contains(segment.foregroundPackage)) {
+                            usageAccumulator.queueInterval(segment.foregroundPackage,
+                                    Math.max(from, segment.startWallMs), segment.endWallMs);
+                        }
+                    }
+                    boolean target = history.finalInteractionAvailable && history.finalTargetActive
+                            && targetApps.contains(history.finalForegroundPackage);
+                    recordCheckpoint(end, elapsedEnd, target,
+                            history.finalInteractionAvailable, history.finalForegroundPackage);
+                    usageAccumulator.restoreObservationAnchor(end, history.finalForegroundPackage, target);
+                    machine.seedCheckpoint(end, target);
+                }
+            }
+            // Leave both the pending milliseconds and in-memory cursor in place
+            // on failure. A retry flushes the same amount without replaying it.
+            return !usageAccumulator.hasPending() || persistStateLocked(true);
+        }
+    }
+
+    /**
+     * Reconstruct the current REST interval from event timestamps. Endpoint
+     * sampling misses short visits between polls. Replacing the previous total
+     * also handles delayed events without counting overlapping queries twice.
      */
     private RestHistoryReplayOutcome replayRestWindowHistory(long nowWallMs, long nowElapsedMs) {
-        if (!restHistoryReplayPending) return RestHistoryReplayOutcome.NOT_REQUIRED;
-        restHistoryReplayPending = false;
+        if (machine == null || machine.getState() != BlockStateMachine.State.RESTING
+                || nowElapsedMs == activeRestStartedElapsedAt) {
+            return RestHistoryReplayOutcome.NOT_REQUIRED;
+        }
 
         if (!isPersistedRestClockValid(nowWallMs, nowElapsedMs)) {
             if (cancelInvalidRestOnMonitor(activeRestSessionId)) {
@@ -2247,10 +2541,10 @@ public class FlowForegroundService extends Service {
         }
 
         long restWindowEndWallMs = activeRestWindowEnd();
-        long verifiedEndElapsedMs = Math.min(
-                nowElapsedMs,
-                safeRestElapsedEnd()
-        );
+        // Zero enables completion, but is not itself a receipt. The user may
+        // still be in a target app while the page is waiting for confirmation.
+        // Check through this observation, just as explicit submission does.
+        long verifiedEndElapsedMs = nowElapsedMs;
         long verifiedEndWallMs = RestSessionClock.wallTimeAtElapsed(
                 activeRestStartedAt,
                 activeRestStartedElapsedAt,
@@ -2271,13 +2565,11 @@ public class FlowForegroundService extends Service {
             return RestHistoryReplayOutcome.FAILED;
         }
 
-        ForegroundUsageDetector.GapQuery query = foregroundDetector.queryEventsForReconciliation(
-                Math.max(
-                        0L,
-                        activeRestStartedAt - ForegroundUsageDetector.LATE_EVENT_OVERLAP_MS
-                ),
-                verifiedEndWallMs
-        );
+        ForegroundUsageDetector.GapQuery query = activeRestTargetApps.isEmpty()
+                ? ForegroundUsageDetector.GapQuery.success(Collections.emptyList())
+                : foregroundDetector.queryEventsForReconciliation(
+                        Math.max(0L, activeRestStartedAt - ForegroundUsageDetector.LATE_EVENT_OVERLAP_MS),
+                        verifiedEndWallMs);
         if (!query.succeeded) {
             failClosedForIntegrity(
                     "REST_HISTORY_USAGE_QUERY_" + query.failureClass,
@@ -2326,82 +2618,59 @@ public class FlowForegroundService extends Service {
             return RestHistoryReplayOutcome.FAILED;
         }
 
-        RestCheatReplay.Decision decision = RestCheatReplay.applyVerifiedTargetMs(
-                machine,
-                restCheatTracker,
-                verifiedTargetMs,
-                limitMinutes * 60_000L
-        );
-        restCheatTimelineAppliedThisTick = true;
-        if (decision.cancelled) {
-            handleRestCheatCancellation(
-                    historicalRestCheatPackage(result),
-                    decision.accumulatedMs,
-                    false,
-                    0L,
-                    0L,
-                    false,
-                    false,
-                    ""
-            );
-            persistState(true);
-            notificationController.updateServiceNotification(snapshot());
-            return RestHistoryReplayOutcome.CANCELLED;
+        // Do not change the state until the last usage checkpoint is durable.
+        restCheatTracker.reset();
+        restCheatTracker.applyVerifiedTargetMs(machine.getState() == BlockStateMachine.State.RESTING,
+                verifiedTargetMs);
+        boolean cancelled = restCheatTracker.triggered();
+        String foreground = result.finalForegroundPackage == null ? "" : result.finalForegroundPackage;
+        boolean paused = !monitoringEnabled || targetApps == null || targetApps.isEmpty();
+        boolean present = !foreground.isEmpty();
+        boolean inTargets = activeRestTargetApps.contains(foreground);
+        boolean target = result.finalTargetActive && result.finalInteractionAvailable;
+        restCheatEvidence.recordWindow(paused, present, inTargets, target,
+                verifiedTargetMs, afterQueryWallMs);
+        timingCheck.verifiedRest(activeRestSessionId, verifiedEndElapsedMs);
+        if (paused) {
+            boolean self = getPackageName().equals(foreground);
+            runtimeTracking.recordDetector(present, !foreground.equals(staticForegroundPackage));
+            runtimeTracking.recordClassifierSignals(
+                    present, inTargets, target, self, present && !inTargets && !self);
+        }
+        if ((paused || cancelled) && !updateStaticForegroundPackageIfCurrent(foreground)) {
+            return RestHistoryReplayOutcome.FAILED;
+        }
+        if (cancelled) {
+            return handleRestCheatCancellation(result, verifiedTargetMs)
+                    ? RestHistoryReplayOutcome.CANCELLED : RestHistoryReplayOutcome.FAILED;
         }
 
-        if (restCompletionPending
-                && RestSessionValidator.isComplete(
-                        activeRestStartedElapsedAt,
-                        activeRestRequiredMs,
-                        afterQueryElapsedMs
-                )) {
-            long graceUntil = afterQueryWallMs + FlowServiceStateStore.GRACE_MS;
-            if (!stateStore.persistAutoCompletedRest(
-                    graceUntil,
-                    activeRestSessionId,
-                    afterQueryWallMs,
-                    afterQueryElapsedMs,
-                    RestSessionClock.currentBootCount(this)
-            )) {
-                failClosedForIntegrity(
-                        "REST_AUTO_COMPLETION_PERSIST_FAILED",
-                        nowWallMs,
-                        nowElapsedMs
-                );
-                return RestHistoryReplayOutcome.FAILED;
-            }
-            machine.completeRest(afterQueryWallMs, FlowServiceStateStore.GRACE_MS);
-            if (restCheatTracker != null) restCheatTracker.reset();
-            clearActiveRestWindow();
-            pausedRestObservationAt = 0L;
-            pausedRestObservationTargetActive = false;
-            lastAnnouncedState = machine.getState();
-            persistState(true);
-            notificationController.updateServiceNotification(snapshot());
-            return RestHistoryReplayOutcome.COMPLETED;
+        // A recovered session must preserve any short visits but still wait for
+        // the same explicit confirmation (and final history query) as a live one.
+        if (restCompletionPending && verifiedEndElapsedMs >= safeRestElapsedEnd()) {
+            if (!checkpointRestUsage(result)) return RestHistoryReplayOutcome.FAILED;
+            restCompletionPending = false;
         }
         return RestHistoryReplayOutcome.REPLAYED;
     }
 
     private void handleScreenOff(long now) {
+        timingCheck.breakContinuity();
         trackPullbackOutcome(false, 0L, now);
         screenOn = false;
         interactionAvailable = false;
         foregroundDetector.reset();
         usageAccumulator.resetObservation(now);
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
-        staticForegroundPackage = "";
+        if (!updateStaticForegroundPackageIfCurrent("")) return;
         if (machine != null) {
+            long elapsed = SystemClock.elapsedRealtime();
+            machine.reconcileLeaveClock(checkpointWallMs, checkpointElapsedMs, now, elapsed);
             machine.onScreenOff(now);
-            recordCheckpoint(now, SystemClock.elapsedRealtime(), false, false, "");
+            observePause(now, elapsed, true, "");
+            recordCheckpoint(now, elapsed, false, false, "");
             persistState(true);
         }
-        flushPendingUsage(true);
-        postOverlayAction(() -> {
-            overlayController.dismissBlocker();
-            overlayController.dismissWarningBar();
-        });
+        postOverlayAction(() -> overlayController.dismissAll());
     }
 
     private void handleScreenOn(long now) {
@@ -2409,27 +2678,46 @@ public class FlowForegroundService extends Service {
         interactionAvailable = false;
         foregroundDetector.reset();
         foregroundDetector.resetCursor(Math.max(0, now - ForegroundUsageDetector.INITIAL_EVENT_LOOKBACK_MS));
-        pausedRestObservationAt = 0L;
-        pausedRestObservationTargetActive = false;
         if (machine != null) {
+            long elapsed = SystemClock.elapsedRealtime();
+            machine.reconcileLeaveClock(checkpointWallMs, checkpointElapsedMs, now, elapsed);
             machine.onScreenOn(now);
-            recordCheckpoint(now, SystemClock.elapsedRealtime(), false, false, "");
+            recordCheckpoint(now, elapsed, false, false, "");
             persistState(true);
         }
     }
 
-    /** All service commands and lifecycle transitions enter the engine owner. */
-    private void postMonitorCommand(Runnable command) {
+    /** All commands enter the same monitor queue. Only a rest start needs an
+     * external foreground observation before the guarded state transition. */
+    private boolean postMonitorCommand(Runnable command) {
+        return postEngineCommand("", "", ignored -> command.run());
+    }
+
+    private boolean postEngineCommand(
+            String action, String token, java.util.function.Consumer<String> command) {
         Handler worker = monitorHandler;
-        if (worker == null || monitorShutdownRequested) return;
-        worker.post(() -> {
-            if (!monitorShutdownRequested) command.run();
+        if (worker == null || monitorShutdownRequested) return false;
+        long serviceGeneration = livenessServiceGeneration;
+        return worker.post(() -> {
+            if (monitorShutdownRequested || !runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) return;
+            String foreground = "";
+            if (ACTION_BEGIN_REST.equals(action) && stateStore != null
+                    && RestBeginRequestTokenStore.isPendingCurrentRequest(stateStore.preferences(), token)) {
+                foreground = observeRestForeground();
+            }
+            synchronized (runtimeTracking) {
+                // A replacement, erase, cancellation or newer token may have
+                // arrived during the query. The command also rechecks its token.
+                if (monitorShutdownRequested
+                        || !runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) return;
+                command.accept(foreground);
+            }
         });
     }
 
     /**
      * Queues REST completion on the sole state-machine owner. Usage history,
-     * cheat cancellation, and the reward/GRACE commit therefore cannot race a
+     * interruption checks and the final commit therefore cannot race a
      * monitor tick or a matching CANCEL_REST command.
      */
     public static boolean requestRestCompletion(
@@ -2609,6 +2897,10 @@ public class FlowForegroundService extends Service {
         long restRequiredMs = preferences.getLong(PREF_REST_REQUIRED_MS, 0L);
         long completionRequestElapsedMs = SystemClock.elapsedRealtime();
         long nowWallMs = System.currentTimeMillis();
+        if (expectedSessionId == activeRestSessionId && isCurrentRestCancellationPending()) {
+            callback.onDeferred();
+            return;
+        }
 
         RestCompletionHistoryGate.Decision preliminary = evaluateRestHistoryGate(
                 preferences,
@@ -2676,14 +2968,11 @@ public class FlowForegroundService extends Service {
                 rejectInvalidRestCompletion(activeSessionId, callback);
                 return;
             }
-            ForegroundUsageDetector.GapQuery query = foregroundDetector
-                    .queryEventsForReconciliation(
-                            Math.max(
-                                    0L,
-                                    restStartedAt - ForegroundUsageDetector.LATE_EVENT_OVERLAP_MS
-                            ),
-                            queryEndWallMs
-                    );
+            ForegroundUsageDetector.GapQuery query = activeRestTargetApps.isEmpty()
+                    ? ForegroundUsageDetector.GapQuery.success(Collections.emptyList())
+                    : foregroundDetector.queryEventsForReconciliation(
+                            Math.max(0L, restStartedAt - ForegroundUsageDetector.LATE_EVENT_OVERLAP_MS),
+                            queryEndWallMs);
             if (query.succeeded && activeRestStartInteractionAvailable) {
                 history = TargetSessionGapReconciler.reconcile(
                         new TargetSessionGapReconciler.Input(
@@ -2727,6 +3016,10 @@ public class FlowForegroundService extends Service {
                 unverifiedTailMs
         );
         if (stopCompletionForDecision(decision, history, verifiedTargetMs, callback)) return;
+        if (!checkpointRestUsage(history)) {
+            callback.onDeferred();
+            return;
+        }
 
         // Re-check liveness after the potentially slow UsageEvents query. The
         // Handler still owns all transitions, and no reward is written if the
@@ -2843,19 +3136,10 @@ public class FlowForegroundService extends Service {
                     callback.onDeferred();
                     return true;
                 }
-                machine.cancelRest(limitMinutes * 60_000L);
-                handleRestCheatCancellation(
-                        historicalRestCheatPackage(history),
-                        verifiedTargetMs,
-                        false,
-                        0L,
-                        0L,
-                        false,
-                        false,
-                        ""
-                );
-                persistState(true);
-                notificationController.updateServiceNotification(snapshot());
+                if (!handleRestCheatCancellation(history, verifiedTargetMs)) {
+                    callback.onDeferred();
+                    return true;
+                }
                 callback.onRejected(
                         "检测到休息期间使用目标应用，本次休息已取消。", null
                 );
@@ -2874,16 +3158,22 @@ public class FlowForegroundService extends Service {
             RestCompletionCallback callback
     ) {
         try {
-            NativeFlowRestCoordinator.Result result = coordinator.complete(
-                    preferences, activity, expectedSessionId);
+            NativeFlowRestCoordinator.Result result;
+            synchronized (runtimeTracking) {
+                if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) {
+                    callback.onDeferred();
+                    return;
+                }
+                result = coordinator.complete(preferences, activity, expectedSessionId);
+            }
             if (result.needServiceRefresh) {
                 try {
                     load();
                     persistState(true);
                     notificationController.updateServiceNotification(snapshot());
-                    postOverlayAction(() -> overlayController.dismissBlocker());
+                    postOverlayAction(() -> overlayController.dismissAll());
                 } catch (Exception refreshError) {
-                    // The committed GRACE/DB state is authoritative. A refresh
+                    // The committed REST/DB state is authoritative. A refresh
                     // failure must not turn a successful settlement into a
                     // second attempt that awards points again.
                     Log.w("FlowForegroundService",
@@ -2906,66 +3196,125 @@ public class FlowForegroundService extends Service {
         });
     }
 
-    private boolean runEmergencyUnlockOnMonitorAndWait() {
-        Handler worker = monitorHandler;
-        if (worker == null || monitorShutdownRequested) return false;
-        if (Looper.myLooper() == worker.getLooper()) return performEmergencyUnlock();
-
-        AtomicBoolean unlocked = new AtomicBoolean(false);
-        CountDownLatch completed = new CountDownLatch(1);
-        if (!worker.post(() -> {
-            try {
-                unlocked.set(performEmergencyUnlock());
-            } finally {
-                completed.countDown();
-            }
-        })) {
-            return false;
+    static void requestBlockedEmergency(FlowOverlayController.EmergencyUnlockCompletion completion) {
+        FlowForegroundService service = activeService;
+        if (service == null || service.monitorShutdownRequested) {
+            completion.onComplete(false);
+            return;
         }
-        try {
-            return completed.await(2L, TimeUnit.SECONDS) && unlocked.get();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return false;
+        service.requestEmergencyUnlock(completion);
+    }
+
+    private void requestEmergencyUnlock(
+            FlowOverlayController.EmergencyUnlockCompletion completion
+    ) {
+        if (completion == null) return;
+        Handler worker = monitorHandler;
+        if (worker == null || monitorShutdownRequested) {
+            completion.onComplete(false);
+            return;
+        }
+        long serviceGeneration = livenessServiceGeneration;
+        if (!worker.post(() -> completion.onComplete(
+                performEmergencyUnlockIfCurrent(serviceGeneration)
+        ))) {
+            completion.onComplete(false);
         }
     }
 
-    private boolean performEmergencyUnlock() {
-        if (!EmergencyUnlockManager.tryUnlock(FlowForegroundService.this) || machine == null) {
-            return false;
+    private boolean performEmergencyUnlockIfCurrent(long serviceGeneration) {
+        synchronized (runtimeTracking) {
+            if (monitorShutdownRequested
+                    || !runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) {
+                return false;
+            }
+            return performEmergencyUnlock();
         }
-        repository.log(
-                "emergency_unlock",
-                machine.getBlockedPackage(),
-                "",
-                300,
-                ""
-        );
-        machine.emergencyUnlock(System.currentTimeMillis(), EMERGENCY_GRACE_MS);
-        anchorCheckpointToNow(false, false, "");
-        persistState(true);
+    }
+
+    /** Called on the monitor with runtimeTracking held, never on the overlay's UI thread. */
+    private boolean performEmergencyUnlock() {
+        if (machine == null || stateStore == null || !monitoringEnabled
+                || machine.getState() != BlockStateMachine.State.BLOCKED
+                || !persistStateLocked(true)) return false;
+        int boot = RestSessionClock.currentBootCount(this);
+        long now = System.currentTimeMillis();
+        long elapsed = SystemClock.elapsedRealtime();
+        // Keep the live state BLOCKED until the daily allowance, deadline and
+        // restart checkpoint are all durable. Never grant on a partial write.
+        if (!EmergencyUnlockManager.tryUnlock(stateStore.preferences(), now, elapsed, boot)) return false;
+        String blocked = machine.getBlockedPackage();
+        forgetPause();
+        clearPromptNotification();
+        if (observationStartElapsed > 0L) clearPullbackTracker();
+        machine.emergencyUnlock(now, EMERGENCY_GRACE_MS);
+        machine.attachAccessClock(new AccessWindowClock(elapsed, boot, EMERGENCY_GRACE_MS, 0L),
+                now, elapsed);
+        usageAccumulator.restoreObservationAnchor(now, "", false);
+        recordCheckpoint(now, elapsed, false, false, "");
+        publishStateLocked();
+        repository.log("emergency_unlock", blocked, "", EMERGENCY_GRACE_MS / 1000L, "");
         return true;
     }
 
     private void trackPullbackOutcome(boolean isTarget, long targetDeltaMs, long now) {
-        pullbackCoordinator.update(
-                isTarget,
-                targetDeltaMs,
-                now,
-                machine == null ? 0L : machine.getGraceUntil(),
-                repositorySink()
-        );
-    }
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || machine == null || machine.getState() == BlockStateMachine.State.RESTING
+                    || pullbackCoordinator == null || !pullbackCoordinator.isActive()) {
+                return;
+            }
+            PullbackSessionCoordinator.Snapshot previousSnapshot =
+                    pullbackCoordinator.snapshot();
+            AccessWindowClock clock = machine.accessClock();
+            long deadline = machine.getGraceUntil();
+            if (previousSnapshot.resolved) return;
+            if (observationStartElapsed > 0L) {
+                // Unlike pre-v17 access windows this observation cannot exempt any usage.
+                // Project verified intervals onto the original monotonic timeline.
+                if (machine.getState() == BlockStateMachine.State.GRACE || observationWallOffset == 0L) return;
+                now = previousSnapshot.startedAt + (now - observationWallOffset - observationStartElapsed);
+                deadline = previousSnapshot.startedAt + OBSERVATION_MS;
+            } else if (deadline <= 0L) {
+                return;
+            } else if (clock != null && clock.duration > 0L) {
+                // Never attach an older observation to a new or emergency window.
+                if (clock.restId != previousSnapshot.sessionId) return;
+                // Keep the observation on its original timeline across wall-clock edits.
+                long originalEnd = previousSnapshot.startedAt + clock.duration;
+                now += originalEnd - deadline;
+                deadline = originalEnd;
+            }
+            PullbackSessionCoordinator.UpdateResult result = pullbackCoordinator.update(
+                    isTarget, targetDeltaMs, now, deadline, null);
+            if (!result.returnObservedNow && !result.resolvedNow) return;
 
-    private PullbackSessionCoordinator.OutcomeSink repositorySink() {
-        return new PullbackSessionCoordinator.OutcomeSink() {
-            @Override public void recordPostRestReturn(long sessionId) {
-                repository.recordPostRestReturn(sessionId);
+            // Persist each edge synchronously and idempotently before committing
+            // the tracker flags. If the process dies between the Room transaction
+            // and SharedPreferences checkpoint, restore replays the edge and Room
+            // ignores it rather than losing or double-counting the statistic.
+            long sessionId = pullbackCoordinator.currentSessionId();
+            if (repository == null) {
+                pullbackCoordinator.restore(previousSnapshot);
+                return;
             }
-            @Override public void recordPullbackOutcome(boolean success, long targetSeconds, long sessionId) {
-                repository.recordPullbackOutcome(success, targetSeconds, sessionId);
+            try {
+                if (result.returnObservedNow) {
+                    repository.recordPostRestReturnOnce(sessionId);
+                }
+                if (result.resolvedNow) {
+                    repository.recordPullbackOutcomeOnce(
+                            result.success, result.targetSeconds, sessionId
+                    );
+                }
+            } catch (RuntimeException error) {
+                pullbackCoordinator.restore(previousSnapshot);
+                Log.e("FlowForegroundService", "Could not persist pullback event", error);
+                return;
             }
-        };
+            // The tick has not advanced its replay cursor yet. Persist both at the end.
+            pullbackCheckpointDue = true;
+        }
     }
 
     private void restorePullbackTrackerFromSnapshot(PullbackSessionCoordinator.Snapshot snapshot) {
@@ -2977,8 +3326,27 @@ public class FlowForegroundService extends Service {
     }
 
     private void clearPullbackTracker() {
-        pullbackCoordinator.clear();
-        stateStore.clearPullbackSession();
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || pullbackCoordinator == null
+                    || stateStore == null) {
+                return;
+            }
+            observationStartElapsed = 0L;
+            pullbackCoordinator.clear();
+            stateStore.clearPullbackSession();
+        }
+    }
+
+    private boolean clearActiveRestSessionIfCurrent() {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || stateStore == null) {
+                return false;
+            }
+            stateStore.clearActiveRestSession();
+            return true;
+        }
     }
 
     private boolean isInteractionAvailable() {
@@ -3015,9 +3383,6 @@ public class FlowForegroundService extends Service {
         }
         if (ACTION_CANCEL_REST.equals(action)) {
             return MonitorLivenessDiagnostics.ACTION_CANCEL_REST;
-        }
-        if (ACTION_EMERGENCY.equals(action)) {
-            return MonitorLivenessDiagnostics.ACTION_EMERGENCY;
         }
         return MonitorLivenessDiagnostics.ACTION_UNKNOWN;
     }
@@ -3068,29 +3433,132 @@ public class FlowForegroundService extends Service {
         }
     }
 
-    private void flushPendingUsage(boolean force) {
-        usageAccumulator.flush(
-                force,
-                System.currentTimeMillis(),
-                stateStore.isDataErasing(),
-                repository::addUsage
-        );
+    /** Invalidate even a queued teardown write before removing all local user data. */
+    static void invalidateForDataClear() {
+        synchronized (runtimeTracking) {
+            runtimeTracking.clearedGeneration = runtimeTracking.currentServiceGeneration();
+            runtimeTracking.liveness.clearDelayHistory();
+            runtimeTracking.deactivateServiceGeneration(runtimeTracking.clearedGeneration);
+            activeService = null;
+            staticState = BlockStateMachine.State.IDLE;
+            staticSessionMs = 0L;
+            staticGraceUntil = 0L;
+            staticBlockedPackage = "";
+            staticForegroundPackage = "";
+            staticProtectionIntegrityFailureReason = "";
+            staticLastTickAt = 0L;
+            staticLastUsageEventAt = 0L;
+            publishRuntimeConfigurationSnapshotLocked(Collections.emptySet(), false, 25, true);
+        }
+    }
+
+    private void restoreUsageIfNeeded() {
+        if (!usageRestoreDue || repository == null || stateStore.isDataErasing()) return;
+        applyUsage(UsageCheckpoint.read(stateStore.preferences()));
+    }
+
+    private void applyUsage(UsageCheckpoint checkpoint) {
+        try {
+            checkpoint.apply(repository.dao());
+            usageRestoreDue = false;
+        } catch (RuntimeException error) {
+            // The durable cursor still owns these totals. Retrying cannot double-add.
+            usageRestoreDue = true;
+            Log.w("FlowForegroundService", "Usage checkpoint will be retried", error);
+        }
     }
 
     private void onStateChanged(BlockStateMachine.State state, String pkg) {
-        if (state == BlockStateMachine.State.PERCEPTION) {
-            repository.recordIntervention();
-            alert("注意连续使用", "已达到共享限额的 80%，建议准备休息。");
-            vibrate(new long[]{0, 80});
-        } else if (state == BlockStateMachine.State.COGNITION) {
-            repository.recordIntervention();
-            alert("需要休息", "已达到共享限额，请尽快完成一次休息。");
-            vibrate(new long[]{0, 120, 80, 120});
-        } else if (state == BlockStateMachine.State.BLOCKED) {
-            repository.log("block_attempt", pkg, "", machine.getSessionMs() / 1000L, "");
-            repository.recordBlock();
-            alert("应用已暂停访问", "完成配置的休息活动后可获得 10 分钟访问窗口。");
-            vibrate(new long[]{0, 200, 100, 200});
+        if (isEarlyStage(state)) {
+            if (promptKey.isEmpty()) promptKey = java.util.UUID.randomUUID().toString();
+        } else {
+            forgetPause();
+            clearPromptNotification();
+        }
+        if (isEarlyStage(state) || state == BlockStateMachine.State.BLOCKED) {
+            pendingStateTransitions.add(new PendingStateTransition(
+                    state, pkg, machine == null ? 0L : machine.getSessionMs()
+            ));
+        }
+    }
+
+    private void enqueuePendingStateTransitionsLocked() {
+        if (pendingStateTransitions.isEmpty()) return;
+        for (PendingStateTransition transition : pendingStateTransitions) {
+            if (repository != null) {
+                if (transition.state == BlockStateMachine.State.PERCEPTION
+                        || transition.state == BlockStateMachine.State.COGNITION) {
+                    repository.recordIntervention();
+                } else if (transition.state == BlockStateMachine.State.BLOCKED) {
+                    repository.log(
+                            "block_attempt",
+                            transition.packageName,
+                            "",
+                            transition.sessionMs / 1000L,
+                            ""
+                    );
+                    repository.recordBlock();
+                }
+            }
+        }
+        // Keep every historical count, but only present the current stage. Two
+        // rounds can cross the same threshold within one recovered interval.
+        PendingStateTransition latest = pendingStateTransitions.get(pendingStateTransitions.size() - 1);
+        if (latest.state == staticState) postStateTransitionFeedback(latest);
+        pendingStateTransitions.clear();
+    }
+
+    /** A restored stage may need its controls again, independently of threshold accounting. */
+    private void postStateTransitionFeedback(PendingStateTransition transition) {
+        long serviceGeneration = livenessServiceGeneration;
+        String key = promptKey;
+        // Start the attachment window on the UI thread. A busy queue must not
+        // consume the timeout before the first show request even runs.
+        mainHandler.post(() -> mainHandler.postDelayed(() -> {
+            synchronized (runtimeTracking) {
+                if (!runtimeTracking.isCurrentServiceGeneration(serviceGeneration)
+                        || monitorShutdownRequested || transition.state != staticState
+                        || !key.equals(promptKey) || !isInteractionAvailable()
+                        || !isRuntimeTarget(staticForegroundPackage)) {
+                    return;
+                }
+            }
+            boolean visible = overlayController != null
+                    && overlayController.isStageVisible(transition.state);
+            if (isEarlyStage(transition.state)) {
+                boolean first = transition.state == BlockStateMachine.State.PERCEPTION;
+                int level = first ? 1 : 2;
+                if (overlayController != null && overlayController.promptAlreadyHandled(level, key)) {
+                    clearPromptNotification();
+                    return;
+                }
+                int minutes = staticLimitMinutes;
+                boolean posted = notificationController.prompt(
+                        first ? "本轮已用满 " + BreakPlan.duration(minutes * 48L)
+                                : minutes + " 分钟到了，歇一下吗？",
+                        BreakPlan.notificationMessage(first, minutes), visible, key, restSeconds);
+                if (!visible && posted && overlayController != null) {
+                    overlayController.useNotificationFallback(level, key);
+                }
+                if (visible || posted) prompted(transition.state, key);
+                if (!first && visible) vibrate(new long[]{0, 80, 70, 80});
+            } else if (transition.state == BlockStateMachine.State.BLOCKED) {
+                notificationController.alert("先在这里停一下", "休息 " + BreakPlan.rest(restSeconds)
+                        + "，下一轮重新计时。", true, visible);
+                vibrate(new long[]{0, 140, 80, 140});
+            }
+        }, 300L));
+    }
+
+    private static final class PendingStateTransition {
+        final BlockStateMachine.State state;
+        final String packageName;
+        final long sessionMs;
+
+        PendingStateTransition(BlockStateMachine.State state, String packageName, long sessionMs) {
+            this.state = state;
+            this.packageName = packageName == null ? "" : packageName;
+            this.sessionMs = Math.max(0L, sessionMs);
         }
     }
 
@@ -3108,17 +3576,41 @@ public class FlowForegroundService extends Service {
     }
 
     private void persistState(boolean force) {
-        publishState();
-        if (stateStore == null || machine == null || pullbackCoordinator == null) return;
+        synchronized (runtimeTracking) {
+            persistStateLocked(force);
+        }
+    }
+
+    /** Must be called while holding runtimeTracking. */
+    private boolean persistStateLocked(boolean force) {
+        if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return false;
+        publishStateLocked();
+        if (stateStore == null || machine == null || pullbackCoordinator == null) return false;
+        if (stateStore.isDataErasing()) {
+            if (usageAccumulator != null) usageAccumulator.clearPending();
+            return false;
+        }
         long nowElapsedMs = SystemClock.elapsedRealtime();
         if (!CheckpointPersistenceGate.shouldPersist(
                 lastCheckpointPersistElapsedMs,
                 nowElapsedMs,
-                force
+                force || pullbackCheckpointDue
         )) {
-            return;
+            return false;
         }
-        stateStore.persist(
+        restoreUsageIfNeeded();
+        UsageCheckpoint usage = null;
+        if (repository != null && usageAccumulator != null && usageAccumulator.hasPending()) {
+            usage = UsageCheckpoint.read(stateStore.preferences());
+            if (!usageRestoreDue) usage.trimAfterSuccess(FlowRepository.today());
+            try {
+                usage.append(usageAccumulator.pendingSnapshot(), repository.dao());
+            } catch (RuntimeException error) {
+                Log.w("FlowForegroundService", "Keeping pending usage for the next checkpoint", error);
+                return false;
+            }
+        }
+        boolean durable = stateStore.persistCheckpoint(
                 machine,
                 pullbackCoordinator.snapshot(),
                 new FlowServiceStateStore.Checkpoint(
@@ -3127,12 +3619,51 @@ public class FlowForegroundService extends Service {
                         checkpointTargetActive,
                         checkpointInteractionAvailable,
                         checkpointForegroundPackage
-                )
+                ),
+                usage == null ? null : usage.encode()
         );
+        timingCheck.checkpoint(durable);
+        if (!durable) return false;
+        if (usage != null) {
+            usageAccumulator.clearPending();
+            applyUsage(usage);
+        }
+        pullbackCheckpointDue = false;
         lastCheckpointPersistElapsedMs = nowElapsedMs;
+        enqueuePendingStateTransitionsLocked();
+        return true;
     }
 
     private void publishState() {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) return;
+            publishStateLocked();
+        }
+    }
+
+    private boolean publishLoadedStateIfCurrent(String foregroundPackage) {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)
+                    || machine == null) {
+                return false;
+            }
+            staticForegroundPackage = foregroundPackage == null ? "" : foregroundPackage;
+            publishStateLocked();
+            return true;
+        }
+    }
+
+    private boolean updateStaticForegroundPackageIfCurrent(String foregroundPackage) {
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(livenessServiceGeneration)) {
+                return false;
+            }
+            staticForegroundPackage = foregroundPackage == null ? "" : foregroundPackage;
+            return true;
+        }
+    }
+
+    private void publishStateLocked() {
         if (machine == null) return;
         staticState = machine.getState();
         staticSessionMs = machine.getSessionMs();
@@ -3144,11 +3675,39 @@ public class FlowForegroundService extends Service {
 
     public static BlockStateMachine.State getState() { return staticState; }
     public static long getSessionSeconds() { return staticSessionMs / 1000L; }
+    // The bridge reads the persisted session under the REST locks. Only substitute a
+    // live counter from a matching, fresh engine. Do not acquire runtimeTracking
+    // here: service writers take that lock before the REST locks.
+    static long displaySessionSeconds(String state, long persistedMs) {
+        MonitorHeartbeat heartbeat = staticMonitorHeartbeat;
+        long age = SystemClock.elapsedRealtime() - heartbeat.completedElapsedMs;
+        if (staticServiceRuntimeActive && staticRuntimeProtectionConfig.monitoringEnabled
+                && !staticTargetAppsEmpty && staticProtectionIntegrityFailureReason.isEmpty()
+                && heartbeat.completedElapsedMs > 0L && age >= 0L
+                && age < ProtectionRuntimeHealthEvaluator.SERVICE_HEARTBEAT_STALE_MS
+                && staticState.name().equals(state)
+                && staticState != BlockStateMachine.State.RESTING
+                && staticState != BlockStateMachine.State.GRACE) {
+            long seconds = getSessionSeconds();
+            if (heartbeat == staticMonitorHeartbeat) return seconds;
+        }
+        return Math.max(0L, persistedMs / 1000L);
+    }
     public static long getGraceUntil() { return staticGraceUntil; }
     public static String getBlockedPackage() { return staticBlockedPackage; }
     public static long getLastTickAt() { return staticLastTickAt; }
     public static long getLastUsageEventAt() { return staticLastUsageEventAt; }
     public static String getForegroundPackage() { return staticForegroundPackage; }
+    static boolean isCurrentPrompt(String key) {
+        FlowForegroundService service = activeService;
+        return service != null && !service.monitorShutdownRequested && key != null && !key.isEmpty()
+                && key.equals(service.promptKey) && isEarlyStage(staticState)
+                && staticRuntimeProtectionConfig.monitoringEnabled && staticProtectionIntegrityFailureReason.isEmpty();
+    }
+
+    static boolean isRuntimeTarget(String packageName) {
+        return staticRuntimeProtectionConfig.targetApps.contains(packageName);
+    }
     public static boolean isProtectionServiceRuntimeActive() {
         synchronized (runtimeTracking) {
             return staticServiceRuntimeActive;
@@ -3160,6 +3719,16 @@ public class FlowForegroundService extends Service {
             return staticServiceRuntimeActive && thread != null && thread.isAlive();
         }
     }
+    static String timingObservation(SharedPreferences prefs) {
+        FlowForegroundService service = activeService;
+        if (service == null || !staticServiceRuntimeActive) return "NO_RECENT_SAMPLE";
+        long session = prefs.getLong(PREF_REST_SESSION_ID, 0L);
+        boolean targets = session > 0L
+                && !prefs.getStringSet(PREF_REST_TARGET_APPS, Collections.emptySet()).isEmpty();
+        return service.timingCheck.observation(SystemClock.elapsedRealtime(), session,
+                prefs.getLong(PREF_REST_STARTED_ELAPSED_AT, 0L), targets && service.isInteractionAvailable());
+    }
+
     public static ProtectionRuntimeHealthEvaluator.Result getCurrentProtectionRuntimeHealth() {
         synchronized (runtimeTracking) {
             long capturedServiceGeneration = runtimeTracking.currentServiceGeneration();
@@ -3171,6 +3740,12 @@ public class FlowForegroundService extends Service {
                     && monitorThread.isAlive();
             long nowElapsedMs = SystemClock.elapsedRealtime();
             String integrityFailureReason = staticProtectionIntegrityFailureReason;
+            FlowForegroundService service = activeService;
+            if (integrityFailureReason.isEmpty() && serviceRuntimeActive && service != null
+                    && service.livenessServiceGeneration == capturedServiceGeneration) {
+                integrityFailureReason = service.timingCheck.failure(nowElapsedMs,
+                        staticRuntimeProtectionConfig.monitoringEnabled, staticState);
+            }
             return evaluateRuntimeHealthSnapshot(
                     capturedServiceGeneration,
                     runtimeTracking.currentServiceGeneration(),
@@ -3345,6 +3920,105 @@ public class FlowForegroundService extends Service {
                 && runtimeTargets.equals(persistedTargets);
     }
 
+    static boolean currentRuntimeTargetsMatch(Set<String> persistedTargets) {
+        return targetSetsMatch(staticRuntimeProtectionConfig.targetApps, persistedTargets);
+    }
+
+    static boolean publishRuntimeProtectionConfigSnapshotIfCurrent(
+            long serviceGeneration,
+            Set<String> targetApps,
+            boolean monitoringEnabled,
+            int limitMinutes,
+            boolean allowEmergencyUnlock
+    ) {
+        RuntimeProtectionConfigSnapshot snapshot = new RuntimeProtectionConfigSnapshot(
+                targetApps,
+                monitoringEnabled,
+                limitMinutes
+        );
+        synchronized (runtimeTracking) {
+            if (!runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) return false;
+            publishRuntimeConfigurationSnapshotLocked(
+                    snapshot,
+                    limitMinutes,
+                    allowEmergencyUnlock
+            );
+            return true;
+        }
+    }
+
+    private static void publishRuntimeConfigurationSnapshotLocked(
+            Set<String> targetApps,
+            boolean monitoringEnabled,
+            int limitMinutes,
+            boolean allowEmergencyUnlock
+    ) {
+        publishRuntimeConfigurationSnapshotLocked(
+                new RuntimeProtectionConfigSnapshot(targetApps, monitoringEnabled, limitMinutes),
+                limitMinutes,
+                allowEmergencyUnlock
+        );
+    }
+
+    private static void publishRuntimeConfigurationSnapshotLocked(
+            RuntimeProtectionConfigSnapshot snapshot,
+            int limitMinutes,
+            boolean allowEmergencyUnlock
+    ) {
+        staticRuntimeProtectionConfig = snapshot;
+        staticRuntimeTargetCount = snapshot.targetApps.size();
+        staticLimitMinutes = limitMinutes;
+        staticTargetAppsEmpty = snapshot.targetApps.isEmpty();
+        staticAllowEmergencyUnlock = allowEmergencyUnlock;
+    }
+
+    static RuntimeConfigurationMatch compareRuntimeConfiguration(
+            Set<String> persistedTargets,
+            boolean persistedMonitoringEnabled,
+            int persistedLimitMinutes
+    ) {
+        RuntimeProtectionConfigSnapshot runtime = staticRuntimeProtectionConfig;
+        return new RuntimeConfigurationMatch(
+                targetSetsMatch(runtime.targetApps, persistedTargets),
+                runtime.monitoringEnabled == persistedMonitoringEnabled,
+                runtime.limitMinutes == persistedLimitMinutes
+        );
+    }
+
+    static final class RuntimeConfigurationMatch {
+        final boolean targetSetMatchesPersisted;
+        final boolean monitoringEnabledMatchesPersisted;
+        final boolean runtimeLimitMinutesMatchesPersisted;
+
+        RuntimeConfigurationMatch(
+                boolean targetSetMatchesPersisted,
+                boolean monitoringEnabledMatchesPersisted,
+                boolean runtimeLimitMinutesMatchesPersisted
+        ) {
+            this.targetSetMatchesPersisted = targetSetMatchesPersisted;
+            this.monitoringEnabledMatchesPersisted = monitoringEnabledMatchesPersisted;
+            this.runtimeLimitMinutesMatchesPersisted = runtimeLimitMinutesMatchesPersisted;
+        }
+    }
+
+    private static final class RuntimeProtectionConfigSnapshot {
+        final Set<String> targetApps;
+        final boolean monitoringEnabled;
+        final int limitMinutes;
+
+        RuntimeProtectionConfigSnapshot(
+                Set<String> targetApps,
+                boolean monitoringEnabled,
+                int limitMinutes
+        ) {
+            this.targetApps = targetApps == null
+                    ? Collections.emptySet()
+                    : Collections.unmodifiableSet(new HashSet<>(targetApps));
+            this.monitoringEnabled = monitoringEnabled;
+            this.limitMinutes = limitMinutes;
+        }
+    }
+
     public static JSObject getRuntimeTrackingDiagnostics(SharedPreferences persistedPreferences) {
         ProtectionRuntimeHealthEvaluator.Result runtimeHealth =
                 getCurrentProtectionRuntimeHealth();
@@ -3352,7 +4026,7 @@ public class FlowForegroundService extends Service {
             Set<String> persistedTargets = PreferenceUtils.getMigratedTargetApps(persistedPreferences);
             staticPersistedTargetCount = persistedTargets.size();
             staticRuntimeTargetsMatchPersisted = targetSetsMatch(
-                    staticRuntimeTargetSnapshot,
+                    staticRuntimeProtectionConfig.targetApps,
                     persistedTargets
             );
             runtimeTracking.recordTargetSetIntegrity(
@@ -3386,6 +4060,27 @@ public class FlowForegroundService extends Service {
         result.put("runtimeTargetCount", snapshot.runtimeTargetCount);
         result.put("persistedTargetCount", snapshot.persistedTargetCount);
         result.put("runtimeTargetsMatchPersisted", snapshot.runtimeTargetsMatchPersisted);
+
+        // Passive in-memory REST telemetry. Package names and UsageEvents are
+        // deliberately excluded from the export.
+        RestCheatEvidence.Snapshot cheat = restCheatEvidence.snapshot();
+        JSObject cheatEvidence = new JSObject();
+        cheatEvidence.put("sessionObservations", cheat.sessionObservations);
+        cheatEvidence.put("sessionTargetObservations", cheat.sessionTargetObservations);
+        cheatEvidence.put("sessionPausedObservations", cheat.sessionPausedObservations);
+        cheatEvidence.put("sessionHistoricalReplayMs", cheat.sessionHistoricalReplayMs);
+        cheatEvidence.put("lastAccumulatedMs", cheat.lastAccumulatedMs);
+        cheatEvidence.put("maxAccumulatedMs", cheat.maxAccumulatedMs);
+        cheatEvidence.put("thresholdMs", RestCheatTracker.CHEAT_THRESHOLD_MS);
+        cheatEvidence.put("lastObservationAt", cheat.lastObservationAt);
+        cheatEvidence.put("cancellationCount", cheat.cancellationCount);
+        cheatEvidence.put("lastCancellationAt", cheat.lastCancellationAt);
+        cheatEvidence.put("lastCancelledAccumulatedMs", cheat.lastCancelledAccumulatedMs);
+        cheatEvidence.put("lastForegroundPresent", cheat.lastForegroundPresent);
+        cheatEvidence.put("lastForegroundInTargets", cheat.lastForegroundInTargets);
+        cheatEvidence.put("lastIsTarget", cheat.lastIsTarget);
+        cheatEvidence.put("lastSource", cheat.lastSource);
+        result.put("restCheatEvidence", cheatEvidence);
 
         JSObject timing = new JSObject();
         timing.put("lastTickExecutionMs", snapshot.lastTickExecutionMs);
@@ -3503,6 +4198,23 @@ public class FlowForegroundService extends Service {
         scheduler.put("maxCallbackLatenessMs", liveness.maxCallbackLatenessMs);
         scheduler.put("callbackLatenessOver3000Count", liveness.callbackLatenessOver3000Count);
         scheduler.put("callbackLatenessOver5000Count", liveness.callbackLatenessOver5000Count);
+        // These anchors stay local, outside the shareable diagnostics whitelist.
+        MonitorLivenessDiagnostics.Delay longest = runtimeTracking.liveness.longestDelay();
+        if (longest != null) {
+            scheduler.put("longestDelayDueElapsedMs", longest.due);
+            scheduler.put("longestDelayResumedElapsedMs", longest.resumed);
+            scheduler.put("longestDelayPreviousEndWallMs", longest.previousEndWall);
+            scheduler.put("longestDelayPreviousEndElapsedMs", longest.previousEndElapsed);
+            scheduler.put("longestDelayResumedWallMs", longest.resumedWall);
+            scheduler.put("longestDelayVerified", longest.verified);
+            scheduler.put("longestDelayReplayed", longest.replayed);
+            scheduler.put("longestDelayInteractive", longest.interactive);
+        }
+        MonitorLivenessDiagnostics.Delay delay = runtimeTracking.liveness.recentDelay(SystemClock.elapsedRealtime());
+        if (delay != null && staticServiceRuntimeActive) {
+            result.put("recentDelayMs", delay.elapsed());
+            result.put("recentDelayReplayed", delay.replayed);
+        }
         result.put("scheduler", scheduler);
         result.put("platform", getPlatformDiagnostics());
 
@@ -3536,7 +4248,7 @@ public class FlowForegroundService extends Service {
         result.put("appStandbyBucket", "UNAVAILABLE");
         result.put("powerSaveMode", "UNAVAILABLE");
 
-        Context context = staticServiceContext;
+        Context context = staticApplication;
         if (context == null) return result;
 
         PowerManager powerManager = null;
@@ -3589,6 +4301,7 @@ public class FlowForegroundService extends Service {
     static final class RuntimeTrackingCounters {
         private static final int RECENT_TICK_CAPACITY = 64;
         private final MonitorLivenessDiagnostics liveness;
+        private long clearedGeneration = -1L;
 
         private long tickCount;
         private long detectorNonEmptyTickCount;
@@ -3664,7 +4377,17 @@ public class FlowForegroundService extends Service {
         }
 
         synchronized long recordServiceCreate(long wallMs, long elapsedMs) {
+            resetTickAnchors();
             return liveness.recordServiceCreate(wallMs, elapsedMs);
+        }
+
+        // Keep the measured samples but never count time deliberately spent
+        // paused or between two service instances as a scheduler freeze.
+        private void resetTickAnchors() {
+            previousMonitorEndElapsed = 0L;
+            lastMonitorStartElapsed = 0L;
+            lastTickAt = 0L;
+            currentTick = null;
         }
 
         synchronized long currentServiceGeneration() {
@@ -3688,7 +4411,9 @@ public class FlowForegroundService extends Service {
             liveness.recordMonitorLoopStart(serviceGeneration, reason);
         }
 
-        void recordMonitorLoopStop(long serviceGeneration, String reason) {
+        synchronized void recordMonitorLoopStop(long serviceGeneration, String reason) {
+            if (!liveness.isCurrentServiceGeneration(serviceGeneration)) return;
+            resetTickAnchors();
             liveness.recordMonitorLoopStop(serviceGeneration, reason);
         }
 
@@ -3710,7 +4435,8 @@ public class FlowForegroundService extends Service {
         }
 
         synchronized boolean isCurrentServiceGeneration(long serviceGeneration) {
-            return liveness.isCurrentServiceGeneration(serviceGeneration);
+            return serviceGeneration > clearedGeneration
+                    && liveness.isCurrentServiceGeneration(serviceGeneration);
         }
 
         synchronized void deactivateServiceGeneration(long serviceGeneration) {
@@ -4175,12 +4901,6 @@ public class FlowForegroundService extends Service {
         }
     }
 
-    private void handleGraceCountdown() {
-        long graceUntil = machine.getGraceUntil();
-        long now = System.currentTimeMillis();
-        postOverlayAction(() -> overlayController.showGraceCountdown(graceUntil, now));
-    }
-
     private void vibrate(long[] pattern) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -4210,10 +4930,11 @@ public class FlowForegroundService extends Service {
             overlayController.dismissAll();
             return;
         }
-        Intent intent = new Intent(this, MainActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        intent.putExtra("navigateTo", "rest");
-        startActivity(intent);
+        try {
+            startActivity(RestEntryActivity.intent(this));
+        } catch (RuntimeException unavailable) {
+            alert("该休息了", "请回到 FlowBreak 开始休息。");
+        }
     }
 
     @Nullable @Override public IBinder onBind(Intent intent) { return null; }
@@ -4231,11 +4952,17 @@ public class FlowForegroundService extends Service {
     }
 
     @Override public void onDestroy() {
-        monitorShutdownRequested = true;
-        if (activeService == this) activeService = null;
+        synchronized (runtimeTracking) {
+            // Serialize teardown with monitor-owned BEGIN_REST. If the queued
+            // command never ran, settle its durable receipt before pending
+            // worker messages are removed below.
+            monitorShutdownRequested = true;
+            if (activeService == this) activeService = null;
+            resolvePendingBeginRequestOnShutdown();
+            runtimeTracking.deactivateServiceGeneration(livenessServiceGeneration);
+        }
         deferPendingRestCompletionCallbacks();
         deferPendingRestCancellationCallbacks();
-        runtimeTracking.deactivateServiceGeneration(livenessServiceGeneration);
         if (!serviceDestroyRecorded) {
             serviceDestroyRecorded = true;
             runtimeTracking.recordServiceDestroy(
@@ -4245,10 +4972,35 @@ public class FlowForegroundService extends Service {
             );
         }
         requestMonitorShutdown();
+        if (activeService == null) clearPromptNotification();
         overlayController.clearCallbacks();
         overlayController.dismissAll();
         try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
         super.onDestroy();
+    }
+
+    private void resolvePendingBeginRequestOnShutdown() {
+        String token = pendingRestBeginRequestToken;
+        if (token == null || token.isEmpty() || stateStore == null) return;
+        SharedPreferences preferences = stateStore.preferences();
+        long nowWallMs = System.currentTimeMillis();
+        long nowElapsedMs = SystemClock.elapsedRealtime();
+        boolean validPersistedRestSession = isPersistedRestSessionValid(
+                preferences, nowWallMs, nowElapsedMs
+        );
+        RestBeginRequestTokenStore.PendingRecoveryResult result =
+                RestBeginRequestTokenStore.reconcilePendingRequest(
+                        preferences,
+                        token,
+                        "",
+                        nowElapsedMs + RestBeginRequestTokenStore.PENDING_RECOVERY_TIMEOUT_MS,
+                        validPersistedRestSession,
+                        "SERVICE_STOPPED_BEFORE_REST_START"
+                );
+        if (result == RestBeginRequestTokenStore.PendingRecoveryResult.ACCEPTED
+                || result == RestBeginRequestTokenStore.PendingRecoveryResult.REJECTED) {
+            clearPendingBeginRequestTokenIfMatches(token);
+        }
     }
 
     private void deferPendingRestCompletionCallbacks() {
@@ -4294,7 +5046,6 @@ public class FlowForegroundService extends Service {
                 );
                 monitorLoop.shutdown();
             }
-            flushPendingUsage(true);
             if (runtimeTracking.isCurrentServiceGeneration(serviceGeneration)) {
                 persistState(true);
             }

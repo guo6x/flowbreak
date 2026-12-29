@@ -1,219 +1,63 @@
 # CURRENT_STATUS — 项目当前状态
 
-> 这是「项目现在在哪」的唯一当前视图。易变事实（HEAD、测试数、Run ID、APK SHA）只出现在本文档与 `TESTING.md` 的验证快照中。
-> 2026-08-12 的「真机验收 FAILED / RELEASE BLOCKED」快照已降级为历史记录（见下方「历史状态」），不再代表当前状态。
+> 本页记录当前试用范围和仍影响发布的问题。产品规则见 [PRODUCT](PRODUCT.md)，缺陷台账见 [KNOWN_ISSUES](KNOWN_ISSUES.md)，分版本实测见 [TESTING](TESTING.md#第-18-版)。
 
-## 当前工程集成与验证来源（2026-10-23）
+## 现在可以怎样使用
 
-本节区分已验证的固定来源与会继续变化的分支身份。历史功能修复源为 `f7abbad7…`；本次审查修补前最后已验证的文档快照为 `afe404fe…`，两者不是同一个 HEAD。本轮另含原生计时失效后的 REST 页面持续对账修复与回归。最新 HEAD、合并状态与对应 checks 以 [PR #42](https://github.com/guo6x/flowbreak/pull/42) 及 [master](https://github.com/guo6x/flowbreak/tree/master) 为准，不把旧产物或旧 Run 重新归属给后续提交。工程状态仍为 **`INTEGRATION_ENGINEERING_READY / DEVICE_ACCEPTANCE_PENDING`**，不是正式发布批准。
+**第 18 版可供知情、自愿的小范围工程试用。** Android 7 起可安装，目标 Android 16。版本 `trial-pause-82a7be8`，版本号 18，可调试，Android Debug 测试证书。国内版带可选无障碍强阻断，Play 版不含此服务。只装一种，升级沿用原有渠道。安装冲突请停止，不卸载、不清数据、不降级。
 
-| 项 | 当前可核验状态 |
-| ---- | ---- |
-| 合并审查起点 | `origin/master=695b11f0fe68e4260864c638fda51b949c3a04f8`；这是审查起点，不是后续合并后 master HEAD 的声明 |
-| 集成来源 | `integration/experience-quality-20261019`；功能修复基线 `f7abbad7e900b32db5291cf26754cbd492721948`（更早的功能基线为 `64d2e42d675b0f6ef757e1084d68d285c1ac4daa`） |
-| 本次修补前已验证 HEAD | `afe404fe094bb3968f8ef16a372cb09131b8a3f7`；[Run `39303124166`](https://github.com/guo6x/flowbreak/actions/runs/39303124166) **verify PASS / release SKIPPED**；该提交仅更新文档。2026-10-23 跟进修补须另跑精确 HEAD 的 CI，结果见 PR checks |
-| 工程集成身份 | **INTEGRATION_ENGINEERING_READY / DEVICE_ACCEPTANCE_PENDING**；PR #42 的 Draft/Open/Merged 状态及合并 SHA 以 PR 记录为准；不创建正式 tag |
-| unsigned 产物 | hosted verify [Run `39301143402`](https://github.com/guo6x/flowbreak/actions/runs/39301143402)（source `f7abbad7…`）：[artifact `flowbreak-unsigned-f7abbad…`](https://github.com/guo6x/flowbreak/actions/runs/39301143402/artifacts/12211868639)；Play AAB SHA-256 `989af971a7683ba615fca335335c44b51acbf6e96c97fc8ef15aca995c0c796`；Domestic unsigned Release APK SHA-256 `cc8e9f01cb11d41ef58ff25751863496ab47bb36a82e74069216d361d488376e`；`versionCode=1`、`versionName=ci-2a7b01cceecf46031ec5ea04ac43b467fd280453`，provenance 与版本一致；本地 `1.1.0` unsigned 包仅为功能基线/AVD 使用 |
-| 自动化快照 | hosted verify [Run `39301143402`](https://github.com/guo6x/flowbreak/actions/runs/39301143402) **PASS**；Vitest **291/291 PASS**（27 files）；UI smoke 44/44；品牌 36/36；Provenance 20/20；Release policy 8/8；Privacy static 15/15；本地 JUnit XML 汇总 Android Domestic **489/489**、Play **456/456**，0 failure/error/skip；hosted 双渠道 JVM/Lint/Debug/unsigned Release、Room/Manifest/资产同步均 PASS（详见 [TESTING.md](TESTING.md)） |
-| npm audit（GitHub CI） | **PASS — 0 vulnerabilities**：hosted verify 对生产依赖 high 门槛、全依赖 critical 门槛及回归后重跑均返回 `found 0 vulnerabilities` |
-| npm audit（本地环境） | **BLOCKED / NOT_PASS** — 当前配置的 `https://registry.npmmirror.com` 对审计请求返回 404/`NOT_IMPLEMENTED`；该环境阻塞不覆盖 GitHub CI 结果，也不能记为本地审计通过 |
-| API 36 AVD | **受控范围 PASS**：`Medium_Phone_API_36.0` / `emulator-5554`；启动、权限页 0/2、系统 Usage Access/Overlay 页面往返、个性化、目标应用选择、首页、统计、个人中心、阻断设置和运行诊断均已截图；证据目录 `D:\temp\flowbreak-avd-evidence-20261019` |
-| AVD 诊断边界 | 诊断页显示服务心跳、监控线程、设备支持、监控配置、关键权限、Room v3 和 1 个目标应用；这是模拟器受控证据，不是 Redmi/HyperOS 后台稳定性或真实用户证据 |
-| Gate A–E | 既有发布基线的历史/支持范围证据保留；不转移为本候选的真实设备验收 |
-| Gate F | **FAIL** — Issue #28 / `FB-P1-08` 仍为 OPEN；Bilibili 前台约 33 秒历史失败与 24 小时稳定性 `NOT_EXECUTED` 保持不变，AVD 不关闭该门禁 |
-| Gate G | **PENDING** — 跨机器签名恢复 `NOT_YET_TESTED`；真实 lower-version → current-version 签名升级 `NOT_TESTED`；本候选没有签名发布包 |
-| Gate H | **PENDING** — 发行主体、公开政策 URL/联系方式、备案与商店材料/提交均未完成；当前候选仅有无手机合规准备 |
-| Gate I | **PENDING / NOT_STARTED** — 尚无真实小规模 Beta |
-| 独立复审 | 基线完整差异已完成代码范围复核；2026-10-23 审查新增的来源身份与无障碍隐私文案两项 P2 在本轮跟进，须独立检查修补差异并通过新 HEAD 的 CI；运行时网络、真机与 24 小时稳定性仍按 Gate F/H 保持未完成 |
-| 合并与发布边界 | 2026-10-23 用户授权在最新 checks 通过后执行常规工程合并及冗余分支清理；合并不关闭设备/发布门禁。`STORE_READY=NO`；`PRODUCTION_RELEASE_APPROVED=NO`；不得 force-push、读取生产签名材料或创建正式 release |
+- 本机交付目录 `D:\AI_code\flowbreak-delivery\20261229-pause-trial-82a7be8\`，有两份 APK、中文安装说明、反馈模板和离线界面预览。首次给朋友试用可单独转发 `FlowBreak-国内版试用-v18-82a7be8.zip`，已有 Play 版请沿用 Play。[文件和校验](TESTING.md#第-18-版交付包) · [使用指南](USER_GUIDE.md) · [反馈模板](TRIAL_FEEDBACK.md)
+- 标准和严格的首页能看今天的用时、当前状态和拦截前停下的次数。只提醒显示「提醒后停下」，不累计保护用时。自由休息 2、3、5 分钟无需授权。支持拦截的手机从「设置使用限额」选择模式。从第 17 版升级保留已选的标准或严格模式。更早版本已配置保护但未选模式的，按严格规则保留。
+- **vivo / iQOO** 在「设置自动提醒」选择应用与限额，允许使用情况访问和通知。可用 1 分钟试验，只提醒暂不支持微信。到点展开通知，点「自由休息 2 分钟」，完成后由自己决定是否记下。不会自动拦截，不引导额外授权。恢复时遇到刚发生的应用切换可以重新计时。后台受限或系统记录缺失时仍可能迟到或漏发。需要每日总量限制可参考[手机自带设置](OEM_COMPATIBILITY.md#vivo-和-iqoo-可以做什么)。
+- **小米 / Redmi** 有历史计时及休息异常。其他机型尚未逐台验证。需要可靠限制时不要依赖工程包。发现误拦或保护失效时，请先暂停保护，必要时从 Android 设置撤销有关权限。
+- 不再要求固定 24 小时或占用日常手机，`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。不把历史未执行改成通过。**Gate F = FAIL，G/H/I = PENDING，STORE_READY=NO，PRODUCTION_RELEASE_APPROVED=NO。**
 
-本工作允许使用 Android 虚拟设备开展受控功能与界面验证，但 AVD 不模拟 Redmi/HyperOS 的后台调度，也不能替代 Gate F 的真实设备与 24 小时稳定性门禁。每次修补后的 HEAD、hosted CI 与合并决定单独记录在 PR；仍需真实设备、运行时网络与其它发布门禁。
+## 第 18 版的小修
 
-## 体验分支历史快照（非当前候选）
+- 只提醒在停顿超过 3 分钟后，若能核对刚进入所选应用，就从恢复时重新计时。不会把整段空档算进去，也不补发旧通知。
+- 暂停后点「检查并恢复保护」或「检查并恢复提醒」，先核对原有设置，确认后才开启。休息页区分「返回首页，继续计时」和「提前结束休息」。自由休息结束后可以回看，是否记录由自己决定。引导休息到时仍需确认。
+- 减少重复创建首页和插画重绘。Android 13 首屏、滚动和动画仍可能卡顿。
 
-以下记录仅描述独立体验分支及其各自验证范围，不代表当前集成工作树或最终候选通过：
+## 日常提醒与休息
 
-| 项 | 历史证据 |
-| ---- | ---- |
-| 分支 | `product/experience-polish-20261018` |
-| 本地验证代码与测试提交 | `154a7cfab7da1c7924ae1acb53acd63a931c2626`（文档快照随后单独提交，不改变 App 运行时源码） |
-| 本地自动化 | **PASS（该分支）** — Frontend 263、Play JVM 382、Domestic JVM 412；网页 44 项、品牌 36 项、provenance 20 项、release policy 8 项；双渠道 Lint 0 error、Debug 构建通过（详见 [TESTING.md](TESTING.md)） |
-| GitHub Actions | **PASS（该分支的验证提交）** — [run 39095168568](https://github.com/guo6x/flowbreak/actions/runs/39095168568)，验证 SHA `147a64567f56290c3b8c0dce0aa934dd2c3b494f`；unsigned verify job 完成，签名 release job 按策略跳过 |
-| API 36 AVD | **PASS（范围有限）** — `Medium_Phone_API_36.0` / Android 16；Domestic debug 覆盖安装后可进入权限页，状态为 0/2；从系统“使用情况访问”设置返回后仍为 0/2；未授予权限、未启动保护服务。截图只作为该分支的受控证据 |
-| 范围 | 视觉系统、矢量品牌、应用内帮助、统计与失败状态、设置草稿和原生读取保护、诊断分享白名单、Domestic 默认偏好、权限轮询、品牌与网页检查 |
-| 新构建真机 / OEM / 发布验收 | **NOT_EXECUTED**；无真实手机；未调用生产签名、未合并、未发布。上述 AVD 不关闭 Gate D/E/F |
-| `FB-P2-03` | 在该体验分支修复并有 JVM + API 36 AVD 针对性证据；缺陷关闭仍需按缺陷台账规则确认合并与适配范围 |
+- **先感知，再选择。** 标准或严格模式下，以 25 分钟为例，约 20 分钟出现短暂的边缘光和剩余时间。25 分钟时，底部卡片让你现在休息或用最后 5 分钟收尾。选择收尾或不点都不会增加时长。连续用到 30 分钟才暂停所选应用。
+- **暂停以后。** 标准模式在有完整记录时认可离开所选应用或锁屏满所设时长的自然休息。严格模式需完成引导并确认。引导可切换远眺、呼吸和肩颈动作，结束轻振默认关闭。完成确认后正常回到桌面，下轮从零计时。取消新发的 10 分钟访问奖励，旧窗口和每天一次的紧急使用保留。
+- **看自己何时停下。** 标准或严格发出提醒后、暂停访问前，连续离开所选应用或锁屏满 30 秒，或开始并完成引导，同一轮最多记一次。提示前自行完成引导只记完成。只提醒、自然休息、主动记录的自由休息分别呈现，不能相加当作净收益。记录在本机，尚无真实群体使用效果数据。
+- **首页和扩展。** 首页与本机记录都能直接看变化，后台检查和扩展集中在「设置与工具」。初次打开扩展仍会先显示收发量并允许取消。原生设置、计时和休息不必加载网页。
 
-## 既有发布基线速览（2026-09-11，历史验证范围）
+## 源码与云端验证
 
-下表保留原发布基线的门禁与实机证据，不代表本轮体验分支的最新 master 状态或新包验收。表内问题计数也是该基线当时的结论。
+- 第 18 版的整合记录见 [PR #29](https://github.com/guo6x/flowbreak/pull/29)，主线验证见 [master 的 Android 工作流](https://github.com/guo6x/flowbreak/actions/workflows/android.yml?query=branch%3Amaster)。[PR #43](https://github.com/guo6x/flowbreak/pull/43) 的休息中断保存与重试逻辑已纳入 #29，旧草稿仅用于追溯。
+- 第 18 版 APK 的应用源码为 [`82a7be833e035b2ab3a0f944c2128fb66d4e3ded`](https://github.com/guo6x/flowbreak/commit/82a7be833e035b2ab3a0f944c2128fb66d4e3ded)。第 17 版及先前中间包的结果留在[历史记录](TESTING.md#第-17-版)。后续模拟器工具和文档提交有独立 SHA。合并前的提交、运行和工件复核见 [PR 说明](https://github.com/guo6x/flowbreak/pull/29) 与 [检查](https://github.com/guo6x/flowbreak/pull/29/checks)。
 
-## 2026-10-12 历史发布快照（仅供时间线参考）
+## 工程验证
 
-以下是当日的发布状态记录；其中 PR #33 的“审查/CI 中”等状态已过时。当前 Issue/PR 与工程集成来源以本文开头及所链接的云端记录为准。
+- [第 18 版实测](TESTING.md#第-18-版)绑定到上述 APK。Web 532 项、浏览器 96 场景、Play / 国内 JVM 724 / 757 项通过。两渠道构建、清单和来源校验通过。Lint 无错误，仍有 38 / 39 条警告。本机工程试用包与 CI 未签名产物分开核对。
+- Android 13 模拟器从第 17 版原位升级。在暂停试用包进程约 185 秒、刚进入所选应用的同机对照中，旧版恢复后 73.49 秒仍未发出到时通知。新版 59.77 秒仍在计时，62.67 秒已发出通知，未把停顿算进去。见[对照及适用范围](TESTING.md#第-18-版的漏提醒对照)。
+- 国内版 5 分钟限额在累计约 4、5、6 分钟时依次出现三层干预。引导切回时钟只中断本轮，重新完成后确认回桌面，下轮从零开始。自由休息和引导分开记。见[操作和实测](TESTING.md#第-18-版的休息与三层干预)。
+- 两版各 7 次冷启动。首帧中位数从 584.2 降到 567.9 毫秒，系统报告完整绘制从 879 增至 907 毫秒。滚动有长帧，[不能断言整体提速](TESTING.md#第-18-版的-android-13-耗时)。 首次完成引导后的一次切页出现系统无响应提示。主线程取样太晚，未能定位原因。 重启应用进程后 14 次往返和 1 次完整路径未复现。
+- [第 17 版历史实测](TESTING.md#第-17-版)还包括 Android 11 的严格模式、从第 16 版升级和备份恢复，以及 Android 7 的累计与休息中断。这些没有在第 18 版逐机重做。
+- 旧版系统 WebView 52 无法运行扩展，可退回原生入口。
+- 第 18 版升级后的原生流程 1,499 秒内两应用未观察到收发，未测本版扩展。第 17 版采样中，Android 13 原生操作 1,401 秒，Android 16 含扩展操作 281 秒，均未观察到计入两应用的收发。第 16 版曾在打开扩展后记录约 2.9 MB，归因仍未确证。扩展加载仍有长帧，介意流量时建议只用原生功能。
+- 本地默认 npm 镜像的历史审计接口 404 为 BLOCKED / NOT_PASS。显式使用 npm 官方源的两档审计均为 0 vulnerabilities。云端结果按对应 HEAD 的 Actions 日志记录。
 
-| 项 | 当前可验证状态 |
+## 未关闭事项
+
+| 项目 | 状态与剩余条件 |
 | --- | --- |
-| master | `f9ef7a1f0cbcb3925eb87cd9bd16032428054fde`，PR #31 Capacitor 安全升级已合并；master [CI 38205826590](https://github.com/guo6x/flowbreak/actions/runs/38205826590) **SUCCESS** |
-| PR #29 | `b00b9cc75073e77759e28ba5b71f960033cbf1d5`，OPEN，原生 REST 防作弊修复候选和取证文件仍未合并 |
-| Gate F | **FAIL**：已报告约 33 秒 Bilibili 前台使用时 REST 页面仍显示倒计时；当时摘要没有足够原生诊断确定根因。新候选无设备复验，24h 稳定性未执行 |
-| PR #32 | 验证专用 PR，**CLOSED/UNMERGED**；[CI 38053274608](https://github.com/guo6x/flowbreak/actions/runs/38053274608) 只能证明模拟链与构建成功 |
-| PR #33 | 无手机 Gate H/G 准备 + 国内无障碍独立告知；当时仍在审查/CI，后于 2026-10-12 合并；不代表已上架 |
-| Gate G | **PENDING_CROSS_MACHINE_RECOVERY**；真实版本升级另需实测 |
-| Gate H | **PENDING**；草案和官方依据已形成，公开身份/邮箱/URL、截图、审核、备案等未完成 |
-| Gate I | **PENDING**；真实 Beta 未完成 |
-| 发布 | `RELEASE_PREPARATION`，**STORE_READY=NO / PRODUCTION_RELEASE_APPROVED=NO** |
+| FB-P1-08 / [Issue #28](https://github.com/guo6x/flowbreak/issues/28) / Gate F | **OPEN_SUPPORTED_SCOPE_RELEASE_BLOCKER / FAIL**。后继 Redmi 报告及保存 APK 已锚定历史源码 `48aaf6a77ca6bae9f17f19e0210f5af3af745126`、APK SHA-256 `ff7225de9626ab20d29dade1fecdbc20b09917ae73f846a550338baad4e7f2c2`，不再称“全部身份缺失”。仍缺约 33 秒失败窗口的完整原生同期因果链，且不是本轮候选真机复验；不臆定根因 |
+| FB-P1-05 | **OPEN_UNSUPPORTED_V1_1_0**。vivo/iQOO 后继因果审计缺失败窗口的绝对起止锚点，不能把调度 gap / 分类 / 累计判定为唯一根因；自动拦截继续关闭。第 18 版只提醒可试用，未通过 OriginOS 实机复验 |
+| FB-P1-07 / PLATFORM-EXEC-001 | **MITIGATED_ACCEPTED_PLATFORM_LIMITATION**。保留真实历史失败；Android/OEM 不给执行时间期间不保证实时提醒/阻断 |
+| FB-P2-02 | **已缓解**。累计毫秒与恢复位置同存，Room 按整秒补足，重放同一份记录不会重复增加。无法恢复所有尚未提交的样本，未做物理断电复测 |
+| COMPAT-001 | HyperOS 尽力启动 BlockActivity 可能被拒；强阻断不以其成功为前提，保留兼容观察 |
+| [Gate G / #35](https://github.com/guo6x/flowbreak/issues/35) | [历史记录](TESTING.md#实装与升级)保留同一 Debug 测试证书的历次模拟器升级。第 18 版在 Android 13 模拟器从第 17 版升级，核对已暂停的标准保护和只提醒。正式签名的跨机器恢复及低版本升级仍分别为 NOT_YET_TESTED 和 NOT_TESTED |
+| [Gate H / #34](https://github.com/guo6x/flowbreak/issues/34)、[#40](https://github.com/guo6x/flowbreak/issues/40) | 发行主体、公开政策 URL、账号、适用资质、最终素材/申报和运行时网络审查未齐备 |
+| [Gate I / #36](https://github.com/guo6x/flowbreak/issues/36) | 真实自愿 Beta 尚未开始；整理候选安装包不等于已有试用者或反馈 |
 
-下方“当前状态速览”保留的是旧版本设备与已签名构建历史证据，不得用它替代本节的 2026-10-12 事实。
+## 历史证据与维护规则
 
-
-| 项 | 值 |
-| ---- | ---- |
-| Last verified date | **2026-09-11** |
-| Gate E verified behavior baseline | `ccacb6738a44d3bc08da9a4ceac75766316b2521` |
-| Master CI | **PASS** — Run `34569928299` |
-| Signed candidate | **PASS** — Run `34570309806`（verify + release） |
-| Signed artifact | `flowbreak-signed-dry-run-v1.1.0-ccacb6738a44d3bc08da9a4ceac75766316b2521`（ID `10187690618`） |
-| Signed Domestic APK SHA256 | `24bcff9dbe365c5cbd0ee65c00999b904850885ee9472f542be3c05f1dfd29a1` |
-| Domestic certificate fingerprint | `8d69d1786ea63b05ff3b8d1f5a78266a2fa1eda7b823af0c295cbfdc10e77f20` |
-| 阶段 | **RELEASE PREPARATION**（不是 STORE READY，更不是 PRODUCTION RELEASE APPROVED） |
-| 支持参考设备 | **Xiaomi / Redmi**；R1–R4 **PASS** |
-| 新 Redmi signed smoke | **NOT_EXECUTED** |
-| 当前 P0 | **0** |
-| Supported-scope release-blocking P1 | **0** |
-| `FB-P1-05` | **P1 / OPEN_UNSUPPORTED_V1_1_0**（vivo/iQOO runtime 不支持，fail closed） |
-| 发布状态 | 该历史基线当时记录为 **GATE A/B/C PASS；GATE D PASS_SUPPORTED_SCOPE；GATE E PASS_SUPPORTED_SCOPE_WITH_DOCUMENTED_PLATFORM_LIMITATION；GATE F/G/H/I PENDING**。2026-10-18 当前状态为 Gate F **FAIL**、Gate G/H/I **PENDING**（见本文开头） |
-
-## 既有基线的支持设备范围与最终范围验收
-
-- 已验证支持参考：**Xiaomi / Redmi**。Redmi Note 13 Pro 5G（`2312DRA50C` / garnet）/ Android 16 / SDK 36 / HyperOS 3.0（`OS3.0.306.0.WNRCNXM`）的 R1–R4 全部 PASS；该参考证据不等同于本次新 signed build smoke。
-- 被测 APK：domestic debug（`com.flowbreak.app.cn`）。复测前在代码工作区 `99fdcc2` 上重新执行前端 build → Capacitor sync → Android assemble 后生成；该重建解决了此前旧 Web bundle 混入问题。正式 Artifact Provenance 链已由 `RELEASE.md` GATE C 建立并通过（2026-08-15，PR #1 实测）。
-- 复测报告（外部设备证据工作区）：`reports/R1-R4-retest-2026-08-14.md`、`reports/final-report.md`（第二轮结论）
-- `REDMI_R1_R4=PASS`
-- `REDMI_NEW_BUILD_SMOKE=NOT_EXECUTED`
-- **R1 冷启动前台追踪 ×3 PASS** → `FB-P1-01` RESOLVED（修复 `027af94`）：MainActivity→BrowserActivity 同包跳转事件形态复现，sessionMs 1:1 连续增长、不再卡 0。
-- **R2 BLOCKED sticky PASS** → `FB-P1-02` RESOLVED（修复 `9c34fe9`）：离开 29s/31s/64s/约 2min 重进均仍 BLOCKED，sessionMs 未被 30 秒规则重置；completeRest → GRACE 10min 正常；Emergency 长按约 11s → GRACE 5min，emergencyUnlockDay 更新、DB emergency_unlock 正常记录。
-- **R3 HyperOS 强阻断 ×3 PASS** → `FB-P1-03` RESOLVED（修复 `3600d97`）：BLOCKED → 打开目标 App → Accessibility 立即 HOME → 顶部横幅（TYPE_ACCESSIBILITY_OVERLAY）可见且含「开始休息」入口；横幅单实例不堆叠、非目标应用正常、无全手机锁死、连续三次重进均继续阻断；核心强阻断不依赖 BlockActivity 启动成功。
-- **R4 系统返回键 PASS** → `FB-P2-01` RESOLVED（修复 `99fdcc2`）：物理 Back 与手势 Back 在未保存修改时均弹「有未保存的修改」，应用不退出；无修改保持系统默认退出。
-- Smoke：IDLE→COGNITION→BLOCKED→RESTING→GRACE 全链路走通；force-stop 语义正常（不自动复活）；覆盖安装数据保留。
-
-### vivo/iQOO v1.1.0 支持边界
-
-- `vivo V2073A` / `OriginOS 13.5` / Android 13 / SDK 33：最终范围验收已完成。
-- `IQOO_SUPPORTED=NO`
-- `IQOO_FAIL_CLOSED=PASS`
-- `unsupportedDevice=true`、`protectionRuntimeAvailable=false`；UI 与 Diagnostics 如实显示不支持，保护启动入口不可用，未观察到活动保护 FGS。
-- Accessibility 启用后，B 站 `tv.danmaku.bili` 短时保持可用，未观察到 HOME、`BlockedTargetBanner` 或 `BlockActivity`。
-- 该结论只适用于本次验证的设备与系统版本，不泛化为所有 vivo、iQOO 或 OriginOS 版本。`FB-P1-05` 仍为 P1 OPEN，不标记为 RESOLVED；v1.1.0 明确排除 vivo/iQOO runtime 支持并 fail closed。
-
-### 其他 OEM
-
-- **UNVERIFIED / BETA SCOPE**。其他 OEM 不因未命中当前 fail-closed 集合而自动获得 v1.1.0 支持声明。
-
-## 既有发布基线自动化验证（历史）
-
-- Gate E verified behavior baseline `ccacb6738a44d3bc08da9a4ceac75766316b2521` 的自动化验证：**PASS**。
-- Master verify：Run `34569928299` **PASS**。
-- Signed workflow：Run `34570309806` verify + release **PASS**。
-- Signed artifact：`flowbreak-signed-dry-run-v1.1.0-ccacb6738a44d3bc08da9a4ceac75766316b2521`，ID `10187690618`。
-- 精确 Frontend / Android JVM 套件数量以 `TESTING.md` 为准；下方旧计数仅保留为历史记录。
-
-## 既有发布基线的 Gate E 支持范围决策
-
-- `GATE_E = PASS_SUPPORTED_SCOPE_WITH_DOCUMENTED_PLATFORM_LIMITATION`。
-- `E1_USAGE_ACCOUNTING = PASS_CARRIED_FORWARD_WITH_EQUIVALENCE`：此前有效 Redmi 真机 PASS + 当前实现的 normal-path equivalence。
-- `E2A_HEALTHY_RUNTIME_BLOCKING_LATENCY = PASS_CARRIED_FORWARD_WITH_EQUIVALENCE`：此前签名 Redmi 约 `361s` BLOCKED 证据 + 当前实现的 normal-path equivalence。
-- `E2B_EXECUTION_GAP_RECOVERY = PASS_CURRENT_SIGNED_DEVICE_INTEGRATION`：当前签名 `ccacb6738a44d3bc08da9a4ceac75766316b2521` 在 Redmi 上实际执行 reconciliation path，并恢复非零 machine session。
-- Android/OEM execution suspension：`NOT_GUARANTEED_PLATFORM_LIMITATION`。进程或 worker 没有执行时间时，不保证实时 overlay 或状态迁移；这不是 HyperOS suspension 已修复的声明。
-- `FB-P1-07 = MITIGATED_ACCEPTED_PLATFORM_LIMITATION`：原始 P1 失败与严重性保留，缓解与可恢复影响已记录，残余实时调度边界不属于 v1.1.0 保证。
-- `FB-P2-02 = OPEN_NON_BLOCKING_V1_1_0`：recovered usage DB write 与 replay checkpoint durability 非 atomic；不重新打开 Gate E。
-- Test A：`TEST_A_RECOVERY_SIGNAL = PASS`；`TEST_A_ACCOUNTING_PRECISION = INCONCLUSIVE`。本次 Gate E closeout 未独立重跑完整 E1/E2 physical test sequence。
-
-## 历史自动化快照（99fdcc2，2026-08-14）
-
-| 层级 | 数量 |
-| ---- | ---- |
-| Frontend (Vitest) | **151 / 151 PASS**（14 test files） |
-| Play JVM (Robolectric) | **244 PASS** |
-| Domestic JVM (Robolectric) | **254 PASS**（比 Play 多出的测试包含新的 Accessibility 强阻断回归测试） |
-| RecoveryIntegration | 23 @Test（**仍是 23，不是 26**） |
-| Room migrations | **6 / 6** |
-
-> `assemblePlayDebugAndroidTest` = AndroidTest APK **successfully ASSEMBLED**，**不等于** instrumentation tests 已在真机执行。真机验证以外部设备证据为准（`TESTING.md`）。
-
-## 已关闭的 P1/P2（历史保留）
-
-- `FB-P1-01` 前台追踪冷启动失效 → **RESOLVED**（R1 ×3，修复 `027af94`）
-- `FB-P1-02` BLOCKED 30 秒离开绕过 → **RESOLVED**（R2，修复 `9c34fe9`）
-- `FB-P1-03`（候选）BlockActivity 后台启动被 HyperOS 拒绝 → **RESOLVED**（R3 ×3，修复 `3600d97`）
-- `FB-P2-01` 系统返回键不拦截未保存修改 → **RESOLVED**（R4，修复 `99fdcc2`）
-
-`FB-P2-03` 已在体验分支修复并通过针对性 JVM + API 36 AVD 验证，本轮工程集成包含该修复；合入主线与缺陷关闭记录分别见 PR #42 和 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。不把分支上的 AVD 结果升级为真机/OEM 验收。
-
-完整历史（原现象、root cause、fix SHA、自动化回归覆盖、设备证据）保留在 `KNOWN_ISSUES.md` 的 Resolved 区。
-
-## 当前未解决问题
-
-1. **`FB-P1-08`（P1 / OPEN_SUPPORTED_SCOPE_RELEASE_BLOCKER；Issue #28 OPEN）**：Protection Integrity 可能在必要运行能力缺失或状态过期时仍呈现保护有效。历史设备摘要记录 Bilibili 前台约 33 秒时 REST 画面仍在倒计时；没有相应原生状态/tick/分类器/取消证据，因此根因未定。它阻塞 Gate F；模拟器与代码侧测试不关闭此门禁。
-2. **`FB-P1-05`（P1 / OPEN_UNSUPPORTED_V1_1_0）**：vivo/iQOO native tick path 的原始兼容性缺陷未解决。v1.1.0 不支持 vivo/iQOO runtime，而是通过 `UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING` fail closed；不得降级 severity，也不得标记为 RESOLVED。
-3. **`COMPAT-001`（NON-BLOCKING / COMPATIBILITY OBSERVATION，OPEN OBSERVATION）**：HyperOS 仍可能拒绝尽力而为的 `tryStartBlockActivity` 后台启动，但强阻断已不依赖它。
-4. **`FB-P1-07 / PLATFORM-EXEC-001`（P1 / MITIGATED_ACCEPTED_PLATFORM_LIMITATION）**：原始 Redmi execution gap 仍是历史有效失败；PR #26 提供历史恢复缓解，实时 enforcement 在 OS/OEM 不给执行时间期间不属于 v1.1.0 保证，不阻塞当前修订后的 Gate E 支持范围。
-5. **`FB-P2-02`（P2 / OPEN_NON_BLOCKING_V1_1_0）**：recovered usage DB write 与 replay checkpoint durability 非 atomic；不重新打开 Gate E。
-6. **Gate F = FAIL**：Issue #28 / `FB-P1-08` 仍开放，Protection Integrity 未关闭；24 小时稳定性运行 **NOT_EXECUTED**。
-7. **Gate G = PENDING**：`CROSS_MACHINE_SIGNING_RECOVERY=NOT_YET_TESTED`，且 `TRUE_VERSION_UPGRADE=NOT_TESTED`；这是两个独立未完成项。
-8. **Gate H = PENDING**：商店/合规材料和发行方资料尚未齐备或提交。
-9. **Gate I = PENDING / NOT_STARTED**：小规模 Beta 未开始。
-
-> 历史 RELEASE ENGINEERING GAP（产物溯源）已关闭：曾出现「本地 APK 原生 dex 已更新、Web bundle 仍旧」的不一致产物与「CI 未持久上传 artifacts」两个缺口，已由 GATE C 实现并实测关闭（`RELEASE.md` GATE C = PASS，`TESTING.md` 产物溯源）。
-
-## 既有签名托管记录与 GATE G
-
-下列状态沿用已记录的独立托管证据，本轮未操作密钥或重新执行恢复。仓库内 PortableSigningVault 创建/恢复脚本目前是 fail-closed 占位工具，不应把它们的安全拒绝测试等同于恢复 PASS。
-
-CURRENT_PC_ROLE = `PRIMARY_WORKSTATION`
-
-FINAL_SIGNING_IDENTITY = `GENERATED`
-
-GITHUB_FINAL_SIGNING_SECRETS = `PROVISIONED`
-
-PORTABLE_VAULT = `LOCAL_ENCRYPTED_AGE_VAULT`
-
-LOCAL_RESTORE = `PASS`
-
-OFF_MACHINE_BACKUP = `PASS`
-
-CROSS_MACHINE_SIGNING_RECOVERY = `NOT_YET_TESTED`
-
-GATE_G = `PENDING_CROSS_MACHINE_RECOVERY`
-
-SIGNED_INSTALL = `PASS`
-
-SIGNED_REPLACEMENT = `PASS`
-
-DATA_PRESERVATION = `PASS`
-
-TRUE_VERSION_UPGRADE = `NOT_TESTED_NO_VALID_LOWER_FINAL_SIGNED_BUILD`
-
-## 发布状态边界（重要）
-
-- **RELEASE PREPARATION ≠ STORE READY ≠ PRODUCTION RELEASE APPROVED**。
-- 已完成：**GATE A / B / C / D / E（支持范围内）**。Gate E 的 `PASS_SUPPORTED_SCOPE_WITH_DOCUMENTED_PLATFORM_LIMITATION` 表示健康运行时与执行间隔恢复证据可接受，同时明确 Android/OEM 无执行时间期间不保证实时 enforcement。已知不可靠的 vivo/iQOO 在 v1.1.0 明确不支持且 fail closed。
-- 仍需完成：**GATE F / G / H / I**。其中 Gate F 当前为 **FAIL**，Gate G/H/I 为 **PENDING**；详细事实见本文开头与 `RELEASE.md`。
-- `FB-P1-05` 仍为 **P1 / OPEN_UNSUPPORTED_V1_1_0**；由于 vivo/iQOO 在 v1.1.0 明确不支持并 fail closed，它不阻塞 Gate D 或当前 v1.1.0 release scope，也不是 Gate E 问题。
-- `FB-P1-07` 仍为 **P1 / MITIGATED_ACCEPTED_PLATFORM_LIMITATION**；在修订后的执行调度边界下，它不阻塞 Gate E。`FB-P2-02` 为 non-blocking follow-up。
-
-## 历史状态（2026-08-12 快照，不再代表当前）
-
-- 2026-08-12：physical-device acceptance **FAILED**，RELEASE BLOCKED due open P1（`FB-P1-01/02/03`、`FB-P2-01` OPEN）。
-- 该快照的详细记录保留在 `KNOWN_ISSUES.md` 的 Resolved 历史与 `TESTING.md` 的首轮记录中；旧结论不得冒充当前状态。
-
-## 下一路线（建议排序）
-
-1. 在真实受支持 Android 设备上完成体验分支 smoke（设置保存、统计、完整休息、系统返回键、权限撤销后的如实降级）；这是更广泛的产品验收，不影响 `FB-P2-03` 已完成的 JVM + API 36 AVD 针对性验证。
-2. Gate F — minimal stability / Protection Integrity closeout
-3. Gate H — actual first-release channel compliance/materials
-4. Gate I — small beta
-5. Gate G remaining — cross-machine recovery before production release
-6. Final RC / tag / release
-
-其他 OEM 兼容性扩展属于 parallel/beta follow-up，不是当前 release-blocking main-path gate。
+- 已核对并归档旧分支历史和未提交修改。休息诊断原型及中断处理的整合经过见[历史验证](TESTING.md)。旧 PR 和提交可用于追溯，安装包以第 18 版交付记录为准。
+- Redmi R1–R4、iQOO fail-closed、Gate E 支持范围与签名托管均有各自历史证据；详见 [TESTING](TESTING.md)、[RELEASE](RELEASE.md)、[KNOWN_ISSUES](KNOWN_ISSUES.md)。不自动转移为当前包通过。
+- 旧 PR、自动化数和历史审计见 [历史目录](archive/progress/README.md)。当前入口不再重复累计旧状态流水账。
+- 支持邮箱 `15015091629@163.com` 已获准公开，但收发未验证；公开隐私政策尚未托管。国内办理步骤见 [国内渠道指南](compliance/DOMESTIC_PUBLISHING_GUIDE.md)。
+- 本次整合只涉及工程试用。未操作真实手机、使用生产签名、付费注册、创建发布标签或发布应用。

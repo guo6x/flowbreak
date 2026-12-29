@@ -22,6 +22,8 @@ vi.mock("../../backend/nativeFlow", () => ({
     getDashboardSummary: vi.fn().mockRejectedValue(new Error("not native")),
     getUsageStats: vi.fn().mockResolvedValue({ screenTimeSeconds: 0 }),
     saveDailyReflection: vi.fn(),
+    openLocalBreak: vi.fn().mockResolvedValue(undefined),
+    openNativeHome: vi.fn().mockResolvedValue(undefined),
     getProtectionStatus: vi.fn(),
     saveSettings: vi.fn().mockResolvedValue(undefined),
     startService: vi.fn().mockResolvedValue(undefined),
@@ -33,6 +35,8 @@ let mockIsNative = false;
 let mockHasUsage = true;
 let mockHasOverlay = true;
 let mockUnsupported = false;
+let mockChecking = false;
+let mockPermissionError = "";
 
 function protectionStatus(
   overrides: Partial<NativeProtectionStatus> = {}
@@ -85,8 +89,8 @@ vi.mock("../../hooks/useNativePermissions", () => ({
       unsupportedDevice: mockUnsupported,
       protectionRuntimeAvailable: !mockUnsupported,
     },
-    checking: false,
-    error: "",
+    checking: mockChecking,
+    error: mockPermissionError,
     refresh: vi.fn(),
   }),
 }));
@@ -110,6 +114,7 @@ function renderDashboard(overrides: Record<string, any> = {}) {
     continuousSessionSeconds: 0,
     graceUntil: 0,
     serviceError: "",
+    restNotice: '',
     todayStats: {
       ...useStore.getState().todayStats,
       totalScreenTime: 0,
@@ -136,7 +141,51 @@ describe("Dashboard", () => {
     mockHasUsage = true;
     mockHasOverlay = true;
     mockUnsupported = false;
-    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(null as never);
+    mockChecking = false;
+    mockPermissionError = "";
+    vi.mocked(NativeFlow.getProtectionStatus).mockReset().mockResolvedValue(null as never);
+    vi.mocked(NativeFlow.saveSettings).mockReset().mockResolvedValue(undefined);
+    vi.mocked(NativeFlow.startService).mockReset().mockResolvedValue(undefined);
+    vi.mocked(NativeFlow.stopService).mockReset().mockResolvedValue(undefined);
+  });
+
+  it("自动提醒独立显示，不把开启意图当作保护正常，也不触发拦截或正式休息", async () => {
+    mockIsNative = true;
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      reminderEnabled: true, status: "PAUSED", monitoringEnabled: false, coreProtectionOperational: false,
+    }));
+    vi.mocked(NativeFlow.getDashboardSummary).mockResolvedValueOnce({
+      blockCount: 1, restCount: 1, rescuedSeconds: 0, unlockSeconds: 0, points: 0, streak: 0,
+      pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0,
+      postRestTargetSeconds: 0, reflectionValue: 0, reminderStopCount: 4, localBreakCount: 2,
+    });
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText("已选择自动提醒")).toBeInTheDocument();
+    expect(screen.getByText("提醒后停下").nextElementSibling).toHaveTextContent("4次");
+    expect(screen.getByText("自由休息").nextElementSibling).toHaveTextContent("2次");
+    expect(screen.queryByText("今日阻断")).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByText("开启保护")).toBeNull();
+    expect(screen.queryByText("开始休息")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "回到首页管理提醒" }));
+    expect(NativeFlow.openNativeHome).toHaveBeenCalledTimes(1);
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
+  });
+
+  it("提醒暂停后仍回首页管理，不引导开启悬浮窗", async () => {
+    mockIsNative = true;
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      reminderEnabled: false, reminderChosen: true, monitoringEnabled: false,
+      status: "UNCONFIGURED", coreProtectionOperational: false,
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText("自动提醒已暂停")).toBeInTheDocument();
+    expect(screen.queryByText("去授权")).toBeNull();
+    expect(screen.queryByText("开启保护")).toBeNull();
+    expect(screen.queryByText("开始休息")).toBeNull();
+    expect(screen.getByRole("button", { name: "回到首页管理提醒" })).toBeInTheDocument();
   });
 
   it("渲染暂停按钮", () => {
@@ -144,8 +193,16 @@ describe("Dashboard", () => {
     expect(screen.getByText("暂停保护")).toBeInTheDocument();
   });
 
+  it("原生首页整张使用趋势卡都能打开统计", () => {
+    mockIsNative = true;
+    renderDashboard();
+    fireEvent.click(screen.getByRole("button", { name: /使用趋势/ }));
+    expect(mockNavigate).toHaveBeenCalledWith("/stats");
+  });
+
   it("IDLE状态显示正常", () => {
     renderDashboard({ blockState: "IDLE", continuousSessionSeconds: 300 });
+    expect(screen.getByText("05:00")).toBeInTheDocument();
     expect(screen.getByText("正常使用")).toBeInTheDocument();
   });
 
@@ -156,12 +213,14 @@ describe("Dashboard", () => {
 
   it("COGNITION状态显示", () => {
     renderDashboard({ blockState: "COGNITION", continuousSessionSeconds: 900 });
-    expect(screen.getByText("强提醒阶段")).toBeInTheDocument();
+    expect(screen.getByText("到点选一选")).toBeInTheDocument();
   });
 
   it("BLOCKED状态显示开始休息入口", () => {
-    renderDashboard({ blockState: "BLOCKED" });
-    expect(screen.getByText("已进入休息引导")).toBeInTheDocument();
+    renderDashboard({ blockState: "BLOCKED", profile: { restDuration: 180 } });
+    expect(screen.getByText("受限应用已暂停")).toBeInTheDocument();
+    expect(screen.queryByText("正在休息")).toBeNull();
+    expect(screen.getByText("完成3分钟休息并确认，下一轮从零开始")).toBeInTheDocument();
     const restBtns = screen.getAllByText("开始休息");
     expect(restBtns.length).toBeGreaterThanOrEqual(1);
   });
@@ -200,9 +259,9 @@ describe("Dashboard", () => {
     expect(pausedNodes.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("显示当前应用", () => {
+  it("区分最近识别的受限应用和实时前台", () => {
     renderDashboard({ currentAppName: "抖音" });
-    expect(screen.getByText("当前应用")).toBeInTheDocument();
+    expect(screen.getByText("最近识别")).toBeInTheDocument();
     expect(screen.getByText("抖音")).toBeInTheDocument();
   });
 
@@ -214,9 +273,7 @@ describe("Dashboard", () => {
     const badges = screen.getAllByText("未配置"); expect(badges.length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("已开启")).toBeNull();
     expect(screen.getByText("选择受限应用")).toBeInTheDocument();
-    expect(screen.getByText("请先选择受限应用")).toBeInTheDocument();
-    const btn = screen.getByText("请先选择受限应用") as HTMLButtonElement;
-    expect(btn.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /开启保护|暂停保护/ })).toBeNull();
   });
 
   it("无应用时点击主按钮不触发切换", () => {
@@ -225,7 +282,8 @@ describe("Dashboard", () => {
       profile: { targetApps: [] },
     });
     const initialMonitoring = useStore.getState().isMonitoring;
-    fireEvent.click(screen.getByText("请先选择受限应用"));
+    fireEvent.click(screen.getByRole('button', { name: '选择受限应用' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/target-apps');
     expect(useStore.getState().isMonitoring).toBe(initialMonitoring);
   });
 
@@ -242,20 +300,46 @@ describe("Dashboard", () => {
     expect(screen.queryByText("监控中")).toBeNull();
     // Header must NOT show "当前: 抖音"
     expect(screen.queryByText("当前: 抖音")).toBeNull();
-    // Status card must NOT show 当前应用
-    expect(screen.queryByText("当前应用")).toBeNull();
-    // Grace window stat must show "--"
+    // Status card must NOT show 最近识别
+    expect(screen.queryByText("最近识别")).toBeNull();
+    // Web previews have no evidence of stopping before a block.
     const cards = screen.getAllByText("--");
     expect(cards.length).toBeGreaterThanOrEqual(1);
-    // Main button text
-    expect(screen.getByText("请先选择受限应用")).toBeInTheDocument();
-    // aria-label
-    expect(screen.getByLabelText("请先选择受限应用")).toBeInTheDocument();
-    // disabled
-    const btn = screen.getByLabelText("请先选择受限应用") as HTMLButtonElement;
-    expect(btn.disabled).toBe(true);
+    expect(screen.getAllByRole("button", { name: "选择受限应用" })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '暂停保护' })).toBeNull();
     // No 下一阶段
     expect(screen.queryByText("下一阶段")).toBeNull();
+  });
+
+  it.each([
+    { checking: true, error: "" },
+    { checking: false, error: "无法读取权限" },
+  ])("权限状态未知时不把初始值当成授权已经失效 ($checking)", ({ checking, error }) => {
+    mockIsNative = true;
+    mockHasUsage = false;
+    mockHasOverlay = false;
+    mockChecking = checking;
+    mockPermissionError = error;
+    renderDashboard();
+    expect(screen.getByText("等待设备确认")).toBeInTheDocument();
+    expect(screen.queryByText(/权限已失效/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "去授权" })).toBeNull();
+    expect(screen.queryByText("已开启")).toBeNull();
+    expect(screen.getByRole("button", { name: "暂停保护" })).toBeEnabled();
+  });
+
+  it("独立权限读取未结束时仍显示设备已确认的缺失项", async () => {
+    mockIsNative = true;
+    mockChecking = true;
+    mockHasUsage = false;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "DEGRADED", reason: "OVERLAY_MISSING", coreProtectionOperational: false,
+      permissions: { ...protectionStatus().permissions, hasOverlay: false },
+    }));
+    renderDashboard();
+    expect(await screen.findByText("悬浮窗权限已失效")).toBeInTheDocument();
+    expect(screen.queryByText("使用情况访问权限已失效")).toBeNull();
+    expect(screen.getByRole("button", { name: "去授权" })).toBeEnabled();
   });
 
   it("权限失效-缺usage显示警告", () => {
@@ -277,14 +361,20 @@ describe("Dashboard", () => {
     expect(screen.queryByText("悬浮窗权限已失效")).toBeNull();
   });
 
-  it("unsupported OEM显示阻断状态且不能开启保护", () => {
+  it("unsupported OEM显示阻断状态，保留自由休息且不能开启保护", async () => {
     mockIsNative = true;
     mockUnsupported = true;
     renderDashboard({ isMonitoring: true, blockState: "IDLE" });
     expect(screen.getAllByText("设备不支持").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("当前版本暂不支持在此设备上开启保护").length).toBeGreaterThanOrEqual(1);
-    const button = screen.getByRole("button", { name: "当前版本暂不支持在此设备上开启保护" });
+    expect(screen.getAllByText("这台设备暂不支持自动拦截").length).toBeGreaterThanOrEqual(1);
+    const button = screen.getByRole("button", { name: "这台设备暂不支持自动拦截" });
     expect(button).toBeDisabled();
+    expect(screen.queryByText("开始休息")).toBeNull();
+    const local = screen.getByRole("button", { name: /自由休息与后台检查/ });
+    fireEvent.click(local);
+    await waitFor(() => expect(local).toBeEnabled());
+    expect(NativeFlow.openLocalBreak).toHaveBeenCalledOnce();
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
   });
 
   it("点击去授权导航到permissions", () => {
@@ -341,6 +431,349 @@ describe("Dashboard", () => {
     await waitFor(() => expect(screen.getAllByText("正在确认").length).toBeGreaterThanOrEqual(1));
     expect(screen.queryByText("已开启")).toBeNull();
     expect(screen.getByText("保护监控线程当前不可用，保护尚未生效")).toBeInTheDocument();
+  });
+
+  describe("manual native recovery", () => {
+    function unconfirmed(overrides: Partial<NativeProtectionStatus> = {}) {
+      return protectionStatus({
+        status: "STARTING_OR_UNCONFIRMED",
+        reason: "SERVICE_NOT_RUNNING",
+        coreProtectionOperational: false,
+        serviceRuntimeActive: false,
+        monitorThreadAlive: false,
+        heartbeatFresh: false,
+        ...overrides,
+      });
+    }
+
+    beforeEach(() => {
+      mockIsNative = true;
+      vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(unconfirmed());
+    });
+
+    it("sends a real recovery request without toggling the owner's intent", async () => {
+      renderDashboard({ serviceError: "原生启动失败：后台限制" });
+      const recover = await screen.findByRole("button", { name: "恢复保护" });
+      expect(screen.getByText("原生启动失败：后台限制")).toBeInTheDocument();
+
+      fireEvent.click(recover);
+
+      await waitFor(() => expect(NativeFlow.startService).toHaveBeenCalledTimes(1));
+      expect(NativeFlow.saveSettings).toHaveBeenCalledWith({
+        limitMinutes: 15, targetApps: ["com.test.app"], monitoringEnabled: true,
+      });
+      expect(NativeFlow.startService).toHaveBeenCalledWith({
+        limitMinutes: 15, apps: ["com.test.app"], monitoringEnabled: true,
+      });
+      expect(useStore.getState().isMonitoring).toBe(true);
+      expect(NativeFlow.stopService).not.toHaveBeenCalled();
+      expect(screen.queryByText("已开启")).not.toBeInTheDocument();
+      expect(await screen.findByText("恢复请求已发送，正在等待设备心跳确认。")).toBeInTheDocument();
+    });
+
+    it("single-flights repeated recovery clicks and disables pause until the request settles", async () => {
+      let finishStart!: () => void;
+      vi.mocked(NativeFlow.startService).mockReturnValueOnce(new Promise(resolve => { finishStart = resolve; }));
+      renderDashboard();
+      const recover = await screen.findByRole("button", { name: "恢复保护" });
+
+      fireEvent.click(recover);
+      fireEvent.click(recover);
+      await waitFor(() => expect(NativeFlow.startService).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole("button", { name: "恢复保护" })).toBeDisabled();
+      const pause = screen.getByRole("button", { name: "暂停保护" });
+      expect(pause).toBeDisabled();
+      fireEvent.click(pause);
+      expect(useStore.getState().isMonitoring).toBe(true);
+
+      await act(async () => finishStart());
+      await waitFor(() => expect(screen.getByRole("button", { name: "恢复保护" })).toBeEnabled());
+      expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
+    });
+
+    it("preserves a native failure and allows only an explicit retry", async () => {
+      vi.mocked(NativeFlow.startService).mockRejectedValueOnce(new Error("OEM拒绝启动保护服务"));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      expect(await screen.findByText("OEM拒绝启动保护服务")).toBeInTheDocument();
+      expect(useStore.getState().isMonitoring).toBe(true);
+      expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("已开启")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "恢复保护" }));
+      await waitFor(() => expect(NativeFlow.startService).toHaveBeenCalledTimes(2));
+    });
+
+    it("shows active only after the native core and heartbeat have confirmed recovery", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus)
+        .mockResolvedValueOnce(unconfirmed())
+        .mockResolvedValueOnce(unconfirmed())
+        .mockResolvedValue(protectionStatus());
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      await waitFor(() => expect(screen.getAllByText("已开启").length).toBeGreaterThanOrEqual(1));
+      expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("恢复请求已发送，正在等待设备心跳确认。")).not.toBeInTheDocument();
+    });
+
+    it("does not claim recovery when the post-request native read fails", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus)
+        .mockResolvedValueOnce(unconfirmed())
+        .mockResolvedValueOnce(unconfirmed())
+        .mockRejectedValue(new Error("无法读取设备保护状态"));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      expect(await screen.findByText("无法读取设备保护状态")).toBeInTheDocument();
+      expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("已开启")).not.toBeInTheDocument();
+      expect(useStore.getState().isMonitoring).toBe(true);
+    });
+
+    it.each([
+      ["local pause", {}, { isMonitoring: false }],
+      ["onboarding incomplete", {}, { profile: { onboardingDone: false } }],
+      ["no local targets", {}, { profile: { targetApps: [] } }],
+      ["native pause", { status: "PAUSED", monitoringEnabled: false }, {}],
+      ["native unconfigured", { status: "UNCONFIGURED" }, {}],
+      ["native unsupported", { status: "UNSUPPORTED" }, {}],
+      ["configuration absent", { monitoringConfigured: false }, {}],
+      ["native targets absent", { targetCount: 0 }, {}],
+      ["native intent disabled", { monitoringEnabled: false }, {}],
+      ["runtime unavailable", { protectionRuntimeAvailable: false }, {}],
+    ] as const)("does not offer recovery for %s", async (_name, status, overrides) => {
+      vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(unconfirmed(status));
+      renderDashboard({ ...overrides });
+      await waitFor(() => expect(NativeFlow.getProtectionStatus).toHaveBeenCalled());
+
+      expect(screen.queryByRole("button", { name: "恢复保护" })).not.toBeInTheDocument();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+      expect(NativeFlow.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it("directs a hard-permission failure to permission settings instead of recovery", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(unconfirmed({
+        reason: "USAGE_ACCESS_MISSING",
+        permissions: { ...protectionStatus().permissions, hasUsageStats: false },
+      }));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "去授权" }));
+
+      expect(mockNavigate).toHaveBeenCalledWith("/permissions");
+      expect(screen.queryByRole("button", { name: "恢复保护" })).not.toBeInTheDocument();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+    });
+
+    it("rechecks native pause before dispatch and does not change intent", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus)
+        .mockResolvedValueOnce(unconfirmed())
+        .mockResolvedValue(protectionStatus({
+          status: "PAUSED", reason: "MONITORING_DISABLED", monitoringEnabled: false,
+          coreProtectionOperational: false,
+        }));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      await screen.findByRole("button", { name: "开启保护" });
+      expect(NativeFlow.saveSettings).not.toHaveBeenCalled();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+      expect(useStore.getState().isMonitoring).toBe(true);
+    });
+
+    it("rechecks revoked permissions and opens settings without sending a service request", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus)
+        .mockResolvedValueOnce(unconfirmed())
+        .mockResolvedValue(unconfirmed({
+          reason: "OVERLAY_MISSING",
+          permissions: { ...protectionStatus().permissions, hasOverlay: false },
+        }));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/permissions"));
+      expect(NativeFlow.saveSettings).not.toHaveBeenCalled();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+    });
+
+    it("respects a local pause made while the native preflight is pending", async () => {
+      let finishPreflight!: (value: NativeProtectionStatus) => void;
+      vi.mocked(NativeFlow.getProtectionStatus)
+        .mockResolvedValueOnce(unconfirmed())
+        .mockReturnValueOnce(new Promise(resolve => { finishPreflight = resolve; }));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+      act(() => useStore.setState({ isMonitoring: false }));
+      await act(async () => finishPreflight(unconfirmed()));
+
+      expect(NativeFlow.saveSettings).not.toHaveBeenCalled();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+      expect(useStore.getState().isMonitoring).toBe(false);
+    });
+
+    it("restores a pause made elsewhere while the native start request was pending", async () => {
+      let finishStart!: () => void;
+      vi.mocked(NativeFlow.startService).mockReturnValueOnce(new Promise(resolve => { finishStart = resolve; }));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+      await waitFor(() => expect(NativeFlow.startService).toHaveBeenCalledTimes(1));
+      act(() => useStore.setState({ isMonitoring: false }));
+      await act(async () => finishStart());
+
+      await waitFor(() => expect(NativeFlow.stopService).toHaveBeenCalledTimes(1));
+      expect(useStore.getState().isMonitoring).toBe(false);
+      expect(screen.queryByText("恢复请求已发送，正在等待设备心跳确认。")).not.toBeInTheDocument();
+    });
+
+    it("reconciles a pause even when a deferred save later starts and rejects", async () => {
+      let finishSave!: () => void;
+      vi.mocked(NativeFlow.saveSettings).mockReturnValueOnce(new Promise(resolve => { finishSave = resolve; }));
+      vi.mocked(NativeFlow.startService).mockRejectedValueOnce(new Error("启动命令遭系统拒绝"));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+      await waitFor(() => expect(NativeFlow.saveSettings).toHaveBeenCalledTimes(1));
+
+      // Model GlobalMonitor stopping after an external pause, before the old
+      // in-flight save completes and the native start persists enabled=true.
+      act(() => useStore.setState({ isMonitoring: false }));
+      await NativeFlow.stopService();
+      await act(async () => finishSave());
+
+      expect(await screen.findByText("启动命令遭系统拒绝")).toBeInTheDocument();
+      expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
+      expect(NativeFlow.stopService).toHaveBeenCalledTimes(2);
+      expect(useStore.getState().isMonitoring).toBe(false);
+      expect(screen.queryByText("已开启")).not.toBeInTheDocument();
+    });
+
+    it("preserves the original recovery failure when pause reconciliation also fails", async () => {
+      let finishSave!: () => void;
+      vi.mocked(NativeFlow.saveSettings).mockReturnValueOnce(new Promise(resolve => { finishSave = resolve; }));
+      vi.mocked(NativeFlow.startService).mockRejectedValueOnce(new Error("启动命令遭系统拒绝"));
+      vi.mocked(NativeFlow.stopService)
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("停止命令也遭系统拒绝"));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+      await waitFor(() => expect(NativeFlow.saveSettings).toHaveBeenCalledTimes(1));
+      act(() => useStore.setState({ isMonitoring: false }));
+      await NativeFlow.stopService();
+      await act(async () => finishSave());
+
+      expect(await screen.findByText("启动命令遭系统拒绝；暂停保护失败：停止命令也遭系统拒绝")).toBeInTheDocument();
+      expect(NativeFlow.stopService).toHaveBeenCalledTimes(2);
+      expect(useStore.getState().isMonitoring).toBe(false);
+      expect(screen.queryByText("已开启")).not.toBeInTheDocument();
+    });
+
+    it("never asks an unsupported device to grant unusable permissions", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(unconfirmed({
+        status: "UNSUPPORTED",
+        reason: "UNSUPPORTED_DEVICE",
+        protectionRuntimeAvailable: false,
+        permissions: {
+          ...protectionStatus().permissions,
+          hasUsageStats: false,
+          hasOverlay: false,
+          unsupportedDevice: true,
+          protectionRuntimeAvailable: false,
+        },
+      }));
+      renderDashboard();
+
+      expect(await screen.findByRole("button", { name: "这台设备暂不支持自动拦截" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "去授权" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "检查权限" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "恢复保护" })).not.toBeInTheDocument();
+      expect(screen.queryByText("使用情况访问权限已失效")).not.toBeInTheDocument();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+    });
+
+    it("preserves a preflight failure without issuing a service operation", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus)
+        .mockResolvedValueOnce(unconfirmed())
+        .mockRejectedValue(new Error("原生状态预检不可用"));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      expect(await screen.findByText("原生状态预检不可用")).toBeInTheDocument();
+      expect(NativeFlow.saveSettings).not.toHaveBeenCalled();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+      expect(useStore.getState().isMonitoring).toBe(true);
+    });
+
+    it("does not start after a settings save fails", async () => {
+      vi.mocked(NativeFlow.saveSettings).mockRejectedValueOnce(new Error("原生设置写入失败"));
+      renderDashboard();
+      fireEvent.click(await screen.findByRole("button", { name: "恢复保护" }));
+
+      expect(await screen.findByText("原生设置写入失败")).toBeInTheDocument();
+      expect(NativeFlow.saveSettings).toHaveBeenCalledTimes(1);
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+      expect(useStore.getState().isMonitoring).toBe(true);
+    });
+
+    it("uses native permission flags even when the reason describes a stopped service", async () => {
+      vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(unconfirmed({
+        permissions: { ...protectionStatus().permissions, hasOverlay: false },
+      }));
+      renderDashboard();
+
+      expect(await screen.findByText("悬浮窗权限已失效")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "去授权" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "恢复保护" })).not.toBeInTheDocument();
+      expect(NativeFlow.startService).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ["TARGET_SET_MISMATCH", "受限应用配置与保护服务不一致，当前保护未生效，请重新开启保护以同步设置"],
+    ["MONITORING_STATE_MISMATCH", "保护开关状态与系统服务不一致，当前保护未生效，请重新开启保护"],
+    ["LIMIT_MINUTES_MISMATCH", "单次使用时长与保护服务不一致，当前保护未生效，请重新开启保护以同步设置"],
+  ])("native %s integrity mismatch displays actionable Chinese guidance", async (reason, message) => {
+    mockIsNative = true;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "DEGRADED",
+      reason,
+      coreProtectionOperational: false,
+    }));
+    renderDashboard({ isMonitoring: true, blockState: "IDLE" });
+
+    await waitFor(() => expect(screen.getAllByText("保护降级").length).toBeGreaterThanOrEqual(1));
+    expect(screen.queryByText("已开启")).toBeNull();
+    expect(screen.getByText(message)).toBeInTheDocument();
+  });
+
+  it.each([
+    [1, "待开启"], [0, "未配置"],
+  ] as const)("恢复后原生有 %i 个目标，首页显示%s，不假定服务已开启", async (targetCount, badge) => {
+    mockIsNative = true;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "UNCONFIGURED", monitoringConfigured: false, monitoringEnabled: false,
+      coreProtectionOperational: false, targetCount, serviceRuntimeActive: false,
+      reason: "NOT_CONFIGURED",
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText(badge)).toBeInTheDocument();
+    expect(screen.queryByText("已开启")).toBeNull();
+    if (targetCount) {
+      expect(screen.queryByText("未配置")).toBeNull();
+      expect(screen.getByRole("button", { name: "开启保护" })).toBeEnabled();
+    }
+  });
+
+  it("新设备已恢复应用但尚未授权，不把权限说成失效", async () => {
+    mockIsNative = true;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValue(protectionStatus({
+      status: "UNCONFIGURED", monitoringConfigured: false, monitoringEnabled: false,
+      coreProtectionOperational: false, targetCount: 1,
+      permissions: { ...protectionStatus().permissions, hasUsageStats: false, hasOverlay: false },
+    }));
+    renderDashboard({ isMonitoring: false });
+    expect(await screen.findByText("开启保护前，请先授权使用情况访问和悬浮窗。")).toBeInTheDocument();
+    expect(screen.getByText("待授权")).toBeInTheDocument();
+    expect(screen.queryByText(/已失效/)).toBeNull();
+    expect(screen.getByRole("button", { name: "去授权" })).toBeEnabled();
   });
 
   it("native missing usage or overlay is degraded rather than green", async () => {
@@ -409,6 +842,25 @@ describe("Dashboard", () => {
 
     await waitFor(() => expect(screen.getAllByText("正在确认").length).toBeGreaterThanOrEqual(1));
     expect(screen.queryByText("已开启")).toBeNull();
+  });
+
+  it("waits for native acknowledgement and sends one command for a normal pause", async () => {
+    mockIsNative = true;
+    let resolveStop!: () => void;
+    vi.mocked(NativeFlow.getProtectionStatus).mockResolvedValueOnce(protectionStatus())
+      .mockResolvedValue(protectionStatus({ status: "PAUSED", monitoringEnabled: false,
+        coreProtectionOperational: false }));
+    vi.mocked(NativeFlow.stopService).mockReturnValueOnce(new Promise(resolve => { resolveStop = resolve; }));
+    renderDashboard({ isMonitoring: true, blockState: "IDLE" });
+    const pause = await screen.findByRole("button", { name: "暂停保护" });
+    fireEvent.click(pause);
+    fireEvent.click(pause);
+    expect(NativeFlow.stopService).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().isMonitoring).toBe(true);
+    await act(async () => { resolveStop(); });
+    expect(useStore.getState().isMonitoring).toBe(false);
+    expect(screen.getByRole("button", { name: "开启保护" })).toBeEnabled();
+    expect(NativeFlow.startService).not.toHaveBeenCalled();
   });
 
   it("native status diverged from local intent invokes the native stop directly", async () => {
@@ -499,13 +951,32 @@ describe("Dashboard", () => {
   it.each(["NONE", "PERCEPTION", "COGNITION", "ACTION"])("%s stage does not claim physiological fatigue detection", level => {
     renderDashboard({ fatigueLevel: level, fatigueScore: 0.9 });
     expect(screen.queryByText(/未检测到明显疲劳|认知疲劳|轻度疲劳|疲劳指数/)).not.toBeInTheDocument();
-    expect(screen.getByText("今日目标应用时间")).toBeInTheDocument();
+    expect(screen.getByText("今日受限应用用时")).toBeInTheDocument();
+  });
+
+  it("does not frame reaching a usage budget as a goal to chase", () => {
+    renderDashboard({ todayStats: { totalScreenTime: 3_740 } });
+    expect(screen.getByText("已超出约 2分钟")).toBeInTheDocument();
+    expect(screen.queryByText("已达到每日目标")).toBeNull();
   });
 
   it("paused protection never presents a stale normal-use state as operational", () => {
     renderDashboard({ isMonitoring: false, blockState: "IDLE" });
     expect(screen.queryByText("正常使用")).not.toBeInTheDocument();
-    expect(screen.getByText("当前未开启保护")).toBeInTheDocument();
+    expect(screen.getByText("已选受限应用")).toBeInTheDocument();
+  });
+
+  it('keeps an earned access window visible when monitoring is paused', () => {
+    renderDashboard({ isMonitoring: false, blockState: 'GRACE', graceUntil: Date.now() + 30_000 });
+    expect(screen.getByText('00:30')).toBeInTheDocument();
+    expect(screen.queryByText('已开启')).toBeNull();
+  });
+
+  it('reports an interrupted rest once and lets the user dismiss it', () => {
+    renderDashboard({ restNotice: '本次休息已中断' });
+    expect(screen.getByText('本次休息已中断')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭休息提示' }));
+    expect(screen.queryByText('本次休息已中断')).toBeNull();
   });
 
   it("exposes an accessible goal progress bar and clamps progress at 100%", () => {
@@ -546,11 +1017,14 @@ describe("Dashboard", () => {
     expect(screen.queryByText("98")).not.toBeInTheDocument();
     await act(async () => resolve({
       blockCount: 3, restCount: 2, rescuedSeconds: 0, unlockSeconds: 1200, points: 0, streak: 0,
+      earlyStopCount: 4, naturalRestCount: 1, reminderStopCount: 7, localBreakCount: 3,
       pullbackOutcomeCount: 0, successfulPullbackCount: 0, postRestReturnCount: 0,
       postRestTargetSeconds: 0, reflectionValue: 0,
     }));
     expect(screen.getByText("完成休息").nextElementSibling).toHaveTextContent("2次");
     expect(screen.getByText("今日阻断").nextElementSibling).toHaveTextContent("3次");
+    expect(screen.getByText("拦截前停下").nextElementSibling).toHaveTextContent("4次");
+    expect(screen.queryByText("访问窗口")).toBeNull();
   });
 
   it("does not substitute local counters after native summary errors", async () => {

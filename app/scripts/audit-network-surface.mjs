@@ -336,13 +336,18 @@ function auditCapacitorJson(appRoot, configPath, violations) {
   auditCapacitorSource(appRoot, configPath, violations);
 }
 
-function inspectAndroidInternetPermissions(appRoot) {
-  const manifests = ANDROID_SOURCE_SETS.map((sourceSet) =>
-    join(appRoot, 'android', 'app', 'src', sourceSet, 'AndroidManifest.xml'));
-  const sources = manifests
-    .filter(existsSync)
-    .filter((manifest) => readFileSync(manifest, 'utf8').includes('android.permission.INTERNET'))
-    .map((manifest) => toRepoPath(appRoot, manifest));
+function inspectAndroidInternetPermissions(appRoot, violations) {
+  const sources = [];
+  for (const sourceSet of ANDROID_SOURCE_SETS) {
+    const file = join(appRoot, 'android', 'app', 'src', sourceSet, 'AndroidManifest.xml');
+    if (!existsSync(file)) continue;
+    const manifest = readFileSync(file, 'utf8');
+    const offset = manifest.indexOf('android.permission.INTERNET');
+    if (offset === -1) continue;
+    const source = toRepoPath(appRoot, file);
+    sources.push(source);
+    violations.push({ source, line: lineAt(manifest, offset), type: 'android-internet-permission' });
+  }
   return { present: sources.length > 0, sources };
 }
 
@@ -356,8 +361,8 @@ export function auditNetworkSurface(appRoot = APP_ROOT) {
     else auditCapacitorSource(appRoot, configPath, violations);
   }
 
+  const androidInternet = inspectAndroidInternetPermissions(appRoot, violations);
   violations.sort((a, b) => a.source.localeCompare(b.source) || a.line - b.line || a.type.localeCompare(b.type));
-  const androidInternet = inspectAndroidInternetPermissions(appRoot);
   return {
     scope: 'FIRST_PARTY_SOURCE_STATIC_ONLY',
     inference: 'NOT_RUNTIME_NETWORK_PROOF',

@@ -39,6 +39,7 @@ public final class NativeFlowDataManager {
             "channel",
             "packageName",
             "databaseVersion",
+            "databaseSchemaCurrent",
             "serviceAlive",
             "coreRuntimeHealthy",
             "coreRuntimeHealthReason",
@@ -63,7 +64,9 @@ public final class NativeFlowDataManager {
 
     /** 诊断 JSON 对象，包含 formatVersion=1 和所有运行状态字段。 */
     public JSObject diagnostics(SharedPreferences prefs) {
-        FlowDao dao = FlowDatabase.get(context).flowDao();
+        FlowDatabase database = FlowDatabase.get(context);
+        FlowDao dao = database.flowDao();
+        int databaseVersion = database.getOpenHelper().getWritableDatabase().getVersion();
         ProtectionRuntimeHealthEvaluator.Result runtimeHealth =
                 FlowForegroundService.getCurrentProtectionRuntimeHealth();
         long currentHeartbeat = FlowForegroundService.getLastCompletedMonitorTickWallMs();
@@ -73,7 +76,8 @@ public final class NativeFlowDataManager {
         result.put("versionCode", BuildConfig.VERSION_CODE);
         result.put("channel", BuildConfig.CHANNEL);
         result.put("packageName", context.getPackageName());
-        result.put("databaseVersion", 3);
+        result.put("databaseVersion", databaseVersion);
+        result.put("databaseSchemaCurrent", databaseVersion == FlowDatabaseSchema.VERSION);
         result.put("serviceAlive", serviceAlive);
         result.put("serviceHeartbeatAt", currentHeartbeat);
         result.put("persistedServiceHeartbeatAt", prefs.getLong("serviceHeartbeatAt", 0L));
@@ -87,8 +91,17 @@ public final class NativeFlowDataManager {
         // needed to distinguish a native cancellation from stale WebView UI.
         result.put("persistedBlockState", prefs.getString("blockState", "IDLE"));
         result.put("persistedRestSessionPresent",
-                prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L) > 0L
+                prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L) > 0L
+                && prefs.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L) > 0L
                 && prefs.getLong(FlowForegroundService.PREF_REST_REQUIRED_MS, 0L) > 0L);
+        result.put("timingObservation", FlowForegroundService.timingObservation(prefs));
+        result.put("restCancellationPending", FlowServiceStateStore.isAutomaticRestCancellationPending(
+                prefs, prefs.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L)));
+        long interruptedAt = prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_AT, 0L);
+        long sinceInterrupted = System.currentTimeMillis() - interruptedAt;
+        result.put("recentRestInterrupted", interruptedAt > 0L && sinceInterrupted >= 0L
+                && sinceInterrupted <= 600_000L && prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L)
+                > prefs.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
         result.put("sessionSeconds", FlowForegroundService.getSessionSeconds());
         result.put("graceUntil", FlowForegroundService.getGraceUntil());
         result.put("monitoringConfigured", prefs.getBoolean("serviceConfigured", false));
@@ -99,8 +112,7 @@ public final class NativeFlowDataManager {
         result.put("eventCount", dao.eventCount());
         result.put("usageRowCount", dao.usageRowCount());
         result.put("latestEventAt", dao.latestEventAt());
-        result.put("protectionIntegrityFailureReason",
-                FlowForegroundService.getProtectionIntegrityFailureReason());
+        result.put("protectionIntegrityFailureReason", runtimeHealth.integrityFailureReason);
         result.put("liveUsageQueryFailureCount",
                 FlowForegroundService.getLiveUsageQueryFailureCount());
         result.put("lastLiveUsageQueryFailureClass",
@@ -122,7 +134,8 @@ public final class NativeFlowDataManager {
 
     /**
      * Whitelist fields suitable for sharing. Detailed runtime tracking remains
-     * available in the on-device diagnostics screen but is not included in
+     * available to the in-app diagnostics bridge; the current screen shows
+     * only selected health summaries. Detailed tracking is not included in
      * user-shared reports because its timings can reveal usage patterns.
      */
     static JSObject shareableDiagnostics(JSObject source) {
@@ -140,13 +153,47 @@ public final class NativeFlowDataManager {
      * 包含 settings、usage、dailySummaries、events、progress、webCache。
      */
     public String exportJson(JSObject uiData, SharedPreferences prefs) {
+        return exportRows(uiData, prefs, false).toString();
+    }
+
+    JSObject portableRows(JSObject profile, SharedPreferences prefs) {
+        JSObject cache = new JSObject();
+        JSObject person = new JSObject();
+        for (String key : Arrays.asList("name", "type", "dailyGoal", "selectedBackground")) {
+            person.put(key, profile.opt(key));
+        }
+        cache.put("profile", person);
+        FlowDatabase database = FlowDatabase.get(context);
+        return database.runInTransaction(() -> exportRows(cache, prefs, true));
+    }
+
+    private JSObject exportRows(JSObject uiData, SharedPreferences prefs, boolean portable) {
         FlowDao dao = FlowDatabase.get(context).flowDao();
+        if (portable) {
+            BackupFile.checkCounts(dao.usageRowCount(), dao.summaryCount(), dao.portableEventCount());
+            UsageCheckpoint.read(prefs).apply(dao);
+        }
         JSObject root = new JSObject();
         root.put("formatVersion", 2);
         root.put("exportedAt", new Date().toString());
         root.put("channel", BuildConfig.CHANNEL);
         JSObject settings = new JSObject();
-        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+        if (portable) {
+            settings.put("targetApps", new JSONArray(PreferenceUtils.getMigratedTargetApps(prefs)));
+            settings.put("limitMinutes", prefs.getInt("limitMinutes", 25));
+            settings.put("restDuration", prefs.getInt("restDuration", 180));
+            settings.put(BreakPlan.NATURAL, BreakPlan.standard(prefs));
+        } else for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            if (BackupRestore.PREPARED.equals(entry.getKey()) || BackupRestore.PROFILE.equals(entry.getKey())
+                    || FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN.equals(entry.getKey())
+                    || "restCuedId".equals(entry.getKey())
+                    || LocalBreakTimer.isTimerKey(entry.getKey()) || BreakPlan.EARLY.equals(entry.getKey())
+                    || FlowForegroundService.PREF_PULLBACK_STARTED_ELAPSED.equals(entry.getKey())
+                    || FlowForegroundService.PREF_PULLBACK_BOOT.equals(entry.getKey())
+                    || entry.getKey().startsWith("reminder") || "nativeSetup".equals(entry.getKey())
+                    || LocalBreakActivity.LOCAL_FIRST.equals(entry.getKey())
+                    || LocalBreakActivity.FULL_MODE.equals(entry.getKey())
+                    || "pendingInterruptedRest".equals(entry.getKey()) || "pendingNavigation".equals(entry.getKey())) continue;
             Object value = entry.getValue();
             if (value instanceof Set) {
                 JSArray values = new JSArray();
@@ -185,7 +232,8 @@ public final class NativeFlowDataManager {
         }
         root.put("dailySummaries", summaries);
         JSArray events = new JSArray();
-        for (FlowEventEntity item : dao.allEvents()) {
+        for (FlowEventEntity item : portable ? dao.portableEvents() : dao.allEvents()) {
+            if (BackupRestore.RECEIPT.equals(item.type)) continue;
             JSObject row = new JSObject();
             row.put("id", item.id);
             row.put("timestamp", item.timestamp);
@@ -193,7 +241,7 @@ public final class NativeFlowDataManager {
             row.put("packageName", item.packageName);
             row.put("activity", item.activity);
             row.put("durationSeconds", item.durationSeconds);
-            row.put("metadata", item.metadata);
+            if (!portable) row.put("metadata", item.metadata);
             events.put(row);
         }
         root.put("events", events);
@@ -202,10 +250,10 @@ public final class NativeFlowDataManager {
         progressJson.put("points", progress == null ? 0 : progress.points);
         progressJson.put("streak", progress == null ? 0 : progress.streak);
         progressJson.put("lastRestDay", progress == null ? "" : progress.lastRestDay);
-        progressJson.put("achievements", progress == null ? "[]" : progress.achievementsJson);
+        if (!portable) progressJson.put("achievements", progress == null ? "[]" : progress.achievementsJson);
         root.put("progress", progressJson);
         root.put("webCache", uiData == null ? new JSObject() : uiData);
-        return root.toString();
+        return root;
     }
 
     /**
@@ -308,18 +356,22 @@ public final class NativeFlowDataManager {
      */
     public void clearLocalData(SharedPreferences prefs, NativeFlowServiceController serviceController) throws Exception {
         if (!prefs.edit()
-                .putBoolean("dataErasing", true)
+                .putBoolean("dataErasing", true).putBoolean(ReminderService.ENABLED, false)
                 .putBoolean("monitoringEnabled", false)
                 .putBoolean("serviceConfigured", false)
                 .commit()) {
             throw new IllegalStateException("无法准备本地数据清除");
         }
         try {
+            ReminderService.stop(context);
+            FlowForegroundService.invalidateForDataClear();
             serviceController.stopService();
+            LocalTraffic.remember(null);
             FlowRepository.get(context).clearAllBlocking();
             deleteRecursively(new File(context.getCacheDir(), "exports"));
             deleteRecursively(new File(context.getCacheDir(), "crashes"));
-            if (!prefs.edit().clear().commit()) {
+            boolean cleared = prefs.edit().clear().commit();
+            if (!cleared) {
                 throw new IllegalStateException("无法完成本地数据清除");
             }
         } catch (Exception error) {
@@ -338,15 +390,51 @@ public final class NativeFlowDataManager {
         return result;
     }
 
+    static final Object NAVIGATION_LOCK = new Object();
+
+    // A tap while the old rest page is hidden can arrive before that page
+    // observes its cancellation. Bind the tap to the interruption at entry,
+    // never to a later session that happened to end while the bridge was busy.
+    static void saveNavigation(SharedPreferences prefs, String path) {
+        synchronized (NAVIGATION_LOCK) {
+            SharedPreferences.Editor editor = prefs.edit()
+                    .putString("pendingNavigation", path).remove("pendingInterruptedRest");
+            if ("/rest".equals(path) && "BLOCKED".equals(prefs.getString("blockState", ""))) {
+                long id = prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0);
+                if (id > 0) editor.putLong("pendingInterruptedRest", id);
+            }
+            editor.apply();
+        }
+    }
+
     /**
      * 读取并清除 pendingNavigation。
      * 返回 path 字段（空字符串表示无待处理导航）。
      */
     public JSObject consumePendingNavigation(SharedPreferences prefs) {
-        String path = prefs.getString("pendingNavigation", "");
-        prefs.edit().remove("pendingNavigation").apply();
+        String path;
+        long interrupted;
+        synchronized (NAVIGATION_LOCK) {
+            path = prefs.getString("pendingNavigation", "");
+            interrupted = prefs.getLong("pendingInterruptedRest", 0);
+            if (path != null && !path.isEmpty()) {
+                prefs.edit().remove("pendingNavigation").remove("pendingInterruptedRest").apply();
+            }
+        }
+        // Old alerts may outlive a block. Opening one must never create a new manual REST.
+        if ("/rest".equals(path)) {
+            String state = prefs.getString("blockState", "");
+            if (!"BLOCKED".equals(state) && !"RESTING".equals(state)) path = "/dashboard";
+        } else if (!"/dashboard".equals(path)) {
+            path = "";
+        }
         JSObject result = new JSObject();
-        result.put("path", path == null ? "" : path);
+        result.put("path", path);
+        if ("/rest".equals(path) && interrupted > 0
+                && "BLOCKED".equals(prefs.getString("blockState", ""))
+                && interrupted == prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0)) {
+            result.put("interruptedSession", interrupted);
+        }
         return result;
     }
 

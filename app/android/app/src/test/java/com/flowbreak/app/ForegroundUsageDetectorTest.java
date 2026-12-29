@@ -128,6 +128,48 @@ public class ForegroundUsageDetectorTest {
         assertEquals(true, detector.getCursor() >= NOW);
     }
 
+    @Test public void clockRollbackRebasesTheCursorAndDetectsLeavingTheTarget() {
+        long hour = 3_600_000L;
+        event("clock", "Clock", UsageEvents.Event.ACTIVITY_RESUMED, NOW - 120_000L);
+        ForegroundUsageDetector detector = detector();
+        assertEquals("clock", detector.detect(NOW));
+        assertEquals("clock", detector.detect(NOW + hour));
+
+        // An empty incremental query with a future begin time must not pin Clock
+        // to the foreground for the next hour. Rebuild from the older resume.
+        assertEquals("clock", detector.detect(NOW + 1_000L));
+        assertTrue(detector.wasLastLiveUsageQuerySuccessful());
+        assertEquals(NOW + 1_000L, detector.getCursor());
+        event("clock", "Clock", UsageEvents.Event.ACTIVITY_PAUSED, NOW + 2_000L);
+        event("com.flowbreak.app.cn", "Main", UsageEvents.Event.ACTIVITY_RESUMED, NOW + 2_001L);
+        assertEquals("com.flowbreak.app.cn", detector.detect(NOW + 3_000L));
+        event("home", "Home", UsageEvents.Event.ACTIVITY_RESUMED, NOW + 4_000L);
+        assertEquals("home", detector.detect(NOW + 5_000L));
+    }
+
+    @Test public void rollbackDropsFutureTrackerCacheAndDiagnosticEvenInsideTheOverlap() {
+        event("clock", "Clock", UsageEvents.Event.ACTIVITY_RESUMED, NOW + 4_000L);
+        ForegroundUsageDetector detector = detector();
+        assertEquals("clock", detector.detect(NOW + 5_000L));
+
+        assertEquals("", detector.detect(NOW));
+        assertEquals(0, detector.recentEventCacheSizeForTest());
+        assertEquals(0L, detector.getLastUsageEventAt());
+        event("home", "Home", UsageEvents.Event.ACTIVITY_RESUMED, NOW + 500L);
+        assertEquals("home", detector.detect(NOW + 1_000L));
+        assertEquals(NOW + 500L, detector.getLastUsageEventAt());
+    }
+
+    @Test public void rollbackRecoversTheCurrentForegroundEvenIfTheNextQueryIsEmpty() {
+        event("clock", "Clock", UsageEvents.Event.ACTIVITY_RESUMED, NOW + 3_500_000L);
+        event("reader", "Book", UsageEvents.Event.ACTIVITY_RESUMED, NOW - 120_000L);
+        ForegroundUsageDetector detector = detector();
+        assertEquals("clock", detector.detect(NOW + 3_600_000L));
+        assertEquals("reader", detector.detect(NOW));
+        assertEquals("reader", detector.detect(NOW + 15_000L));
+        assertEquals(NOW - 120_000L, detector.getLastUsageEventAt());
+    }
+
     @Test public void lateVisibleForegroundEventBeforeCursorIsRecovered() {
         event("com.flowbreak.app.cn", "MainActivity", UsageEvents.Event.ACTIVITY_RESUMED, NOW + 100L);
         ForegroundUsageDetector detector = detector();

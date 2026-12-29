@@ -8,6 +8,8 @@ export interface UserProfile {
   dailyGoal: number; // 分钟
   sessionLimit: number; // 分钟
   restDuration: number; // 秒
+  allowNaturalRest?: boolean;
+  restFinishCue?: boolean;
   selectedBackground: number;
   onboardingDone: boolean;
   targetApps: string[];
@@ -59,6 +61,7 @@ const STORAGE_KEYS = {
   COUNTERS: 'fb_counters',
   MONITORING_ENABLED: 'fb_monitoring_enabled',
   REFLECTIONS: 'fb_reflections',
+  LAST_REST_INTERRUPTION: 'fb_last_rest_interruption',
 };
 
 const DEFAULT_PROFILE: UserProfile = {
@@ -67,6 +70,8 @@ const DEFAULT_PROFILE: UserProfile = {
   dailyGoal: 240,
   sessionLimit: 25,
   restDuration: 180,
+  allowNaturalRest: true,
+  restFinishCue: false,
   selectedBackground: 0,
   onboardingDone: false,
   targetApps: [],
@@ -212,6 +217,21 @@ export function getMonitoringEnabled(): boolean {
 
 export function saveMonitoringEnabled(enabled: boolean) {
   setJSON(STORAGE_KEYS.MONITORING_ENABLED, enabled);
+}
+
+export const REST_INTERRUPTED_NOTICE = '休息期间累计使用受限应用满 5 秒，本次休息已中断。';
+
+// This marker only controls presentation. A full or inaccessible WebView store
+// must never prevent a native state update, grant time, or trigger a new rest.
+export function markRestInterruptionSeen(sessionId: number): boolean {
+  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) return false;
+  try {
+    if (localStorage.getItem(STORAGE_KEYS.LAST_REST_INTERRUPTION) === String(sessionId)) return false;
+    setJSON(STORAGE_KEYS.LAST_REST_INTERRUPTION, sessionId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export type DailyReflection = 'helped' | 'neutral' | 'not_helped';

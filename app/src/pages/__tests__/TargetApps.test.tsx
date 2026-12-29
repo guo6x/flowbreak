@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import TargetApps from "../TargetApps";
 import { useStore } from "../../hooks/useStore";
@@ -26,6 +26,7 @@ vi.mock("../../backend/appNames", () => ({
 
 vi.mock("../../backend/nativeFlow", () => ({
   NativeFlow: {
+    getAppIcons: vi.fn().mockResolvedValue({ 'com.test.a': 'data:image/png;base64,AA==' }),
     getLaunchableApps: vi.fn().mockResolvedValue({
       apps: [
         { packageName: "com.test.a", label: "应用A", iconDataUri: "" },
@@ -71,6 +72,32 @@ describe("TargetApps", () => {
       limitMinutes: 15, restDuration: 120, targetApps: ["com.test.a"],
       allowEmergencyUnlock: false, strongBlockingEnabled: false, channel: "play",
     });
+  });
+
+  it("应用列表不预先解码所有图标，按可见区域批量加载", async () => {
+    isNative = true;
+    const visible: HTMLElement[] = [];
+    const disconnect = vi.fn();
+    let notify!: (entries: { target: HTMLElement; isIntersecting: boolean }[]) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(cb: typeof notify) { notify = cb; }
+      observe(el: HTMLElement) { visible.push(el); }
+      unobserve() {}
+      disconnect = disconnect;
+    });
+    try {
+      const page = renderTargetApps();
+      await waitFor(() => expect(visible.length).toBe(3));
+      expect(NativeFlow.getLaunchableApps).toHaveBeenCalledWith({ includeIcons: false });
+      expect(NativeFlow.getAppIcons).not.toHaveBeenCalled();
+      notify(visible.map((target, index) => ({ target, isIntersecting: index === 0 })));
+      await waitFor(() => expect(page.container.querySelector('img')).toBeTruthy());
+      expect(NativeFlow.getAppIcons).toHaveBeenCalledWith({ packageNames: ['com.test.a'] });
+      page.unmount();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("加载完成后不显示未保存弹窗", async () => {
@@ -154,6 +181,21 @@ describe("TargetApps", () => {
     expect(useStore.getState().profile.targetApps).toEqual(["com.test.b"]);
   });
 
+  it("保存后回读失败，保留重试入口并从设备重建选择", async () => {
+    isNative = true;
+    renderTargetApps();
+    fireEvent.click(await screen.findByRole("button", { name: "应用B" }));
+    vi.mocked(NativeFlow.saveTargetApps).mockRejectedValueOnce(new Error("重载失败"));
+    vi.mocked(NativeFlow.loadSettings).mockRejectedValueOnce(new Error("状态不可用"));
+    fireEvent.click(screen.getByText("保存更改"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取");
+    expect(screen.getByText("保存更改").closest("button")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取应用列表" }));
+    expect(await screen.findByRole("button", { name: "应用B" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "应用A" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("第31个应用被阻止", async () => {
     isNative = true;
     (NativeFlow.getLaunchableApps as any).mockResolvedValue({
@@ -177,12 +219,39 @@ describe("TargetApps", () => {
     expect(screen.getByRole("button", { name: "应用30" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("已选置顶排序", async () => {
+  it("保存失败后回读空列表不会把推荐应用写进缓存", async () => {
+    isNative = true;
+    vi.mocked(NativeFlow.saveTargetApps).mockRejectedValueOnce(new Error("写入失败"));
     renderTargetApps();
+    await screen.findByText("应用B");
+    (NativeFlow.loadSettings as any).mockResolvedValueOnce({ targetApps: [], channel: "play" });
+    fireEvent.click(screen.getByRole("button", { name: "应用B" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入失败");
+    expect(useStore.getState().profile.targetApps).toEqual([]);
+    expect(screen.getByRole("button", { name: "保存更改" })).toBeDisabled();
+    expect(screen.getByText(/已选 0\/30/)).toBeInTheDocument();
+  });
+
+  it("应用列表暂缺已有目标时，修改其他选项仍保留该目标", async () => {
+    isNative = true;
+    (NativeFlow.loadSettings as any).mockResolvedValueOnce({ targetApps: ["hidden.target"], channel: "play" });
+    renderTargetApps();
+    await screen.findByText("移除 hidden.target");
+    fireEvent.click(screen.getByRole("button", { name: "应用B" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
+    expect(NativeFlow.saveTargetApps).toHaveBeenCalledWith({ packageNames: ["hidden.target", "com.test.b"] });
+  });
+
+  it("勾选应用时列表不跳动", async () => {
+    renderTargetApps();
+    await screen.findByText("应用C");
+    fireEvent.click(screen.getByRole("button", { name: "应用C" }));
     await waitFor(() => {
       const items = screen.getAllByText(/应用[A-C]/);
       expect(items.length).toBeGreaterThanOrEqual(3);
       expect(items[0].textContent).toBe("应用A");
+      expect(items[1].textContent).toBe("应用B");
     });
   });
 
@@ -198,8 +267,8 @@ describe("TargetApps", () => {
 
   it("搜索过滤", async () => {
     renderTargetApps();
-    await waitFor(() => { expect(screen.getByPlaceholderText("搜索应用")).toBeInTheDocument(); });
-    fireEvent.change(screen.getByPlaceholderText("搜索应用"), { target: { value: "应用B" } });
+    await waitFor(() => { expect(screen.getByRole("searchbox", { name: "搜索应用名称或包名" })).toBeInTheDocument(); });
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索应用名称或包名" }), { target: { value: "应用B" } });
     await waitFor(() => {
       expect(screen.getByText("应用B")).toBeInTheDocument();
       expect(screen.queryByText("应用A")).toBeNull();
@@ -208,8 +277,8 @@ describe("TargetApps", () => {
 
   it("清空搜索恢复全部", async () => {
     renderTargetApps();
-    await waitFor(() => { expect(screen.getByPlaceholderText("搜索应用")).toBeInTheDocument(); });
-    fireEvent.change(screen.getByPlaceholderText("搜索应用"), { target: { value: "应用B" } });
+    await waitFor(() => { expect(screen.getByRole("searchbox", { name: "搜索应用名称或包名" })).toBeInTheDocument(); });
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索应用名称或包名" }), { target: { value: "应用B" } });
     await waitFor(() => { expect(screen.getByText("清空搜索")).toBeInTheDocument(); });
     fireEvent.click(screen.getByText("清空搜索"));
     await waitFor(() => {
@@ -224,10 +293,8 @@ describe("TargetApps", () => {
     fireEvent.click(screen.getByText("应用B"));
     const handler = (window as any).__flowbreakHandleBack;
     expect(typeof handler).toBe("function");
-    expect(handler()).toBe(true);
-    await waitFor(() => {
-      expect(screen.getByText("有未保存的修改")).toBeInTheDocument();
-    });
+    act(() => { expect(handler()).toBe(true); });
+    expect(await screen.findByRole("dialog", { name: "有未保存的修改" })).toBeVisible();
   });
 
   it("无未保存修改时系统返回键不被拦截", async () => {
@@ -248,8 +315,8 @@ describe("TargetApps", () => {
 
   it("搜索结果计数", async () => {
     renderTargetApps();
-    await waitFor(() => { expect(screen.getByPlaceholderText("搜索应用")).toBeInTheDocument(); });
-    fireEvent.change(screen.getByPlaceholderText("搜索应用"), { target: { value: "应用B" } });
+    await waitFor(() => { expect(screen.getByRole("searchbox", { name: "搜索应用名称或包名" })).toBeInTheDocument(); });
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索应用名称或包名" }), { target: { value: "应用B" } });
     await waitFor(() => { expect(screen.getByText("找到 1 个应用")).toBeInTheDocument(); });
   });
 
@@ -339,8 +406,10 @@ describe("TargetApps", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "重新读取应用列表" })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "清空已选" }));
-    expect((window as any).__flowbreakHandleBack()).toBe(true);
-    await waitFor(() => expect(screen.getByText("有未保存的修改")).toBeInTheDocument());
+    // The Android back callback runs outside Testing Library's event wrappers.
+    // Wait for showModal(), not just the presence of its initially hidden title.
+    act(() => { expect((window as any).__flowbreakHandleBack()).toBe(true); });
+    expect(await screen.findByRole("dialog", { name: "有未保存的修改" })).toBeVisible();
     const saveAndReturnButton = screen.getByRole("button", { name: "保存并返回" });
     expect(saveAndReturnButton).toBeDisabled();
     fireEvent.click(saveAndReturnButton);

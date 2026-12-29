@@ -15,6 +15,7 @@ public final class BlockStateMachine {
     private State state;
     private long sessionMs;
     private long graceUntil;
+    private AccessWindowClock accessClock;
     private long lastCheckAt;
     private long leftTargetsAt;
     private String blockedPackage;
@@ -111,6 +112,35 @@ public final class BlockStateMachine {
         );
     }
 
+    // Keep the time already spent away when wall time moves. An elapsed
+    // rollback (e.g. reboot) cannot establish any additional time away.
+    void reconcileLeaveClock(long checkpointWall, long checkpointElapsed, long wall, long elapsed) {
+        if (leftTargetsAt <= 0L || checkpointWall < leftTargetsAt || checkpointElapsed <= 0L) return;
+        long wallDelta = wall - checkpointWall;
+        long elapsedDelta = elapsed - checkpointElapsed;
+        if (wallDelta >= 0L && elapsedDelta >= 0L
+                && Math.abs(wallDelta - elapsedDelta) <= RestSessionClock.MAX_WALL_ELAPSED_SKEW_MS) return;
+        long away = Math.min(LEAVE_RESET_MS, checkpointWall - leftTargetsAt)
+                + Math.min(LEAVE_RESET_MS, Math.max(0L, elapsedDelta));
+        leftTargetsAt = Math.max(1L, wall - Math.min(LEAVE_RESET_MS, away));
+    }
+
+    void attachAccessClock(AccessWindowClock clock, long wall, long elapsed) {
+        accessClock = clock;
+        if (clock == null) graceUntil = 0L;
+        else refreshAccessClock(wall, elapsed);
+    }
+
+    void refreshAccessClock(long wall, long elapsed) {
+        if (accessClock != null && graceUntil > 0L) {
+            graceUntil = accessClock.wallEnd(graceUntil, wall, elapsed);
+        }
+    }
+
+    AccessWindowClock accessClock() {
+        return graceUntil > 0L ? accessClock : null;
+    }
+
     /** Seeds the state-machine clock at a persisted monitor checkpoint. */
     public void seedCheckpoint(long checkpointWallMs, boolean targetActive) {
         lastCheckAt = Math.max(0L, checkpointWallMs);
@@ -126,6 +156,8 @@ public final class BlockStateMachine {
             long leaveResetEvaluationAt
     ) {
 
+        // A new manual REST owns the state even if earlier grace has time left.
+        if (state == State.RESTING) return state;
         if (graceUntil > now) {
             state = State.GRACE;
             leftTargetsAt = 0;
@@ -137,9 +169,6 @@ public final class BlockStateMachine {
             graceUntil = 0;
             state = State.IDLE;
             targetActive = false;
-        }
-        if (state == State.RESTING) {
-            return state;
         }
 
         if (targetInForeground) {
@@ -203,14 +232,24 @@ public final class BlockStateMachine {
         leftTargetsAt = 0;
         blockedPackage = "";
         targetActive = false;
+        accessClock = null;
         graceUntil = now + Math.max(0, graceMs);
         state = State.GRACE;
         lastCheckAt = now;
         return state;
     }
 
+    State stateAfterCancellation(long limitMs, long now) {
+        return graceUntil > now ? State.GRACE : stateFor(sessionMs, limitMs);
+    }
+
     public State cancelRest(long limitMs) {
-        state = stateFor(sessionMs, limitMs);
+        return cancelRest(limitMs, lastCheckAt);
+    }
+
+    State cancelRest(long limitMs, long now) {
+        state = stateAfterCancellation(limitMs, now);
+        if (state != State.GRACE) graceUntil = 0L;
         return state;
     }
 

@@ -10,6 +10,9 @@ import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Process;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -25,6 +28,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowSettings;
+import org.robolectric.shadows.ShadowBuild;
 
 /** Exercises the real plugin persistence and boot receiver, not a copied policy. */
 @RunWith(RobolectricTestRunner.class)
@@ -50,6 +54,156 @@ public class NativeFlowTargetAppsConfigurationTest {
     @After public void tearDown() {
         plugin.handleOnDestroy();
         preferences.edit().clear().commit();
+    }
+
+    @Test public void usesTheInstalledAppLabelForKnownPackages() {
+        PackageManager pm = context.getPackageManager();
+        PackageInfo target = new PackageInfo();
+        target.packageName = TARGET;
+        target.applicationInfo = new ApplicationInfo();
+        target.applicationInfo.packageName = TARGET;
+        target.applicationInfo.nonLocalizedLabel = " Clock ";
+        Shadows.shadowOf(pm).installPackage(target);
+        assertEquals("Clock", NativeFlowAppCatalog.displayLabel(pm, TARGET));
+    }
+
+    @Test public void keepsTheNameOptionalWhenARecordedPackageIsGone() {
+        PackageManager pm = context.getPackageManager();
+        assertEquals("", NativeFlowAppCatalog.displayLabel(pm, "com.example.uninstalled"));
+        assertEquals("", NativeFlowAppCatalog.displayLabel(pm, ""));
+    }
+
+    @Test public void resumeDefersPermissionChecksAndIgnoresSupersededVisits() {
+        plugin.handleOnResume();
+        assertNull(plugin.delivered);
+        Runnable first = plugin.queued;
+        assertNotNull(first);
+        plugin.pause();
+        plugin.handleOnResume();
+        Runnable second = plugin.queued;
+        first.run();
+        assertNull(plugin.delivered);
+        second.run();
+        assertNotNull(plugin.delivered);
+        assertFalse(plugin.delivered.optBoolean("hasOverlay"));
+        assertFalse(plugin.retain);
+    }
+
+    @Test public void destroyedBridgeCannotRestoreAServiceOrDeliverStalePermissions() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.handleOnResume();
+        Runnable pending = plugin.queued;
+        assertNotNull(pending);
+        plugin.handleOnDestroy();
+        pending.run();
+        assertNull(plugin.delivered);
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void pausedBeforeLaunchProbeCanStillRecoverAtTheNextResume() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.handleOnResume();
+        plugin.pause();
+        plugin.queued.run();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        plugin.handleOnResume();
+        plugin.queued.run();
+        assertEquals(FlowForegroundService.ACTION_RELOAD,
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getAction());
+        plugin.handleOnResume();
+        plugin.queued.run();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void launchRestoresConfiguredRuntimeOnlyOnceWithoutRewritingSettings() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true)
+                .putInt("limitMinutes", 35).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        Intent intent = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+        assertNotNull(intent);
+        assertEquals(FlowForegroundService.ACTION_RELOAD, intent.getAction());
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        assertEquals(35, preferences.getInt("limitMinutes", 0));
+    }
+
+    @Test public void launchDoesNotUndoUserPauseOrTriggerStop() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", false).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        assertFalse(preferences.getBoolean("monitoringEnabled", true));
+    }
+
+    @Test public void pausedRestMayRestartVerificationWithoutTurningOnMonitoring() {
+        preferences.edit().putBoolean("monitoringEnabled", false)
+                .putString("blockState", "RESTING")
+                .putLong(FlowForegroundService.PREF_REST_SESSION_ID, 19L).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        Intent intent = Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
+        assertNotNull(intent);
+        assertEquals(FlowForegroundService.ACTION_RELOAD, intent.getAction());
+        assertFalse(preferences.getBoolean("monitoringEnabled", true));
+        assertEquals(19L, preferences.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+    }
+
+    @Test public void missingPermissionsPreventColdLaunchWithoutErasingIntent() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        assertTrue(preferences.getBoolean("monitoringEnabled", false));
+    }
+
+    @Test public void returningFromSettingsCanRetryAMissedLaunchOnlyOnce() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.failServiceAction = true;
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        plugin.failServiceAction = false;
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertEquals(FlowForegroundService.ACTION_RELOAD,
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService().getAction());
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void aNewPauseWinsWhileUsagePermissionIsBeingRepaired() {
+        assertResolved(saveTargets(TARGET));
+        preferences.edit().putBoolean("serviceConfigured", true).putBoolean("monitoringEnabled", true).commit();
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        preferences.edit().putBoolean("monitoringEnabled", false).commit();
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        ShadowSettings.setCanDrawOverlays(true);
+        plugin.restoreConfiguredRuntimeOnLaunch();
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
     }
 
     @Test public void freshTargetSelectionDoesNotGrantBootActivationEligibility() {
@@ -115,6 +269,89 @@ public class NativeFlowTargetAppsConfigurationTest {
         assertTrue(preferences.getBoolean("serviceConfigured", false));
         assertFalse(preferences.getBoolean("monitoringEnabled", true));
         assertNoServiceStartAfterBoot();
+    }
+
+    @Test public void blockedBrandCannotStartEvenWhenManufacturerIsGeneric() {
+        ShadowBuild.setManufacturer("Android");
+        ShadowBuild.setBrand(" iQOO ");
+        preferences.edit().putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true)
+                .putStringSet(PreferenceUtils.PREF_TARGET_APPS, Collections.singleton(TARGET)).apply();
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(appOps()).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(), context.getPackageName(), AppOpsManager.MODE_ALLOWED);
+        NativeFlowPermissionManager permissions = new NativeFlowPermissionManager(context);
+        assertTrue(permissions.permissionState().optBoolean("unsupportedDevice"));
+        assertFalse(permissions.isProtectionRuntimeAvailable());
+        RecordingCall start = new RecordingCall("startService", new JSObject());
+        plugin.startService(start);
+        assertFalse(start.resolved);
+        assertTrue(start.rejection.contains("UNSUPPORTED"));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+        new BootReceiver().onReceive(context, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void unsupportedDeviceCannotQueueAProtectedRestOrPausedStartup() {
+        ShadowBuild.setManufacturer("vivo");
+        preferences.edit().putBoolean("monitoringEnabled", false).apply();
+        java.util.Map<String, ?> before = preferences.getAll();
+        RecordingCall rest = new RecordingCall("beginRest", new JSObject());
+        plugin.beginRest(rest);
+        assertNotNull(rest.rejection);
+        assertTrue(rest.rejection.contains("UNSUPPORTED"));
+        RecordingCall start = new RecordingCall("startService",
+                new JSObject().put("monitoringEnabled", false));
+        plugin.startService(start);
+        assertNotNull(start.rejection);
+        assertEquals(before, preferences.getAll());
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void noSettingsOrNotificationPromptOnUnsupportedBrand() {
+        ShadowBuild.setBrand("vivo");
+        RecordingCall call = new RecordingCall("requestNotificationPermission", new JSObject());
+        plugin.requestNotificationPermission(call);
+        assertNotNull(call.rejection);
+        RecordingCall overlay = new RecordingCall("requestOverlayPermission", new JSObject());
+        plugin.requestOverlayPermission(overlay);
+        assertNotNull(overlay.rejection);
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity());
+        plugin.stopService(new RecordingCall("stopService", new JSObject()));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void unsupportedConfiguredDeviceCanSaveTargetsWithoutReloadingProtection() {
+        ShadowBuild.setManufacturer("vivo");
+        preferences.edit()
+                .putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true)
+                .commit();
+
+        RecordingCall call = saveTargets(UPDATED_TARGET);
+
+        assertResolved(call);
+        assertEquals(Collections.singleton(UPDATED_TARGET),
+                PreferenceUtils.getMigratedTargetApps(preferences));
+        assertTrue(preferences.getBoolean("monitoringEnabled", false));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
+    }
+
+    @Test public void unsupportedConfiguredDeviceCanSaveRulesWithoutReloadingProtection() {
+        ShadowBuild.setManufacturer("iQOO");
+        preferences.edit()
+                .putBoolean("serviceConfigured", true)
+                .putBoolean("monitoringEnabled", true)
+                .commit();
+        JSObject options = new JSObject();
+        options.put("limitMinutes", 40);
+
+        RecordingCall call = saveSettings(options);
+
+        assertResolved(call);
+        assertEquals(40, preferences.getInt("limitMinutes", 0));
+        assertTrue(preferences.getBoolean("monitoringEnabled", false));
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService());
     }
 
     @Test public void targetSaveReportsPersistedStateWhenReloadFails() {
@@ -325,6 +562,18 @@ public class NativeFlowTargetAppsConfigurationTest {
     private static final class TestPlugin extends NativeFlowPlugin {
         private final Context context;
         boolean failServiceAction;
+        Runnable queued;
+        JSObject delivered;
+        boolean retain;
+        void pause() { handleOnPause(); }
+
+        @Override public void execute(Runnable runnable) { queued = runnable; }
+        @Override protected boolean hasListeners(String eventName) { return true; }
+        @Override protected void notifyListeners(String eventName, JSObject data, boolean retain) {
+            assertEquals("permissionsChanged", eventName);
+            delivered = data;
+            this.retain = retain;
+        }
 
         TestPlugin(Context context) {
             this.context = context;

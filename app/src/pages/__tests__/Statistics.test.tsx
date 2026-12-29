@@ -47,6 +47,42 @@ describe('Statistics native data integrity and states', () => {
     vi.mocked(getTodayActivities).mockReturnValue([{ id: 'old', at: '', type: 'screen', app: '不应显示的浏览器记录', durationSec: 72000 }]);
   });
 
+  it('counts measured pauses separately and shows reminder-only days without a usage chart', async () => {
+    const day = { ...history(0).days[0], restCount: 0, interventionCount: 0, blockCount: 0,
+      earlyStopCount: 0, naturalRestCount: 0, reminderStopCount: 2, localBreakCount: 1 };
+    vi.mocked(NativeFlow.getStatisticsHistory).mockResolvedValue({ days: [
+      day, { ...day, date: '2026-10-19', reminderStopCount: 1, localBreakCount: 0 },
+    ] });
+    render(<Statistics />);
+    expect((await screen.findByText('提醒后停下')).nextElementSibling).toHaveTextContent('3次');
+    expect(screen.getByText('自由休息').nextElementSibling).toHaveTextContent('1次');
+    expect(screen.queryByText(/这段时间还没有记录/)).toBeNull();
+    expect(screen.queryByLabelText('目标应用时间趋势')).toBeNull();
+    expect(screen.queryByText('拦截前停下')).toBeNull();
+  });
+
+  it('does not turn past blocks, rest totals or incomplete evidence into early stops', async () => {
+    const day = history().days[0];
+    vi.mocked(NativeFlow.getStatisticsHistory).mockResolvedValue({ days: [
+      { ...day, earlyStopCount: 2, naturalRestCount: 1 }, { ...day, date: '2026-10-19', earlyStopCount: 1, naturalRestCount: 0 },
+    ] });
+    render(<Statistics />);
+    expect((await screen.findByText('拦截前停下')).nextElementSibling).toHaveTextContent('3次');
+    expect(screen.getByText('自然休息').nextElementSibling).toHaveTextContent('1次');
+    expect(screen.queryByText('提醒后停下')).toBeNull();
+  });
+
+  it('uses the Android name and preserves usage for apps without a readable label', async () => {
+    vi.mocked(NativeFlow.getAppUsageList).mockResolvedValue({ apps: [
+      { packageName: 'com.google.android.deskclock', label: ' Clock ', totalTimeSeconds: 33 },
+      { packageName: '旧应用', label: ' ', totalTimeSeconds: 11 },
+    ] });
+    render(<Statistics />);
+    today();
+    expect(await screen.findByText('Clock')).toBeInTheDocument();
+    expect(screen.getByText('旧应用')).toBeInTheDocument();
+  });
+
   it('shows loading rather than local fallback or zero totals before native history resolves', async () => {
     const request = deferred<History>();
     vi.mocked(NativeFlow.getStatisticsHistory).mockReturnValue(request.promise);
@@ -68,6 +104,16 @@ describe('Statistics native data integrity and states', () => {
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
     expect(await screen.findByTestId('statistics-total-time')).toHaveTextContent('20分钟');
     expect(NativeFlow.getStatisticsHistory).toHaveBeenNthCalledWith(2, { days: 7 });
+  });
+
+  it('refreshes the current period after returning from another app', async () => {
+    render(<Statistics />);
+    await screen.findByTestId('statistics-total-time');
+    const reads = vi.mocked(NativeFlow.getStatisticsHistory).mock.calls.length;
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(NativeFlow.getStatisticsHistory).toHaveBeenCalledTimes(reads + 1));
+    expect(NativeFlow.getStatisticsHistory).toHaveBeenLastCalledWith({ days: 7 });
+    await screen.findByTestId('statistics-total-time');
   });
 
   it('keeps an empty native result empty instead of using old browser records', async () => {

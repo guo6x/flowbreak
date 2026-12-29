@@ -79,6 +79,42 @@ public class PullbackOutcomeTrackerTest {
         assertEquals(10L, tracker.getTargetMs() / 1000L);
     }
 
+    @Test public void observationCountsOnlyThePartOfATargetIntervalBeforeExpiry() {
+        PullbackOutcomeTracker tracker = fresh();
+        PullbackOutcomeTracker.Update result = tracker.update(true, 9_000L, END + 7_000L, END);
+        assertTrue(result.resolvedNow);
+        assertTrue(result.returnObservedNow);
+        assertFalse(result.success);
+        assertEquals(2L, result.targetSeconds);
+    }
+
+    @Test public void openingATargetAfterExpiryDoesNotCountAsAReturn() {
+        PullbackOutcomeTracker.Update result = fresh().update(true, 500L, END + 500L, END);
+        assertTrue(result.resolvedNow);
+        assertTrue(result.success);
+        assertFalse(result.returnObservedNow);
+        assertEquals(0L, result.targetSeconds);
+    }
+
+    @Test public void timeAwayAfterExpiryCannotTurnAnUnsuccessfulReturnIntoSuccess() {
+        PullbackOutcomeTracker tracker = fresh();
+        tracker.update(true, 1_000L, END - 25_000L, END);
+        tracker.update(false, 0L, END - 24_000L, END);
+        PullbackOutcomeTracker.Update result = tracker.update(false, 0L, END + 10_000L, END);
+        assertTrue(result.resolvedNow);
+        assertFalse(result.success);
+    }
+
+    @Test public void leavingForThirtySecondsBeforeReturningEndsTheObservationAtTheBreak() {
+        PullbackOutcomeTracker tracker = fresh();
+        tracker.update(true, 4_000L, START + 10_000L, END);
+        tracker.update(false, 0L, START + 12_000L, END);
+        PullbackOutcomeTracker.Update result = tracker.update(true, 2_000L, START + 44_000L, END);
+        assertTrue(result.resolvedNow);
+        assertTrue(result.success);
+        assertEquals(4L, result.targetSeconds);
+    }
+
     private PullbackOutcomeTracker fresh() {
         return new PullbackOutcomeTracker(
                 7L, START, 0L, 0L, false, false, false, false

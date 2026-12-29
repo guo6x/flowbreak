@@ -3,9 +3,9 @@
 /* ===== FlowBreak Design System (PRD 6.1) ===== */
 @theme {
   /* Primary Colors */
-  --color-primary: #247353;
+  --color-primary: #1A704F;
   --color-primary-light: #8DC3A7;
-  --color-primary-dark: #1C5943;
+  --color-primary-dark: #124D3A;
 
   /* Secondary Colors */
   --color-secondary: #367C98;
@@ -27,15 +27,15 @@
   --color-gray-100: #EEF2ED;
   --color-gray-200: #E1E8E0;
   --color-gray-300: #CFD9CF;
-  --color-gray-400: #748277;
-  --color-gray-500: #627168;
-  --color-gray-600: #526259;
+  --color-gray-400: #65766E;
+  --color-gray-500: #586B62;
+  --color-gray-600: #465B51;
   --color-gray-700: #405349;
   --color-gray-800: #2A3F34;
   --color-gray-900: #1E3328;
 
   /* Font */
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, Roboto, 'Noto Sans SC', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 
   /* Spacing already handled by Tailwind defaults: 1=4px, 2=8px, 4=16px, 6=24px, 8=32px */
 }
@@ -84,6 +84,19 @@
     cursor: not-allowed;
   }
 
+  button, a, input, select {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:disabled:not([aria-busy]) {
+    opacity: 0.65;
+  }
+
+  :where(p, h1, h2, h3, button, label, dd, dt, a) {
+    overflow-wrap: anywhere;
+  }
+
   :focus-visible {
     outline: 3px solid var(--color-secondary);
     outline-offset: 4px;
@@ -97,7 +110,7 @@
 .app-shell {
   width: 100%;
   max-width: 600px;
-  min-height: 100dvh;
+  min-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   margin-inline: auto;
   background: #F4F7F3;
   position: relative;
@@ -117,6 +130,7 @@
 
 .brand-wordmark {
   color: var(--color-primary-dark);
+  white-space: nowrap;
   font-size: 22px;
   font-weight: 750;
   letter-spacing: -0.055em;
@@ -135,6 +149,18 @@
   }
 }
 
+/* Keep the first routes lightweight. Native rest still loads its richer guide separately. */
+@keyframes arrive {
+  from { opacity: .76; transform: translateY(8px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .page-arrive { animation: arrive 200ms ease-out; }
+  .nav-position { transition: transform 245ms cubic-bezier(.25,.9,.32,1.08); }
+  .goal-progress { transition: width .6s ease-out; }
+  .rest-action { transition: transform .12s ease-out; }
+  .rest-action:active { transform: scale(.985); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -148,13 +174,13 @@
 @utility card {
   background-color: var(--color-white);
   border-radius: 20px;
-  box-shadow: 0 0 0 1px #1C594309, 0 4px 20px #1C594305;
+  box-shadow: 0 0 0 1px #164E360E;
 }
 
 @utility card-lg {
   background-color: var(--color-white);
   border-radius: 24px;
-  box-shadow: 0 0 0 1px #1C59430C, 0 8px 32px #1C59430A;
+  box-shadow: 0 0 0 1px #1C594310;
 }
 
 @utility btn-primary {
@@ -164,10 +190,11 @@
   border-radius: 18px;
   padding: 14px 32px;
   font-size: 16px;
+  line-height: 1.5;
   font-weight: 600;
   min-height: 48px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: transform .16s ease, background-color .16s ease;
   &:active {
     transform: scale(0.97);
     background-color: var(--color-primary-dark);
@@ -225,4 +252,48 @@
 @keyframes confetti-fall {
   0% { transform: translateY(-100%) rotate(0deg); opacity: 1; }
   100% { transform: translateY(100vh) rotate(720deg); opacity: 0; }
+}
+
+.landscape {
+  display: block;
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.scene-caption {
+  background: linear-gradient(0deg, #071f24b8, transparent 65%);
+}
+
+.scene-fade {
+  background: linear-gradient(95deg, #0c4036ed 0%, #103e33bc 38%, transparent 79%),
+    linear-gradient(0deg, #0b302bc9 0%, transparent 54%);
+}
+
+.full-screen {
+  min-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
+@media (max-width: 359px) {
+  .page-heading { font-size: 25px; }
+  .brand-wordmark { font-size: 20px; }
+  .brand-mark { width: 38px; height: 38px; }
+}
+
+.time-hint-edge {
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 3px #54cb90;
+  border-radius: 18px;
+  opacity: 0.7;
+}
+
+@keyframes time-hint-pulse {
+  from, to { opacity: 0.27; }
+  50% { opacity: 0.82; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .time-hint-edge { animation: time-hint-pulse 3s ease-in-out 2; }
 }

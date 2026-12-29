@@ -2,16 +2,16 @@
 
 以下是 FlowBreak 选列的直接运行时与主要构建工具组件，不是完整的传递依赖清单、SBOM，也不单独证明最终 APK/AAB 实际包含哪些组件。版本以 `app/package-lock.json` 与 Gradle 依赖声明为准；发布前仍需按最终产物核对组件、许可证和所需归属文本。
 
-- Capacitor Android / Core / CLI 8.4.3 — MIT License
+- Capacitor Android / Core 8.4.3、CLI 8.7.2 — MIT License
 - React / React DOM 19.2.8 — MIT License
 - react-is 19.2.5 — MIT License（应用运行时；旧版 react-is 17.0.2 仅隔离在 pretty-format 测试依赖树中）
-- React Router 8.3.0 — MIT License
+- React Router 8.5.5 — MIT License
 - Framer Motion 12.38.0 — MIT License
 - Lucide React 1.8.0 — ISC License
 - Recharts 3.8.1 — MIT License
 - Zustand 5.0.13 — MIT License
-- AndroidX AppCompat 1.7.1 / CoordinatorLayout 1.3.0 / Core 1.17.0 / Core Splashscreen 1.2.0 / Room 2.7.2 — Apache License 2.0
-- Tailwind CSS 4.2.2 / Vite 7.3.6 / Vitest 4.1.12 — MIT License（构建 / 测试期依赖）
+- AndroidX AppCompat 1.7.1 / CoordinatorLayout 1.3.0 / Core 1.17.0 / Core Splashscreen 1.2.0 / Startup Runtime 1.1.1 / Room 2.7.2 — Apache License 2.0
+- Tailwind CSS 4.2.2 / Vite 7.3.8 / Vitest 4.1.12 — MIT License（构建 / 测试期依赖）
 - TypeScript 5.8.3 — Apache License 2.0（构建期依赖）
 - Playwright 1.62.1 — Apache License 2.0（仅网页验收工具，浏览器按其各自许可提供）
 - Sharp 0.35.5 — Apache License 2.0（仅品牌资产生成工具；其平台二进制及传递依赖遵循各自附带的许可）

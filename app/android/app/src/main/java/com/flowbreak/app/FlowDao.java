@@ -21,8 +21,25 @@ public abstract class FlowDao {
         incrementUsage(date, packageName, Math.max(0, seconds));
     }
 
+    @Query("SELECT COALESCE(MAX(seconds), 0) FROM daily_usage WHERE date = :date AND packageName = :pkg")
+    abstract long usageSeconds(String date, String pkg);
+
+    @Query("UPDATE daily_usage SET seconds = :floor WHERE date = :date AND packageName = :pkg AND seconds < :floor")
+    abstract void raiseUsageFloor(String date, String pkg, long floor);
+
+    @Transaction
+    public void applyUsageFloors(List<DailyUsageEntity> rows) {
+        for (DailyUsageEntity row : rows) {
+            insertUsage(row);
+            raiseUsageFloor(row.date, row.packageName, row.seconds);
+        }
+    }
+
     @Insert
     abstract long insertEvent(FlowEventEntity event);
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract long insertEventIfAbsent(FlowEventEntity event);
 
     @Query("SELECT * FROM daily_usage WHERE date = :date ORDER BY seconds DESC")
     abstract List<DailyUsageEntity> usageForDay(String date);
@@ -41,6 +58,40 @@ public abstract class FlowDao {
 
     @Query("SELECT * FROM flow_events ORDER BY timestamp ASC")
     abstract List<FlowEventEntity> allEvents();
+
+    @Query("SELECT COUNT(*) FROM daily_summary")
+    abstract int summaryCount();
+
+    @Query("SELECT COUNT(*) FROM flow_events WHERE type NOT IN ('migration', 'restore_pending')")
+    abstract int portableEventCount();
+
+    @Query("SELECT id, timestamp, type, packageName, activity, durationSeconds, '' AS metadata, "
+            + "NULL AS idempotencyKey FROM flow_events WHERE type NOT IN ('migration', 'restore_pending') "
+            + "ORDER BY timestamp, id")
+    abstract List<FlowEventEntity> portableEvents();
+
+    @Query("SELECT metadata FROM flow_events WHERE type = 'restore_pending' AND idempotencyKey = :key")
+    abstract String restoreReceipt(String key);
+
+    @Query("DELETE FROM flow_events WHERE type = 'restore_pending'")
+    abstract void clearRestoreReceipts();
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract void replaceSummary(DailySummaryEntity summary);
+
+    void recordPause(String type, long at, String activity, long seconds, String key) {
+        insertEventIfAbsent(new FlowEventEntity(at, type, "", activity, seconds, "", type + ":" + key));
+    }
+
+    // Read only the two columns used by progress. Bucket by local day in Java like daily_usage.
+    @Query("SELECT timestamp, type FROM flow_events WHERE timestamp BETWEEN :since AND :until "
+            + "AND type IN ('early_stop', 'natural_rest', 'reminder_stop', 'local_break')")
+    abstract List<PauseRow> pausesBetween(long since, long until);
+
+    static class PauseRow {
+        public long timestamp;
+        public String type;
+    }
 
     @Query("SELECT COUNT(*) FROM flow_events WHERE type = :type AND timestamp >= :since")
     abstract int countEventsSince(String type, long since);
@@ -96,6 +147,25 @@ public abstract class FlowDao {
         incrementRest(date, graceSeconds);
     }
 
+    /** The event's unique session key protects the whole award, including the daily count. */
+    @Transaction
+    public boolean recordCompletedRestOnce(FlowEventEntity event, String today, String yesterday) {
+        if (insertEventIfAbsent(event) == -1L) return false;
+        // Keep previously earned access totals. New rests grant no access time.
+        recordRest(today, 0L);
+        ProgressEntity progress = getProgress();
+        if (progress == null) progress = new ProgressEntity(0, 0, "", "[]");
+        if (!today.equals(progress.lastRestDay)) {
+            progress.streak = yesterday.equals(progress.lastRestDay) ? progress.streak + 1 : 1;
+            progress.lastRestDay = today;
+        }
+        boolean first = countEventsSince("rest_complete", 0L) == 1;
+        progress.points += first ? 20 : 10;
+        if (first) progress.achievementsJson = "[\"health_guardian\"]";
+        saveProgress(progress);
+        return first;
+    }
+
     @Transaction
     public void recordBlock(String date) {
         insertSummary(emptySummary(date));
@@ -116,6 +186,13 @@ public abstract class FlowDao {
     }
 
     @Transaction
+    public void recordPostRestReturnOnce(String date, FlowEventEntity event) {
+        if (insertEventIfAbsent(event) == -1L) return;
+        insertSummary(emptySummary(date));
+        incrementPostRestReturn(date);
+    }
+
+    @Transaction
     public void recordPullbackOutcome(
             String date,
             boolean success,
@@ -125,6 +202,18 @@ public abstract class FlowDao {
         insertSummary(emptySummary(date));
         incrementPullbackOutcome(date, success ? 1 : 0, Math.max(0L, targetSeconds));
         insertEvent(event);
+    }
+
+    @Transaction
+    public void recordPullbackOutcomeOnce(
+            String date,
+            boolean success,
+            long targetSeconds,
+            FlowEventEntity event
+    ) {
+        if (insertEventIfAbsent(event) == -1L) return;
+        insertSummary(emptySummary(date));
+        incrementPullbackOutcome(date, success ? 1 : 0, Math.max(0L, targetSeconds));
     }
 
     @Transaction

@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
+import java.util.Set;
 
 /**
  * 负责前台服务的启停动作、当前阻断状态读取和疲劳百分比兼容返回。
@@ -39,6 +40,19 @@ public final class NativeFlowServiceController {
             String restBeginRequestToken
     ) {
         Intent intent = new Intent(context, FlowForegroundService.class);
+        if (NativeFlowPermissionManager.isUnsupportedDevice()) {
+            if (FlowForegroundService.ACTION_STOP.equals(action)) {
+                // A stop command must not create the very service it wants to stop.
+                context.stopService(intent);
+                return;
+            }
+            throw new IllegalStateException(
+                    NativeFlowPermissionManager.UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING);
+        }
+        if (!FlowForegroundService.ACTION_STOP.equals(action) && (ReminderService.running()
+                || ReminderService.enabled(context.getSharedPreferences(FlowServiceStateStore.PREFS, Context.MODE_PRIVATE)))) {
+            throw new IllegalStateException("请先暂停自动提醒。");
+        }
         intent.setAction(action);
         if (expectedRestSessionId != null) {
             intent.putExtra(
@@ -60,16 +74,115 @@ public final class NativeFlowServiceController {
         }
     }
 
+    /** One health verdict for both surfaces. Call from a worker on the native screen. */
+    static JSObject protectionStatus(SharedPreferences preferences, NativeFlowPermissionManager permissions) {
+        Set<String> targets = PreferenceUtils.getMigratedTargetApps(preferences);
+        boolean monitoringEnabled = preferences.getBoolean("monitoringEnabled", true);
+        int limitMinutes = Math.max(1, preferences.getInt("limitMinutes", 25));
+        FlowForegroundService.RuntimeConfigurationMatch runtimeConfigurationMatch =
+                FlowForegroundService.compareRuntimeConfiguration(
+                        targets,
+                        monitoringEnabled,
+                        limitMinutes
+                );
+        ProtectionRuntimeHealthEvaluator.Result runtimeHealth =
+                FlowForegroundService.getCurrentProtectionRuntimeHealth();
+        long currentHeartbeatWall = FlowForegroundService.getLastCompletedMonitorTickWallMs();
+        long currentHeartbeatElapsed = runtimeHealth.lastCompletedMonitorTickElapsedMs;
+        long nowElapsed = runtimeHealth.nowElapsedMs;
+        JSObject permissionState = permissions.permissionState();
+        boolean supportedRuntime = permissionState.optBoolean("protectionRuntimeAvailable", false);
+        boolean hasUsageStats = permissionState.optBoolean("hasUsageStats");
+        boolean hasOverlay = permissionState.optBoolean("hasOverlay");
+        boolean serviceRuntimeActive = runtimeHealth.serviceRuntimeActive;
+        boolean monitorThreadAlive = runtimeHealth.monitorThreadAlive;
+        boolean strongRequested = PreferenceUtils.isStrongBlockingEnabled(
+                preferences, "domestic".equals(BuildConfig.CHANNEL)
+        );
+        boolean accessibilityEnabledInSettings = permissionState.optBoolean("hasAccessibility");
+        boolean accessibilityRuntimeConnected = AccessibilityRuntimeState.isConnected();
+        ProtectionStatusEvaluator.Result status = ProtectionStatusEvaluator.evaluate(
+                new ProtectionStatusEvaluator.Input(
+                        preferences.getBoolean("serviceConfigured", false),
+                        monitoringEnabled,
+                        supportedRuntime,
+                        !targets.isEmpty(),
+                        runtimeConfigurationMatch.targetSetMatchesPersisted,
+                        runtimeConfigurationMatch.monitoringEnabledMatchesPersisted,
+                        runtimeConfigurationMatch.runtimeLimitMinutesMatchesPersisted,
+                        hasUsageStats,
+                        hasOverlay,
+                        serviceRuntimeActive,
+                        monitorThreadAlive,
+                        currentHeartbeatElapsed,
+                        nowElapsed,
+                        strongRequested,
+                        accessibilityEnabledInSettings,
+                        accessibilityRuntimeConnected,
+                        runtimeHealth.integrityFailureReason
+                ),
+                runtimeHealth
+        );
+        JSObject result = new JSObject();
+        result.put("status", status.status.name());
+        result.put("reason", status.reason);
+        result.put("coreProtectionOperational", status.coreProtectionOperational);
+        result.put("strongBlockingRequested", status.strongBlockingRequested);
+        result.put("strongBlockingOperational", status.strongBlockingOperational);
+        result.put("strongBlockingDegradedReason", status.strongBlockingDegradedReason);
+        result.put("monitoringConfigured", preferences.getBoolean("serviceConfigured", false));
+        result.put("monitoringEnabled", monitoringEnabled);
+        result.put("targetCount", targets.size());
+        result.put("runtimeTargetsMatchPersisted",
+                runtimeConfigurationMatch.targetSetMatchesPersisted);
+        result.put("runtimeMonitoringEnabledMatchesPersisted",
+                runtimeConfigurationMatch.monitoringEnabledMatchesPersisted);
+        result.put("runtimeLimitMinutesMatchesPersisted",
+                runtimeConfigurationMatch.runtimeLimitMinutesMatchesPersisted);
+        result.put("serviceRuntimeActive", serviceRuntimeActive);
+        result.put("monitorThreadAlive", monitorThreadAlive);
+        result.put("heartbeatFresh", status.runtimeHealth.heartbeatFresh);
+        result.put("currentServiceHeartbeatAt", currentHeartbeatWall);
+        result.put("currentServiceHeartbeatElapsedMs", currentHeartbeatElapsed);
+        result.put("coreRuntimeHealthReason", status.runtimeHealth.reason);
+        result.put("coreRuntimeHealthCheckedAtElapsedMs", status.runtimeHealth.nowElapsedMs);
+        result.put("accessibilityEnabledInSettings", accessibilityEnabledInSettings);
+        result.put("accessibilityRuntimeConnected", accessibilityRuntimeConnected);
+        result.put("protectionRuntimeAvailable", supportedRuntime);
+        result.put("reminderEnabled", ReminderService.enabled(preferences));
+        result.put("reminderChosen", preferences.getBoolean(ReminderService.CHOICE, false)
+                && !(preferences.getBoolean("serviceConfigured", false) && monitoringEnabled));
+        result.put("permissions", permissionState); // Reminder mode never changes blocking capability.
+        return result;
+    }
+
     /** 停止前台服务。 */
     public void stopService() {
         context.stopService(new Intent(context, FlowForegroundService.class));
     }
 
     /**
-     * 读取当前阻断状态。优先返回 SharedPreferences 中持久化的值，
-     * 缺失时回退到 FlowForegroundService 的内存静态值。
+     * 会话身份和状态以持久化结果为准，连续使用时间可读取同状态的实时计数。
      */
     public JSObject blockState(SharedPreferences prefs) {
+        synchronized (RestSessionClock.LOCK) {
+            synchronized (RestBeginRequestTokenStore.LOCK) {
+                return readBlockState(prefs);
+            }
+        }
+    }
+
+    // This is a UI receipt, never a cancellation, completion or access grant.
+    static void acknowledgeRestInterruption(SharedPreferences prefs, long sessionId) {
+        synchronized (RestSessionClock.LOCK) {
+            if (sessionId <= 0L || sessionId != prefs.getLong(
+                    FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L)
+                    || sessionId == prefs.getLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, 0L)) return;
+            prefs.edit().putLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, sessionId).apply();
+        }
+    }
+
+    private JSObject readBlockState(SharedPreferences prefs) {
         JSObject result = new JSObject();
         String state = prefs.getString(
                 "blockState", FlowForegroundService.getState().name()
@@ -91,6 +204,18 @@ public final class NativeFlowServiceController {
         );
         long nowWallMs = System.currentTimeMillis();
         long nowElapsedMs = SystemClock.elapsedRealtime();
+        long graceUntil = prefs.getLong("graceUntil", FlowForegroundService.getGraceUntil());
+        if (graceUntil > 0L) {
+            AccessWindowClock access = AccessWindowClock.read(prefs, graceUntil, nowWallMs,
+                    nowElapsedMs, RestSessionClock.currentBootCount(context));
+            graceUntil = access == null ? 0L : access.wallEnd(graceUntil, nowWallMs, nowElapsedMs);
+            result.put("graceRestSessionId", access == null ? 0L : access.restId);
+        }
+        if (BlockStateMachine.State.GRACE.name().equals(state) && graceUntil <= nowWallMs
+                && !prefs.getBoolean("monitoringEnabled", true)) {
+            state = BlockStateMachine.State.IDLE.name();
+            graceUntil = 0L;
+        }
         boolean restClockValid = !BlockStateMachine.State.RESTING.name().equals(state)
                 || RestSessionClock.isValid(
                         restSessionId,
@@ -114,21 +239,40 @@ public final class NativeFlowServiceController {
         long remainingSeconds = remainingMs / 1000L
                 + (remainingMs % 1000L == 0L ? 0L : 1L);
         result.put("state", state);
-        result.put("sessionSeconds", prefs.getLong(
-                "sessionMs", FlowForegroundService.getSessionSeconds() * 1000L
-        ) / 1000L);
-        result.put("graceUntil", prefs.getLong(
-                "graceUntil", FlowForegroundService.getGraceUntil()
-        ));
+        result.put("sessionSeconds", FlowForegroundService.displaySessionSeconds(state,
+                prefs.getLong("sessionMs", FlowForegroundService.getSessionSeconds() * 1000L)));
+        result.put("graceUntil", graceUntil);
         result.put("blockedPackage", prefs.getString(
                 "blockedPackage", FlowForegroundService.getBlockedPackage()
         ));
         result.put("restStartedAt", restStartedAt);
         result.put("restRequiredSeconds", restRequiredMs / 1000L);
         result.put("restSessionId", restSessionId);
+        result.put("restCancellationPending",
+                FlowServiceStateStore.isAutomaticRestCancellationPending(prefs, restSessionId));
+        result.put("completedRestSessionId", prefs.getLong(
+                FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
+        long interruptedId = prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L);
+        result.put("interruptedRestSessionId", interruptedId);
+        result.put("interruptionNoticeSeen", interruptedId > 0L
+                && interruptedId == prefs.getLong(FlowServiceStateStore.PREF_INTERRUPTION_NOTICE_SEEN, 0L));
+        result.put("interruptedRestAt", prefs.getLong(
+                FlowForegroundService.PREF_INTERRUPTED_REST_AT, 0L));
         result.put("restClockValid", restClockValid);
         result.put("restRemainingMs", remainingMs);
         result.put("restRemainingSeconds", remainingSeconds);
+        result.put("restBeginRequestToken", prefs.getString(
+                FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""
+        ));
+        result.put("restBeginRequestStatusToken", prefs.getString(
+                RestBeginRequestTokenStore.PREF_STATUS_TOKEN, ""
+        ));
+        result.put("restBeginRequestStatus", prefs.getString(
+                RestBeginRequestTokenStore.PREF_STATUS, ""
+        ));
+        result.put("restBeginRequestErrorCode", prefs.getString(
+                RestBeginRequestTokenStore.PREF_ERROR_CODE, ""
+        ));
         return result;
     }
 
@@ -143,7 +287,12 @@ public final class NativeFlowServiceController {
     /** 当前前台包名。 */
     public JSObject currentApp() {
         JSObject result = new JSObject();
-        result.put("packageName", FlowForegroundService.getForegroundPackage());
+        String pkg = FlowForegroundService.getForegroundPackage();
+        result.put("packageName", pkg);
+        if (FlowForegroundService.isRuntimeTarget(pkg)) {
+            String label = NativeFlowAppCatalog.displayLabel(context.getPackageManager(), pkg);
+            if (!label.isEmpty()) result.put("label", label);
+        }
         return result;
     }
 }

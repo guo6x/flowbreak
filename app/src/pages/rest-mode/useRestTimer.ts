@@ -1,16 +1,4 @@
-// Rest countdown timer hook.
-//
-// Behaviour preserved exactly from the original RestMode.tsx:
-//  - Native: anchors the latest native remaining-time sample to performance.now()
-//    so wall-clock changes cannot shorten or extend the displayed countdown.
-//  - Web: decrements via setTimeout(1s) re-armed on each tick.
-//  - Pauses only on web (native has no pause button).
-//  - The hook does NOT auto-fire a completion callback when the timer reaches
-//    zero. In the original page, completion is triggered by the user tapping
-//    the "完成休息" button that appears once `timeLeft <= 0`; the page's own
-//    `completing` state guards against re-entry. We keep that contract here.
-
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 export interface UseRestTimerOptions {
   /** Total rest duration in seconds (used for progress calculation). */
@@ -19,6 +7,8 @@ export interface UseRestTimerOptions {
   initialSeconds: number;
   /** Remaining milliseconds from the monotonic native clock, or null until synced. */
   nativeRemainingMs: number | null;
+  /** Each successful sample has its own anchor, even if its value is repeated. */
+  nativeSampleAt?: number;
   /** Whether running on Capacitor native platform. */
   isNative: boolean;
   /** Whether the timer should be ticking (equivalent to !showReward && restReady). */
@@ -38,31 +28,43 @@ export function useRestTimer(options: UseRestTimerOptions): UseRestTimerResult {
     totalDuration,
     initialSeconds,
     nativeRemainingMs,
+    nativeSampleAt,
     isNative,
     active,
     isPaused,
   } = options;
   const [timeLeft, setTimeLeft] = useState(initialSeconds);
+  const webRemainingMs = useRef(initialSeconds * 1000);
+  const paused = !isNative && isPaused;
 
   useEffect(() => {
-    if (!isNative || !active
-        || nativeRemainingMs === null || !Number.isFinite(nativeRemainingMs)) return;
-    const monotonicEnd = performance.now() + Math.max(0, nativeRemainingMs);
-    const update = () => setTimeLeft(Math.max(
-      0,
-      Math.ceil((monotonicEnd - performance.now()) / 1000),
-    ));
+    if (!active || paused) return;
+    const remaining = isNative ? nativeRemainingMs : webRemainingMs.current;
+    if (remaining === null || !Number.isFinite(remaining)) return;
+    const start = isNative && nativeSampleAt !== undefined ? nativeSampleAt : performance.now();
+    const end = start + Math.max(0, remaining);
+    let timer: number | undefined;
+    const update = () => {
+      window.clearTimeout(timer);
+      const left = Math.max(0, end - performance.now());
+      setTimeLeft(Math.ceil(left / 1000));
+      // Wake at the next displayed second. A late callback catches up in one step.
+      if (left > 0) timer = window.setTimeout(update, Math.max(1, Math.ceil(left % 1000 || 1000)));
+    };
     update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [isNative, active, nativeRemainingMs]);
+    window.addEventListener('pageshow', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      if (!isNative) webRemainingMs.current = Math.max(0, end - performance.now());
+      window.clearTimeout(timer);
+      window.removeEventListener('pageshow', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [isNative, active, nativeRemainingMs, nativeSampleAt, paused]);
 
-  useEffect(() => {
-    if (isNative || !active || isPaused || timeLeft <= 0) return;
-    const timer = setTimeout(() => setTimeLeft(t => t - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [timeLeft, active, isPaused, isNative]);
-
-  const progress = 1 - timeLeft / totalDuration;
-  return { timeLeft, setTimeLeft, progress };
+  // A scheduled tick and a rejected native read can land in the same render.
+  // Never render the tick from the superseded sample.
+  const visibleSeconds = isNative && nativeRemainingMs === null ? 0 : timeLeft;
+  const progress = totalDuration > 0 ? Math.min(1, Math.max(0, 1 - visibleSeconds / totalDuration)) : 0;
+  return { timeLeft: visibleSeconds, setTimeLeft, progress };
 }

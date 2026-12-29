@@ -29,13 +29,21 @@ public class BootReceiver extends BroadcastReceiver {
                     "FlowBreakPrefs",
                     Context.MODE_PRIVATE
             );
+            if (ReminderService.enabled(prefs)) {
+                try {
+                    ReminderService.launch(context);
+                } catch (RuntimeException unavailable) {
+                    Log.w("BootReceiver", "Reminder unavailable after restart");
+                }
+                return;
+            }
             boolean configured = prefs.getBoolean("serviceConfigured", false);
             boolean monitoringEnabled = prefs.getBoolean("monitoringEnabled", true);
             if (!configured || !monitoringEnabled) {
                 Log.d("BootReceiver", "Protection is not configured or disabled, restart skipped");
                 return;
             }
-            if (NativeFlowPermissionManager.requiresUnsupportedOemFailClosed(Build.MANUFACTURER)) {
+            if (NativeFlowPermissionManager.isUnsupportedDevice()) {
                 Log.w("BootReceiver",
                         NativeFlowPermissionManager.UNSUPPORTED_DEVICE_FOR_RELIABLE_MONITORING);
                 return;

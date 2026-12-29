@@ -14,7 +14,42 @@
     <title>FlowBreak · 给注意力，留一点空白</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="opening" role="status" aria-label="正在打开 FlowBreak" style="position:fixed;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#F4F7F3;color:#124D3A;font-family:sans-serif;padding:24px;overflow:auto">
+        <img src="/brand-mark.svg" alt="" width="115" height="115" />
+        <div id="opening-help" style="display:none;max-width:360px;line-height:1.65">
+          <h1 style="font-size:22px">暂时无法打开扩展功能</h1>
+          <p>在 Android 应用中，请按系统返回键。如果进入「自由休息」，点「关闭」回到首页。日常限额仍可使用。</p>
+          <p>请在系统应用商店更新 Android 系统 WebView 或 Chrome，再重新打开。若已经是最新版，请重启手机后重试。无需卸载应用或清除数据。</p>
+          <button id="opening-retry" style="color:white;background:#1A704F;border:0;border-radius:22px;padding:12px 28px;font-size:16px">重新加载</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function help() {
+          var panel = document.getElementById('opening-help');
+          if (!panel) return;
+          document.getElementById('opening').removeAttribute('aria-label');
+          panel.style.display = 'block';
+          document.getElementById('opening-retry').onclick = function () { location.reload(); };
+        }
+        if (!('noModule' in document.createElement('script'))) { help(); return; }
+        setTimeout(help, 12000);
+        if (window.CSS && CSS.supports('height:100dvh') && CSS.supports('color:oklch(50% 0 0)')) return;
+        var link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/webview.css';
+        document.head.appendChild(link);
+        var test = document.createElement('div');
+        test.style.cssText = 'position:absolute;display:flex;flex-direction:column;row-gap:1px;visibility:hidden';
+        test.appendChild(document.createElement('span'));
+        test.appendChild(document.createElement('span'));
+        document.body.appendChild(test);
+        if (test.scrollHeight !== 1) document.documentElement.classList.add('no-flex-gap');
+        document.body.removeChild(test);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

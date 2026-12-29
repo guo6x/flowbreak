@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { NativeFlow, PermissionState } from '../backend/nativeFlow';
+import { nativeRead } from '../backend/nativeRead';
 
 const EMPTY_PERMISSIONS: PermissionState = {
   hasUsageStats: false,
@@ -20,54 +21,73 @@ export function useNativePermissions(poll = false) {
   const [permissions, setPermissions] = useState<PermissionState>(EMPTY_PERMISSIONS);
   const [checking, setChecking] = useState(isNative);
   const [error, setError] = useState('');
-  const checkingRef = useRef(false);
+  const pending = useRef<Promise<void> | null>(null);
+  const revision = useRef(0);
   const hasCompletedInitialCheckRef = useRef(false);
 
-  const refresh = useCallback(async (showLoading = true) => {
-    if (!isNative || checkingRef.current) return;
-    checkingRef.current = true;
+  const refresh = useCallback((showLoading = true) => {
+    if (!isNative) return Promise.resolve();
+    if (pending.current) return pending.current;
+    const request = ++revision.current;
     if (showLoading || !hasCompletedInitialCheckRef.current) setChecking(true);
-    try {
-      setPermissions(await NativeFlow.checkPermissions());
+    const read = nativeRead(NativeFlow.checkPermissions()).then(next => {
+      if (request !== revision.current) return;
+      setPermissions(next);
       setError('');
-    } catch {
-      setError('无法读取系统权限状态，请重试。');
-    } finally {
+    }).catch(() => {
+      if (request === revision.current) setError('无法读取系统权限状态，请重试。');
+    }).finally(() => {
+      if (request !== revision.current) return;
+      pending.current = null;
       hasCompletedInitialCheckRef.current = true;
-      checkingRef.current = false;
       setChecking(false);
-    }
+    });
+    pending.current = read;
+    return read;
   }, [isNative]);
 
   useEffect(() => {
     if (!isNative) return;
+    let active = true;
     void refresh(false);
 
-    const onResume = () => { void refresh(false); };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void refresh(false);
+    const onResume = () => {
+      // Returning from system settings invalidates a read started before leaving.
+      if (document.hidden) return;
+      pending.current = null;
+      void refresh(false);
     };
-    const interval = poll ? window.setInterval(() => { void refresh(false); }, 1000) : undefined;
+    const interval = poll ? window.setInterval(() => {
+      if (!document.hidden) void refresh(false);
+    }, 1000) : undefined;
     window.addEventListener('focus', onResume);
     window.addEventListener('pageshow', onResume);
     window.addEventListener('flow-permissions-changed', onResume);
-    document.addEventListener('visibilitychange', onVisible);
+    document.addEventListener('visibilitychange', onResume);
 
     let listener: { remove: () => Promise<void> } | undefined;
     NativeFlow.addListener('permissionsChanged', next => {
+      if (!active) return;
+      revision.current++;
+      pending.current = null;
+      hasCompletedInitialCheckRef.current = true;
       setPermissions(next);
       setError('');
       setChecking(false);
     }).then(handle => {
+      if (!active) return handle.remove();
       listener = handle;
     }).catch(() => {});
 
     return () => {
+      active = false;
+      revision.current++;
+      pending.current = null;
       if (interval !== undefined) window.clearInterval(interval);
       window.removeEventListener('focus', onResume);
       window.removeEventListener('pageshow', onResume);
       window.removeEventListener('flow-permissions-changed', onResume);
-      document.removeEventListener('visibilitychange', onVisible);
+      document.removeEventListener('visibilitychange', onResume);
       listener?.remove().catch(() => {});
     };
   }, [isNative, poll, refresh]);

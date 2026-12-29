@@ -84,7 +84,7 @@ public class FlowServiceRecoveryIntegrationTest {
         assertEquals("com.example.video", result.machine.getBlockedPackage());
         assertEquals(25, result.config.limitMinutes);
         assertEquals(targetApps, result.config.targetApps);
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     // ==================== 2. 所有非 RESTING 状态字段保持 ====================
@@ -133,7 +133,121 @@ public class FlowServiceRecoveryIntegrationTest {
         assertEquals(NOW + 300_000L, result.machine.getGraceUntil());
         assertEquals(42L, result.machine.getLeftTargetsAt());
         assertEquals("", result.machine.getBlockedPackage());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
+    }
+
+    // v16 windows already earned before upgrading must still expire monotonically.
+    private void prepareCompletedWindow() {
+        SharedPreferences.Editor editor = prefs.edit()
+                .putString("blockState", "GRACE")
+                .putLong("graceUntil", NOW + GRACE_MS)
+                .putLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 733L)
+                .putLong(FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, NOW + GRACE_MS);
+        new AccessWindowClock(NOW, TEST_BOOT_COUNT, GRACE_MS, 733L).write(editor);
+        assertTrue(editor.commit());
+    }
+
+    @Test public void accessDoesNotGrowWhenWallClockMovesBackAfterRest() {
+        prepareCompletedWindow();
+        long wall = NOW - 3_600_000L;
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), wall, NOW + 500_000L, TEST_BOOT_COUNT).machine;
+        assertEquals(wall + 100_000L, machine.getGraceUntil());
+        machine.seedCheckpoint(wall, true);
+        machine.updateVerifiedHistory(true, "clock", wall + 101_300L, LIMIT_MS);
+        assertEquals(1_300L, machine.getSessionMs());
+    }
+
+    @Test public void accessDoesNotVanishWhenWallClockMovesForwardAfterRest() {
+        prepareCompletedWindow();
+        long wall = NOW + 3_600_000L;
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), wall, NOW + 200_000L, TEST_BOOT_COUNT).machine;
+        assertEquals(wall + 400_000L, machine.getGraceUntil());
+        assertEquals(BlockStateMachine.State.GRACE, machine.update(true, "clock", wall, LIMIT_MS));
+        assertEquals(NOW + GRACE_MS, prefs.getLong(
+                FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, 0L));
+    }
+
+    @Test public void expiredWindowCannotReopenAfterClockRollbackOrReboot() {
+        prepareCompletedWindow();
+        long wall = NOW - 600_000L;
+        for (int boot : new int[]{TEST_BOOT_COUNT, TEST_BOOT_COUNT + 1}) {
+            BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                    newStore(), wall, boot == TEST_BOOT_COUNT ? NOW + GRACE_MS + 1 : 100L,
+                    boot).machine;
+            assertTrue(machine.getGraceUntil() <= wall);
+            assertEquals(BlockStateMachine.State.IDLE, machine.update(false, "", wall, LIMIT_MS));
+        }
+    }
+
+    @Test public void emergencyWindowStaysFiveMinutesAcrossReloadAndManualRestCancellation() {
+        long span = FlowServiceStateStore.EMERGENCY_GRACE_MS;
+        BlockStateMachine machine = new BlockStateMachine(
+                BlockStateMachine.State.BLOCKED, LIMIT_MS * 2, 0L, 0L, "clock");
+        machine.emergencyUnlock(NOW, span);
+        machine.attachAccessClock(new AccessWindowClock(NOW, TEST_BOOT_COUNT, span, 0L), NOW, NOW);
+        long wall = NOW - 60_000L;
+        machine.refreshAccessClock(wall, NOW + 90_000L);
+        assertEquals(wall + 210_000L, machine.getGraceUntil());
+        newStore().persist(machine, null, null);
+        assertEquals(0L, prefs.getLong(AccessWindowClock.SESSION, -1L));
+        machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW + 140_000L, TEST_BOOT_COUNT).machine;
+        assertEquals(NOW + 160_000L, machine.getGraceUntil());
+        machine.beginRest();
+        machine.refreshAccessClock(NOW + 15_000L, NOW + 220_000L);
+        assertEquals(BlockStateMachine.State.GRACE, machine.cancelRest(LIMIT_MS, NOW + 15_000L));
+        assertEquals(NOW + 95_000L, machine.getGraceUntil());
+        machine.beginRest();
+        machine.refreshAccessClock(NOW + 9_000L, NOW + span);
+        assertEquals(BlockStateMachine.State.IDLE, machine.cancelRest(LIMIT_MS, NOW + 9_000L));
+        newStore().persist(machine, null, null);
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+    }
+
+    @Test public void restWindowKeepsItsOriginalEndAfterManyClockCorrections() {
+        prepareCompletedWindow();
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW, TEST_BOOT_COUNT).machine;
+        for (long index = 1; index <= 6; index++) {
+            long wall = NOW + (index % 2 == 0 ? 100_000L : -200_000L);
+            long elapsed = NOW + index * 90_000L;
+            machine.refreshAccessClock(wall, elapsed);
+            assertEquals(wall + GRACE_MS - index * 90_000L, machine.getGraceUntil());
+            newStore().persist(machine, null, null);
+            machine = FlowServiceRecoveryCoordinator.restore(
+                    newStore(), wall, elapsed, TEST_BOOT_COUNT).machine;
+            assertEquals(733L, machine.accessClock().restId);
+            assertEquals(NOW + GRACE_MS, machine.accessClock().endElapsed);
+        }
+    }
+
+    @Test public void interruptedGrantWriteCannotFallBackToALegacyDeadline() {
+        for (String key : Arrays.asList(AccessWindowClock.ELAPSED_END, AccessWindowClock.BOOT,
+                AccessWindowClock.DURATION, AccessWindowClock.SESSION)) {
+            prefs.edit().clear().commit();
+            prepareCompletedWindow();
+            prefs.edit().remove(key).commit();
+            BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                    newStore(), NOW + 15_000L, NOW + 15_000L, TEST_BOOT_COUNT).machine;
+            assertEquals(key, 0L, machine.getGraceUntil());
+            assertEquals(733L, prefs.getLong(
+                    FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
+        }
+    }
+
+    @Test public void earlierBuildKeepsItsWallDeadlineWithoutInventingAnElapsedGrant() {
+        prefs.edit().putString("blockState", "GRACE")
+                .putLong("graceUntil", NOW + 1_250L).commit();
+        BlockStateMachine machine = FlowServiceRecoveryCoordinator.restore(
+                newStore(), NOW, NOW, TEST_BOOT_COUNT).machine;
+        machine.refreshAccessClock(NOW + 14L, NOW + 1L);
+        assertEquals(NOW + 1_250L, machine.getGraceUntil());
+        newStore().persist(machine, null, null);
+        assertFalse(prefs.contains(AccessWindowClock.ELAPSED_END));
+        machine.refreshAccessClock(NOW - GRACE_MS, NOW + 10L);
+        assertEquals(0L, machine.getGraceUntil());
     }
 
     private void assertNonRestingFieldsIntact(
@@ -159,7 +273,7 @@ public class FlowServiceRecoveryIntegrationTest {
         assertEquals(sessionMs, result.machine.getSessionMs());
         assertEquals(42L, result.machine.getLeftTargetsAt());
         assertEquals(blockedPackage, result.machine.getBlockedPackage());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     // ==================== 3. 非法 blockState → IDLE ====================
@@ -181,7 +295,7 @@ public class FlowServiceRecoveryIntegrationTest {
 
         assertEquals(BlockStateMachine.State.IDLE, result.machine.getState());
         assertEquals(0L, result.machine.getSessionMs());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     // ==================== 4. RESTING 未完成 ====================
@@ -210,7 +324,7 @@ public class FlowServiceRecoveryIntegrationTest {
                 FlowServiceRecoveryCoordinator.restore(newStore, NOW);
 
         assertEquals(BlockStateMachine.State.RESTING, result.machine.getState());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
 
         // 三个 active rest 字段仍存在且值不变
         assertEquals(startedAt, newStore.preferences().getLong(
@@ -249,9 +363,8 @@ public class FlowServiceRecoveryIntegrationTest {
 
         FlowServiceStateStore store = newStore();
         FlowServiceRecoveryCoordinator.Result result =
-                FlowServiceRecoveryCoordinator.restore(store, NOW, true);
+                FlowServiceRecoveryCoordinator.restore(store, NOW);
 
-        assertFalse(result.autoCompletedRest);
         assertTrue(result.restCompletionPending);
         assertEquals(BlockStateMachine.State.RESTING, result.machine.getState());
         assertTrue(result.machineSnapshot.restStartTargetActive);
@@ -266,7 +379,7 @@ public class FlowServiceRecoveryIntegrationTest {
     }
 
     @Test
-    public void restingExactlyCompleteAutoEntersGrace() {
+    public void restingExactlyCompletePreservesEvidenceForExplicitConfirmation() {
         long startedAt = NOW - 180_000L;
         long requiredMs = 180_000L;
         prefs.edit()
@@ -294,35 +407,24 @@ public class FlowServiceRecoveryIntegrationTest {
         FlowServiceRecoveryCoordinator.Result result =
                 FlowServiceRecoveryCoordinator.restore(newStore, NOW);
 
-        assertTrue(result.autoCompletedRest);
-        assertEquals(BlockStateMachine.State.GRACE, result.machine.getState());
-        assertEquals(0L, result.machine.getSessionMs());
-        assertEquals("", result.machine.getBlockedPackage());
-        assertEquals(NOW + GRACE_MS, result.machine.getGraceUntil());
-
-        // SharedPreferences 断言
+        assertTrue(result.restCompletionPending);
+        assertEquals(BlockStateMachine.State.RESTING, result.machine.getState());
+        assertEquals(1L, result.machine.getSessionMs());
+        assertEquals("com.example.video", result.machine.getBlockedPackage());
+        assertEquals(0L, result.machine.getGraceUntil());
         SharedPreferences sp = newStore.preferences();
-        assertEquals(BlockStateMachine.State.GRACE.name(),
-                sp.getString("blockState", ""));
-        assertEquals(0L, sp.getLong("sessionMs", -1L));
-        assertEquals("", sp.getString("blockedPackage", "X"));
-        assertEquals(NOW + GRACE_MS, sp.getLong("graceUntil", 0L));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_STARTED_AT));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_REQUIRED_MS));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_START_TARGET_ACTIVE));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_START_INTERACTION_AVAILABLE));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_START_FOREGROUND_PACKAGE));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_TARGET_APPS));
-        assertFalse(sp.contains(FlowForegroundService.PREF_REST_TARGET_SESSION_ID));
-        assertEquals(2002L, sp.getLong(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L));
-        assertEquals(NOW + GRACE_MS, sp.getLong(
-                FlowForegroundService.PREF_COMPLETED_REST_GRACE_UNTIL, 0L));
+        assertEquals("RESTING", sp.getString("blockState", ""));
+        assertEquals(2002L, sp.getLong(FlowForegroundService.PREF_REST_SESSION_ID, 0L));
+        assertFalse(sp.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
+        assertEquals(startedAt, sp.getLong(FlowForegroundService.PREF_REST_STARTED_AT, 0L));
+        assertEquals(requiredMs, sp.getLong(FlowForegroundService.PREF_REST_REQUIRED_MS, 0L));
+        assertEquals(setOf("a"), result.machineSnapshot.restTargetApps);
     }
 
-    // ==================== 6. 第二次重启不能重复完成休息 ====================
+    // 多次重启也不会替用户确认完成
 
     @Test
-    public void secondRestartDoesNotRecompleteRest() {
+    public void secondRestartStillNeedsConfirmation() {
         long startedAt = NOW - 180_000L;
         long requiredMs = 180_000L;
         prefs.edit()
@@ -347,8 +449,8 @@ public class FlowServiceRecoveryIntegrationTest {
         FlowServiceStateStore store1 = newStore();
         FlowServiceRecoveryCoordinator.Result result1 =
                 FlowServiceRecoveryCoordinator.restore(store1, NOW);
-        assertTrue(result1.autoCompletedRest);
-        assertEquals(BlockStateMachine.State.GRACE, result1.machine.getState());
+        assertTrue(result1.restCompletionPending);
+        assertEquals(BlockStateMachine.State.RESTING, result1.machine.getState());
         long firstGraceUntil = result1.machine.getGraceUntil();
         long firstCompletedId = store1.preferences().getLong(
                 FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID, 0L);
@@ -365,10 +467,10 @@ public class FlowServiceRecoveryIntegrationTest {
         FlowServiceRecoveryCoordinator.Result result2 =
                 FlowServiceRecoveryCoordinator.restore(store2, later);
 
-        // 不应再次自动完成
-        assertFalse("第二次启动不应再次自动完成休息", result2.autoCompletedRest);
-        assertEquals(BlockStateMachine.State.GRACE, result2.machine.getState());
-        // graceUntil 保持第一次生成的值，不因时间推进而更新
+        assertTrue(result2.restCompletionPending);
+        assertEquals(BlockStateMachine.State.RESTING, result2.machine.getState());
+        assertEquals(0L, firstGraceUntil);
+        assertEquals(0L, firstCompletedId);
         assertEquals(firstGraceUntil, result2.machine.getGraceUntil());
         // completed 字段不变
         assertEquals(firstCompletedId, store2.preferences().getLong(
@@ -398,7 +500,6 @@ public class FlowServiceRecoveryIntegrationTest {
                 FlowServiceRecoveryCoordinator.restore(store, NOW);
 
         assertNull(result.machineSnapshot.restTargetApps);
-        assertFalse(result.autoCompletedRest);
         assertTrue(result.restCompletionPending);
         assertEquals(BlockStateMachine.State.RESTING, result.machine.getState());
         assertFalse(store.preferences().contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
@@ -429,7 +530,7 @@ public class FlowServiceRecoveryIntegrationTest {
         );
 
         FlowServiceRecoveryCoordinator.Result result =
-                FlowServiceRecoveryCoordinator.restore(newStore(), NOW, true);
+                FlowServiceRecoveryCoordinator.restore(newStore(), NOW);
 
         assertNotNull(result.machineSnapshot.restTargetApps);
         assertTrue(result.machineSnapshot.restTargetApps.isEmpty());
@@ -597,6 +698,15 @@ public class FlowServiceRecoveryIntegrationTest {
                 TEST_BOOT_COUNT
         ));
         assertTrue(RestBeginRequestTokenStore.persistLatestRequest(prefs, "begin-new"));
+        assertFalse(store.markAutomaticRestCancellationPending(sessionId + 1L, "begin-new"));
+        assertFalse(store.markAutomaticRestCancellationPending(sessionId, "stale-token"));
+        assertTrue(store.markAutomaticRestCancellationPending(sessionId, "begin-new"));
+        assertTrue(prefs.getBoolean(
+                FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, false
+        ));
+        assertEquals(sessionId, prefs.getLong(
+                FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID, 0L
+        ));
 
         BlockStateMachine machine = new BlockStateMachine(
                 BlockStateMachine.State.COGNITION, 900_000L, 0L, 0L, ""
@@ -621,10 +731,29 @@ public class FlowServiceRecoveryIntegrationTest {
         ));
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN));
         assertFalse(prefs.contains(FlowForegroundService.PREF_REST_SESSION_ID));
+        assertFalse(prefs.contains(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING));
+        assertFalse(prefs.contains(
+                FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID
+        ));
+        assertEquals(sessionId, prefs.getLong(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID, 0L));
+        assertEquals(NOW, prefs.getLong("interruptedRestAt", 0L));
+        assertTrue(store.persistBeginRest(NOW, 180_000L, sessionId + 1L, false, true, "",
+                "begin-new", setOf("com.example.video"), NOW, TEST_BOOT_COUNT));
+        assertFalse(prefs.contains(FlowForegroundService.PREF_INTERRUPTED_REST_SESSION_ID));
+        assertFalse(prefs.contains("interruptedRestAt"));
     }
 
     @Test
-    public void automaticCompletionKeepsAQueuedNewBeginToken() {
+    public void recoveryKeepsAQueuedNewBeginToken() {
+        checkRecoveryWithPendingCancellation(false);
+    }
+
+    @Test
+    public void recoveryRetainsPendingCancellationAfterRestart() {
+        checkRecoveryWithPendingCancellation(true);
+    }
+
+    private void checkRecoveryWithPendingCancellation(boolean sameSession) {
         Context context = ApplicationProvider.getApplicationContext();
         int bootCount = 17;
         Settings.Global.putInt(
@@ -647,20 +776,21 @@ public class FlowServiceRecoveryIntegrationTest {
                         "begin-original")
                 .putStringSet(FlowForegroundService.PREF_REST_TARGET_APPS, setOf("target"))
                 .putLong(FlowForegroundService.PREF_REST_TARGET_SESSION_ID, sessionId)
+                .putBoolean(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_PENDING, true)
+                .putLong(FlowForegroundService.PREF_REST_CHEAT_CANCELLATION_SESSION_ID,
+                        sameSession ? sessionId : sessionId - 1L)
                 .commit();
 
-        assertTrue(newStore().persistAutoCompletedRest(
-                nowWall + FlowServiceStateStore.GRACE_MS,
-                sessionId,
-                nowWall,
-                nowElapsed,
-                bootCount
-        ));
-        assertEquals(BlockStateMachine.State.GRACE.name(), prefs.getString("blockState", ""));
+        FlowServiceRecoveryCoordinator.Result result = FlowServiceRecoveryCoordinator.restore(
+                newStore(), nowWall, nowElapsed, bootCount);
+        assertEquals(BlockStateMachine.State.RESTING, result.machine.getState());
+        assertEquals("RESTING", prefs.getString("blockState", ""));
         assertEquals("begin-new", prefs.getString(
-                FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""
-        ));
-        assertFalse(prefs.contains(FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN));
+                FlowForegroundService.PREF_REST_BEGIN_REQUEST_TOKEN, ""));
+        assertEquals("begin-original", prefs.getString(
+                FlowForegroundService.PREF_REST_SESSION_BEGIN_REQUEST_TOKEN, ""));
+        assertEquals(sameSession, FlowServiceStateStore.isAutomaticRestCancellationPending(prefs, sessionId));
+        assertFalse(prefs.contains(FlowForegroundService.PREF_COMPLETED_REST_SESSION_ID));
     }
 
     @Test
@@ -715,7 +845,7 @@ public class FlowServiceRecoveryIntegrationTest {
 
         FlowServiceStateStore restartedStore = newStore();
         FlowServiceRecoveryCoordinator.Result restored =
-                FlowServiceRecoveryCoordinator.restore(restartedStore, NOW, true);
+                FlowServiceRecoveryCoordinator.restore(restartedStore, NOW);
         assertEquals(setOf(newTarget), restored.config.targetApps);
         assertEquals(setOf(oldTarget), restored.machineSnapshot.restTargetApps);
 
@@ -778,7 +908,7 @@ public class FlowServiceRecoveryIntegrationTest {
                 FlowServiceRecoveryCoordinator.restore(newStore, NOW);
 
         assertEquals(BlockStateMachine.State.IDLE, result.machine.getState());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     @Test
@@ -801,7 +931,7 @@ public class FlowServiceRecoveryIntegrationTest {
                 FlowServiceRecoveryCoordinator.restore(newStore, NOW);
 
         assertEquals(BlockStateMachine.State.COGNITION, result.machine.getState());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     @Test
@@ -825,7 +955,7 @@ public class FlowServiceRecoveryIntegrationTest {
                 FlowServiceRecoveryCoordinator.restore(newStore, NOW);
 
         assertEquals(BlockStateMachine.State.BLOCKED, result.machine.getState());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     // ==================== 8. 配置重启恢复 ====================
@@ -1057,7 +1187,7 @@ public class FlowServiceRecoveryIntegrationTest {
 
         // blockState=RESTING 但 restStartedAt=0 → 回退 stateFor
         assertEquals(BlockStateMachine.State.IDLE, result.machine.getState());
-        assertFalse(result.autoCompletedRest);
+        assertFalse(result.restCompletionPending);
     }
 
     // ==================== 14. clear pullback 后重启不复活 ====================

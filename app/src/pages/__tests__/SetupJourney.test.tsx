@@ -114,7 +114,7 @@ describe("首次设置的真实前端路由往返", () => {
     fireEvent.click(screen.getByRole("button", { name: "开启保护" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "保护设置完成" })).toBeInTheDocument());
     expect(NativeFlow.saveSettings).toHaveBeenCalledWith({
-      limitMinutes: 30, restDuration: 300, targetApps: [DEFAULT_TARGET_APPS[0], DEFAULT_TARGET_APPS[1]], allowEmergencyUnlock: true,
+      limitMinutes: 30, restDuration: 300, targetApps: [DEFAULT_TARGET_APPS[0], DEFAULT_TARGET_APPS[1]], allowEmergencyUnlock: true, allowNaturalRest: false,
     });
     expect(NativeFlow.startService).toHaveBeenCalledTimes(1);
     expect(useStore.getState().profile).toMatchObject({ sessionLimit: 30, restDuration: 300, onboardingDone: true });

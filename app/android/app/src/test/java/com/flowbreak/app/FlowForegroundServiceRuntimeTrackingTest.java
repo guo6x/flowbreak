@@ -162,6 +162,30 @@ public class FlowForegroundServiceRuntimeTrackingTest {
         assertEquals(2_000L, snapshot.recentTicks[1].postDelayGapMs);
     }
 
+    @Test public void pausedTimeAndServiceRecreationDoNotInflateSchedulerGaps() {
+        FlowForegroundService.RuntimeTrackingCounters counters =
+                new FlowForegroundService.RuntimeTrackingCounters();
+        long first = counters.recordServiceCreate(500L, 1_000L);
+        counters.recordMonitorStart(first, 1_100L, 600L);
+        counters.recordMonitorEnd(first, 1_200L, 700L);
+        counters.recordMonitorLoopStop(first, MonitorLivenessDiagnostics.LOOP_REASON_USER_STOP);
+        counters.recordMonitorLoopStart(first, MonitorLivenessDiagnostics.LOOP_REASON_ENGINE_COMMAND_START);
+        counters.recordMonitorStart(first, 126_000L, 125_500L);
+        counters.recordMonitorEnd(first, 126_100L, 125_600L);
+        assertEquals(0L, counters.snapshot().maxPostDelayGapMs);
+        long active = counters.recordServiceCreate(250_000L, 250_500L);
+        counters.recordMonitorStart(active, 251_000L, 250_500L);
+        counters.recordMonitorEnd(active, 251_100L, 250_600L);
+        counters.recordMonitorLoopStop(first, MonitorLivenessDiagnostics.LOOP_REASON_USER_STOP);
+        counters.recordMonitorStart(active, 253_100L, 252_600L);
+        counters.recordMonitorEnd(active, 253_200L, 252_700L);
+        FlowForegroundService.RuntimeTrackingSnapshot snapshot = counters.snapshot();
+        assertEquals(0L, snapshot.recentTicks[1].startDeltaMs);
+        assertEquals(0L, snapshot.recentTicks[2].startDeltaMs);
+        assertEquals(2_000L, snapshot.lastPostDelayGapMs);
+        assertEquals(2_000L, snapshot.maxPostDelayGapMs);
+    }
+
     @Test public void classifierFalseReasonCountersRemainDistinct() {
         FlowForegroundService.RuntimeTrackingCounters counters =
                 new FlowForegroundService.RuntimeTrackingCounters();
@@ -303,6 +327,21 @@ public class FlowForegroundServiceRuntimeTrackingTest {
         assertTrue(FlowForegroundService.shouldForceIntegrityFailurePersist(""));
         assertFalse(FlowForegroundService.shouldForceIntegrityFailurePersist(
                 "PAUSED_REST_USAGE_ACCESS_MISSING"
+        ));
+    }
+
+    @Test public void failedRestCheatCancellationStaysFailClosedWhileResting() {
+        assertTrue(FlowForegroundService.shouldRetainRestCheatCancellationFailure(
+                "REST_CHEAT_CANCELLATION_PERSIST_FAILED",
+                BlockStateMachine.State.RESTING
+        ));
+        assertFalse(FlowForegroundService.shouldRetainRestCheatCancellationFailure(
+                "REST_CHEAT_CANCELLATION_PERSIST_FAILED",
+                BlockStateMachine.State.BLOCKED
+        ));
+        assertFalse(FlowForegroundService.shouldRetainRestCheatCancellationFailure(
+                "LIVE_USAGE_QUERY_FAILED",
+                BlockStateMachine.State.RESTING
         ));
     }
 
