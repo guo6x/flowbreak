@@ -16,7 +16,7 @@
 4. [`docs/KNOWN_ISSUES.md`](KNOWN_ISSUES.md) — 当前已知缺陷与验证状态
 5. [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) — 如何构建、测试、提交
 
-准备测试时先读[第 17 版记录](TESTING.md#第-17-版)，无真机可按[模拟器步骤](EMULATOR_LAB.md)分别检查原生流程、扩展功能和流量。分享试用包时同时附上[试用反馈说明](TRIAL_FEEDBACK.md)。
+准备测试时先读[第 18 版记录](TESTING.md#第-18-版)，无真机可按[模拟器步骤](EMULATOR_LAB.md)分别检查原生流程、扩展功能和流量。分享试用包时同时附上[试用反馈说明](TRIAL_FEEDBACK.md)。
 
 准备发布时：先读 [`docs/RELEASE.md`](RELEASE.md)；Gate F / `FB-P1-08` 的历史复验方案与当前取证限制见 [`FB-P1-08-FINAL-DEVICE-HANDOFF.md`](FB-P1-08-FINAL-DEVICE-HANDOFF.md)，它不是当前可执行的验收协议。
 

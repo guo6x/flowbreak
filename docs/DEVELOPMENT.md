@@ -64,7 +64,7 @@ APK 同时包含原生 dex 与前端 Web bundle（`app/dist/` 经 `cap sync` 拷
 
 ### 复核已交付的工程试用包
 
-从仓库根运行 `tools/verify_trial.py`，需 Python 3.10+、JDK 21、Android Build Tools 36.0.0，以及 `ANDROID_HOME` 和 `JAVA_HOME`。目录中应有两份 Debug APK、`trial-manifest.json` 和 `SHA256SUMS.txt`。从[独立交付记录](TESTING.md#第-17-版交付包)取得预期源码、版本和证书，不能只信任收到的文件。公钥证书指纹请用 64 位小写十六进制，无冒号。命令不接触设备和私钥。
+从仓库根运行 `tools/verify_trial.py`，需 Python 3.10+、JDK 21、Android Build Tools 36.0.0，以及 `ANDROID_HOME` 和 `JAVA_HOME`。目录中应有两份 Debug APK、`trial-manifest.json` 和 `SHA256SUMS.txt`。从[独立交付记录](TESTING.md#第-18-版交付包)取得预期源码、版本和证书，不能只信任收到的文件。公钥证书指纹请用 64 位小写十六进制，无冒号。命令不接触设备和私钥。
 
 ```powershell
 # $folder、$source、$code、$name、$cert 是待查目录和另外取得的四个预期值
@@ -72,7 +72,7 @@ py -3 -B tools/verify_trial.py $folder --source $source --code $code --name $nam
 if ($LASTEXITCODE) { throw '试用包核验失败' }
 ```
 
-仅在保留了原始构建的 `dist` 时传入 `--dist`，会额外比较资源清单和逐文件字节。没有时可省略，结果会注明未比对网页构建。工具核对两个 APK 的摘要、来源和本地试用版本、单一签名、渠道包名、最小和目标 SDK、清单服务与权限、备份标志及桥接配置。当前规则适用于第 14 至 17 版的渠道约束和试用清单格式。从第 15 版起还核对桌面入口、完整功能和自由休息的可见范围、WebView 指标选项、网页连接与嵌入策略。还需分别验证原生入口和主动打开完整功能后的行为，见[隔离模拟器](EMULATOR_LAB.md)。它不检查任意历史发行包，不生成签名，不证明新设备可升级。转发前仍需逐包与独立记录中的 SHA-256 核对。从第 16 版起还逐组件校验原生内页与两项前台服务未导出，并单独检查两项服务的 `specialUse` 类型。
+仅在保留了原始构建的 `dist` 时传入 `--dist`，会额外比较资源清单和逐文件字节。没有时可省略，结果会注明未比对网页构建。工具核对两个 APK 的摘要、来源和本地试用版本、单一签名、渠道包名、最小和目标 SDK、清单服务与权限、备份标志及桥接配置。当前规则适用于第 14 至 18 版的渠道约束和试用清单格式。从第 15 版起还核对桌面入口、完整功能和自由休息的可见范围、WebView 指标选项、网页连接与嵌入策略。还需分别验证原生入口和主动打开完整功能后的行为，见[隔离模拟器](EMULATOR_LAB.md)。它不检查任意历史发行包，不生成签名，不证明新设备可升级。转发前仍需逐包与独立记录中的 SHA-256 核对。从第 16 版起还逐组件校验原生内页与两项前台服务未导出，并单独检查两项服务的 `specialUse` 类型。
 
 ### 版本策略（VERSION_POLICY，GATE G）
 

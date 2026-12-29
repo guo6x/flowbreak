@@ -4,7 +4,7 @@
 
 ## 当前状态与试用边界
 
-**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 17 版用分层提醒和主动休息降低连续刷屏，新增标准模式自然休息和分项本机记录。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-17-版)和[机型说明](OEM_COMPATIBILITY.md)。只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
+**RELEASE PREPARATION · NOT APPROVED**。`STORE_READY=NO`，`PRODUCTION_RELEASE_APPROVED=NO`。第 18 版修正只提醒长时间停顿后的一种漏发，区分继续计时、提前结束与到时确认，减少首页重复绘制。扩展功能需单独确认。vivo / iQOO 可试用自动提醒，自动拦截仍受限。见[本轮验证](TESTING.md#第-18-版)和[机型说明](OEM_COMPATIBILITY.md)。只提交候选分支，未合并 master、使用生产签名、创建 tag 或发布应用。
 
 - 负责人已取消固定 24 小时验收：`FIXED_24H_ACCEPTANCE=NOT_REQUIRED`。采用日常反馈，不设置最低使用时长，也不要求提供日常 Redmi；历史 NOT_EXECUTED 不改成 PASS。
 - Gate F 仍 **FAIL / NOT_CLOSED**，Gate G/H/I 仍 **PENDING**。取消时长要求不关闭真实缺陷，也不授权正式发布。
@@ -16,7 +16,7 @@
 ### 安装前的最小核对
 
 - Play 包名为 `com.flowbreak.app`，Domestic 为 `com.flowbreak.app.cn`；分发时说明渠道，不能把同名图标当作同一应用身份。
-- 本轮工程试用 `versionCode=17`，版本名 `trial-pause-85ffffb`，来自[应用源码 85ffffb](https://github.com/guo6x/flowbreak/commit/85ffffbe3440cf942c4ca6d742bd5b80e7f01114)。检查[交付清单](TESTING.md#第-17-版交付包)里的证书和哈希。文档提交和 CI 未签名工件有独立来源。
+- 本轮工程试用 `versionCode=18`，版本名 `trial-pause-82a7be8`，来自[应用源码 82a7be8](https://github.com/guo6x/flowbreak/commit/82a7be833e035b2ab3a0f944c2128fb66d4e3ded)。检查[交付清单](TESTING.md#第-18-版交付包)里的证书和哈希。后续测试工具、文档提交和 CI 未签名工件有独立来源。
 - 工程试用更新也须同证书、合法版本和正确来源；安装冲突交由负责人处理，不要求试用者卸载既有应用或冒险清除数据。
 - 使用换机备份前先保留原设备数据。导入只支持本版备份和结构完整、范围合规的旧版 Android 完整导出。导入后核对应用与授权，再手动开启保护。系统权限、强阻断和访问窗口不随备份迁移。
 
@@ -40,7 +40,7 @@
 
 - A 覆盖前端、品牌、UI smoke、Provenance、Release policy、隐私静态检查、签名安全回归，模拟器工具离线测试，以及双渠道 JVM/Lint/Debug/unsigned Release、Room schema drift、R8 mapping。
 - CI 仅组装 `assemblePlayDebugAndroidTest` 与 `assembleDomesticDebugAndroidTest`，不执行 connected instrumentation。另行运行[独立模拟器检查](EMULATOR_LAB.md)。设备证据按安装包来源、系统和场景分别记录。
-- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[第 17 版工程复核](TESTING.md#第-17-版工程复核)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/pull/29/checks) 日志。
+- npm 审计分开记录。历史本地镜像 `registry.npmmirror.com` 的 404 / NOT_IMPLEMENTED 仍为 **BLOCKED / NOT_PASS**。本轮显式指定官方 registry 的两次本地结果见[第 18 版工程复核](TESTING.md#第-18-版工程复核)。云端的生产和全依赖结果须读取[对应提交的 GitHub Actions](https://github.com/guo6x/flowbreak/pull/29/checks) 日志。
 - 最终推送 HEAD 必须核对自身 [PR #29 checks](https://github.com/guo6x/flowbreak/pull/29/checks) 与 artifact；旧绿色 Run、文档-only 父提交或相同运行时代码都不能替代当前 HEAD 的 CI。
 - B 的历史 Redmi R1–R4 关闭了当时指定的 FB-P1-01/02/03、FB-P2-01；不表示新候选、全部 P1/P2 或所有机型已通过。原始设备事实和后续偏差见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。
 
@@ -73,6 +73,7 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 ## Gate F — Protection Integrity 与核心复验：FAIL
 
 - Issue #28 / `FB-P1-08` 是支持范围内发布阻塞项。历史真实设备显示 Bilibili 前台约 33 秒时 REST 页仍倒计时，但缺少同期原生状态、tick、分类器和取消判定证据，根因仍 UNDETERMINED。
+- 第 18 版用同一 Android 13 模拟器对比 17 → 18 的[停顿后提醒](TESTING.md#第-18-版的漏提醒对照)，实测[三层干预与两类休息](TESTING.md#第-18-版的休息与三层干预)。从首页到本机记录出现过一次无响应，[复测未重现](TESTING.md#第-18-版的-android-13-耗时)，不能宣称 Android 13 流畅或所有机型提醒可靠。
 - 第 17 版将「确认休息」和「发放临时访问」分开。引导确认后应为 IDLE，连续用时清零，普通休息不再生成 GRACE。只有标准允许凭完整证据认可自然休息。已在 [Android 13 模拟器](TESTING.md#第-17-版在-android-13-的两次选择)核对主动休息、选择收尾和标准模式自然休息，在 [Android 11 模拟器](TESTING.md#第-17-版在-android-11-的覆盖升级与严格模式)核对严格模式中断和重新确认。仍须观察真实设备中断、覆盖及同轮结果。以下旧版本的十分钟访问仅描述当时行为。
 - 第 16 版交付包在 [Android 11 上从第 15 版升级](TESTING.md#第-16-版交付包复测)后观察到两级提醒、阻断、中断不放行和新一轮手动确认后获得十分钟。中间包在 Android 16 模拟器完成[原生提醒、阻断、休息中断和单次放行](TESTING.md#原生保护和休息)。[品牌判断模拟](TESTING.md#第-16-版-vivo-与-iqoo-自动提醒)覆盖有无记录的长停顿。没有 OriginOS 云真机验收，不能据此放开 vivo / iQOO 拦截或关闭 Redmi 失败。
 - [第 15 版自然计时](TESTING.md#自然计时和单次放行)在 Android 16 模拟器覆盖两次提醒、阻断、重试、归零确认及跨访问截止点的计时。撤销使用情况访问后即使服务仍在，首页仍显示降级。恢复授权后重新计时，手动暂停后服务退出。
@@ -91,6 +92,8 @@ CI verify 的 `flowbreak-unsigned-<sourceSha>` 为 UNSIGNED / TEST ONLY（保留
 | --- | --- | --- |
 | 跨机器签名恢复 | `CROSS_MACHINE_SIGNING_RECOVERY=NOT_YET_TESTED` | 在真正独立、获授权环境恢复原最终身份，并核对两渠道公开证书与 policy；原笔记本恢复仍未测 |
 | 真实版本升级 | `TRUE_VERSION_UPGRADE=NOT_TESTED_NO_VALID_LOWER_FINAL_SIGNED_BUILD` | 实际较低版本、同一最终证书产物升级到较高版本，核对数据与持久状态；不得私造“正式低版本”充数 |
+
+第 18 版两个渠道在 [Android 13 模拟器](TESTING.md#第-18-版)从第 17 版原位升级。国内版保留已暂停的标准模式及 5 分钟限额、2 分钟休息，Play 版保留已暂停的 1 分钟只提醒。均为同一 Android Debug 证书，未卸载或清数据。
 
 使用 Android Debug 证书从第 16 版[原位升级到第 17 版](TESTING.md#第-17-版在-android-11-的覆盖升级与严格模式)。Android 11 模拟器保留了国内版已开启的保护与严格规则，Play 版保留已暂停的只提醒。另测[同机跨渠道文件恢复](TESTING.md#第-17-版的备份和恢复)。这些检查不能代替生产签名升级与换机恢复。
 
@@ -137,7 +140,7 @@ Android 16（API 36）模拟器验证了两渠道的 3 → 4 → 5、5 → 6、6
 
 第 14 版两个渠道分别在模拟器首次打开时有归在应用 UID 下的收发计数，见[运行时记录](TESTING.md#双渠道运行时观察)和 [#40](https://github.com/guo6x/flowbreak/issues/40)。第 15 版试用包 `99e9db2` 在新系统上先打开 Play 版完整功能时，被计入 2,865,062 字节接收量和 18,977 字节发送量。另换顺序的独立系统未见两渠道收发。第三台断网进入完整功能、联网重开后，国内版被计入接收 2,860,966 字节、发送 17,562 字节。两个中间包在完整功能也各有一次非零计数。第 15 版增加 `ACCESS_NETWORK_STATE` 普通权限供计费提醒，继续拒绝 `INTERNET`。分开核对[原生入口与完整功能](TESTING.md#第-15-版首次流量)。商店申报前要核清来源与适用范围，不能据静态无联网权限填写运行时结论。
 
-第 17 版仍将日常功能和扩展分开。原生入口计数不能排除扩展和系统组件的流量。实际样本见[本轮记录](TESTING.md#第-17-版)。
+第 18 版沿用原生入口，进入扩展前需单独确认。原生入口计数不能排除扩展和系统组件的流量。参见[第 17 版分开采样](TESTING.md#第-17-版)。
 
 第 16 版新装、升级、日常设置及提醒/拦截路径不再主动准备内核。进入扩展需另行确认，系统读数只反映本应用 UID 上的累计收发。[两次轮换渠道先后顺序的对照](TESTING.md#第-16-版首次流量)中，原生窗口两渠道均未观察到收发量，首次确认扩展的渠道分别记录约 2.87 MB 和 2.86 MB 接收量。[最终包与独立字体实验](TESTING.md#第-16-版扩展流量与独立字体对照)分别复现 2,867,756 和 2,864,741 字节接收量。有系统字体服务参与的证据，通信内容和目的地待核，不能宣称零流量。检查两个 `specialUse` 服务及子用途，按渠道分别复核实际安装集、权限和用户提示。
 
